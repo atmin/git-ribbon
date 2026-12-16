@@ -6,18 +6,51 @@ During a long insertion, the old side can pause while you read the new lines.
 
 Git Ribbon leaves the working tree, index and refs unchanged.
 
-## Install locally
+## Install
 
-Use Git 2.45 or newer on macOS or Linux and Go 1.24 or newer to build the command.
-From the root of this checkout, run
+Git Ribbon runs on macOS and Linux, on arm64 and amd64. You need Git 2.45 or newer.
+The installer uses `curl` and either `sha256sum` or `shasum`. You can run it without Go or `sudo`.
+
+Run this command to install or update Git Ribbon.
+
+```sh
+curl -fsSL https://github.com/atmin/git-ribbon/releases/latest/download/install.sh | sh
+```
+
+The script downloads the executable for your machine from the same release and checks its SHA-256 digest
+before replacing `~/.local/bin/git-ribbon`. It leaves your shell profile alone.
+If the installer says the directory is missing from `PATH`, run this command and add it to your shell profile.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Check the installation with `git ribbon -h` or `git-ribbon --help`.
+
+### Inspect the installer or download by hand
+
+The command above runs a shell script from GitHub. To read it first, download and inspect the same file you will run.
+
+```sh
+curl -fsSL https://github.com/atmin/git-ribbon/releases/latest/download/install.sh -o install.sh
+less install.sh
+sh install.sh
+```
+
+You can also download the executable and `SHA256SUMS` from the [latest release](https://github.com/atmin/git-ribbon/releases/latest).
+Choose `darwin` for macOS or `linux` for Linux, then `arm64` for Apple silicon or 64-bit ARM, or `amd64` for Intel and AMD x86-64.
+Check the file with `shasum -a 256` or `sha256sum` and compare the digest with its entry in `SHA256SUMS`.
+If they match, rename the file to `git-ribbon`, run `chmod +x git-ribbon` and move it to a directory on your `PATH`.
+
+### Build from source
+
+Use Go 1.24 or newer. From the root of this checkout, run
 
 ```sh
 GOBIN="$HOME/.local/bin" go install ./cmd/git-ribbon
 export PATH="$HOME/.local/bin:$PATH"
 git ribbon -h
 ```
-
-Keep `$HOME/.local/bin` on your `PATH` in new shells. For help, use `git ribbon -h` through Git or run `git-ribbon --help` directly.
 
 ## Choose a comparison
 

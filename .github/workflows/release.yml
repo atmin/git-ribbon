@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag
+        run: |
+          case "$GITHUB_REF_NAME" in *[!0-9.v]*) exit 1 ;; esac
+          printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Run the full checks
+        run: |
+          unformatted=$(gofmt -l .)
+          test -z "$unformatted" || { echo "$unformatted"; exit 1; }
+          go vet ./...
+          go test ./...
+          node --test 'viewer/test/*.test.js'
+          CGO_ENABLED=0 go build ./...
+          for f in scripts/*.sh; do sh -n "$f"; done
+          if command -v shellcheck >/dev/null; then shellcheck scripts/*.sh; fi
+          sh scripts/test-install.sh
+
+      - name: Build the release files
+        run: sh scripts/package.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/dist"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/dist/* --verify-tag \
+            --title "Git Ribbon $GITHUB_REF_NAME" --notes-file - <<EOF
+          Run git ribbon in a working tree to open an offline review in your browser.
+          Linked scrolling keeps matching lines together. Comment on a line or a range,
+          then copy the whole review as Markdown with file names and code excerpts.
+
+          Install on macOS or Linux with Git 2.45 or newer.
+
+          ~~~sh
+          curl -fsSL https://github.com/atmin/git-ribbon/releases/download/$GITHUB_REF_NAME/install.sh | sh
+          export PATH="\$HOME/.local/bin:\$PATH"
+          git ribbon -h
+          ~~~
+          EOF

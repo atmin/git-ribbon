@@ -32,7 +32,7 @@ Run Git tests in disposable repositories. Tests must never open the real browser
 
 ## Checks
 
-Run the full checks from the worktree root with Go 1.24 or newer and Node 24.
+Run the full checks from the worktree root with Go 1.24 or newer, Node 24 and a POSIX shell.
 
 ```sh
 gofmt -l .
@@ -40,11 +40,56 @@ go vet ./...
 go test ./...
 node --test 'viewer/test/*.test.js'
 CGO_ENABLED=0 go build ./...
+for f in scripts/*.sh; do sh -n "$f"; done
+sh scripts/test-install.sh
 ```
 
 Formatting must print nothing.
+If ShellCheck is installed, also run `shellcheck scripts/*.sh`.
 Before a code commit, run formatting, vet and the build above. Run the focused tests that the plan names.
+Changes to `scripts/` also need the two shell commands above.
 Changes to a shared test helper require the full checks before the commit.
 For documentation alone, check links and read the changed text against the current behavior.
 Always run `git diff --cached --check` and inspect the staged changes before committing.
 Run the full checks again on the final commit, including any fixups. Report any check that could not run.
+
+## Release
+
+A release comes from a stable tag in the form `vX.Y.Z`. The following files control the release.
+
+- `scripts/install.sh` is the installer template. `scripts/render.sh` fills in the tag and the SHA-256 digests.
+- `sh scripts/package.sh TAG OUT_DIR` builds the four executables, `SHA256SUMS` and `install.sh` in a new directory.
+- `scripts/test-install.sh` tests the installer offline with a fake `uname` and `curl`.
+- `.github/workflows/release.yml` runs on a tag push. It repeats the full checks, packages the files and publishes them.
+
+To try the packaging by hand, run it from the repository root. The output directory must not exist yet.
+
+```sh
+dist=$(mktemp -d)/dist
+sh scripts/package.sh v0.0.0 "$dist"
+ls "$dist"
+```
+
+Check for four executables, `SHA256SUMS` and `install.sh`.
+
+After the full checks pass on `main`, the release manager pushes only the approved tag. Replace the example version with the new version.
+
+```sh
+git tag -a v0.1.0 -m "Git Ribbon v0.1.0"
+git push origin v0.1.0
+```
+
+Watch the workflow run until it ends. Then check that the release has all six files and that the install command works in a disposable home directory.
+
+```sh
+(
+  set -e
+  home=$(mktemp -d)
+  curl -fsSL https://github.com/atmin/git-ribbon/releases/latest/download/install.sh -o "$home/install.sh"
+  HOME="$home" sh "$home/install.sh"
+  test -x "$home/.local/bin/git-ribbon"
+  HOME="$home" PATH="$home/.local/bin:$PATH" git ribbon -h
+)
+```
+
+Never move or reuse a published tag. Fix a bad release with a new tag.
