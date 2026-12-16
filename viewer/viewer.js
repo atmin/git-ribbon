@@ -293,16 +293,20 @@ function splitSide(doc, side, lines, info) {
     if (at) attrs["data-block"] = String(at.block);
     return build(doc, "div", attrs, kids);
   });
-  return build(doc, "div", { class: `gr-side gr-${side}-side` }, rows);
+  // The end marker anchors an insertion after the last line. It has no height.
+  rows.push(build(doc, "div", { class: `gr-end gr-${side}-end`, "data-index": String(lines.length), "aria-hidden": "true" }));
+  return { column: build(doc, "div", { class: `gr-side gr-${side}-side` }, rows), rows };
 }
 
-// splitView returns the element of the two columns of the raw texts.
+// splitView returns { element, blocks, columns, sides, gap, body } for the two columns of the raw texts. sides holds
+// the rows of each column, then its end marker.
 function splitView(doc, c) {
   const a = splitLines(c.oldText);
   const b = splitLines(c.newText);
   const oldInfo = new Map();
   const newInfo = new Map();
-  changeBlocks(a, b).forEach((block, index) => {
+  const blocks = changeBlocks(a, b);
+  blocks.forEach((block, index) => {
     const oldKind = block.kind === "change" ? "del" : block.kind;
     const newKind = block.kind === "change" ? "add" : block.kind;
     for (let i = block.old.from; i < block.old.to; i++) oldInfo.set(i, { kind: oldKind, runs: null, block: index });
@@ -315,14 +319,14 @@ function splitView(doc, c) {
       n.runs = pair.newRuns;
     }
   });
-  return build(doc, "div", { class: "gr-split" }, [
+  const sides = [splitSide(doc, "old", a, oldInfo), splitSide(doc, "new", b, newInfo)];
+  const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
+  const body = build(doc, "div", { class: "gr-body" }, [sides[0].column, gap, sides[1].column]);
+  const element = build(doc, "div", { class: "gr-split" }, [
     build(doc, "div", { class: "gr-head" }, [build(doc, "span", { class: "gr-name" }, [c.oldName]), build(doc, "span", { class: "gr-name" }, [c.newName])]),
-    build(doc, "div", { class: "gr-body" }, [
-      splitSide(doc, "old", a, oldInfo),
-      build(doc, "div", { class: "gr-gap", "aria-hidden": "true" }),
-      splitSide(doc, "new", b, newInfo),
-    ]),
+    body,
   ]);
+  return { element, blocks, columns: sides.map((s) => s.column), sides: sides.map((s) => s.rows), gap, body };
 }
 
 // unifiedView returns the raw Unified patch, one row for each line, with three lines of context.
@@ -330,6 +334,388 @@ function unifiedView(doc, c) {
   const rows = diffRows(c.oldName, c.newName, c.oldText, c.newText);
   const pre = build(doc, "pre", { class: "gr-diff" }, rows.map((row) => build(doc, "span", { class: `gr-row gr-${row.kind}` }, [row.text + "\n"])));
   return rows.length ? pre : build(doc, "div", { class: "gr-plain" }, [pre, build(doc, "p", { class: "gr-empty" }, ["No differences."])]);
+}
+
+// edge returns the measure at index i of a side, or null when it is missing or not finite. A side is an array or a
+// function of the index; the index after the last line names the end marker.
+function edge(measures, i) {
+  let m;
+  if (Array.isArray(measures)) m = measures[i];
+  else if (typeof measures === "function") m = measures(i);
+  return m && Number.isFinite(m.top) && Number.isFinite(m.bottom) ? m : null;
+}
+
+// rangeOf returns { top, bottom } of the half-open interval of lines, or null. An empty interval is the top of its index.
+function rangeOf(measures, { from, to }) {
+  const first = edge(measures, from);
+  if (!first) return null;
+  if (from === to) return { top: first.top, bottom: first.top };
+  const last = from === to - 1 ? first : edge(measures, to - 1);
+  return last && { top: first.top, bottom: last.bottom };
+}
+
+// bandPath returns SVG path data in gap coordinates after applying each column's vertical shift.
+export function bandPath({ old, new: newer }, width, [oldShift, newShift] = [0, 0]) {
+  const a = old.top + oldShift;
+  const b = old.bottom + oldShift;
+  const c = newer.top + newShift;
+  const d = newer.bottom + newShift;
+  const mid = width / 2;
+  return `M0 ${a}C${mid} ${a} ${mid} ${c} ${width} ${c}L${width} ${d}C${mid} ${d} ${mid} ${b} 0 ${b}Z`;
+}
+
+// splitLayout assigns a shared distance to each unchanged run, pair, and unpaired tail. Only change blocks need line
+// measurements. The browser supplies the height of each column separately.
+export function splitLayout(blocks, [oldMeasures, newMeasures], heights) {
+  const spans = [];
+  const bounds = [];
+  let height = 0;
+  let from = [0, 0];
+  function advance(to) {
+    const length = Math.max(0, to[0] - from[0], to[1] - from[1]);
+    if (length > 0) spans.push({ start: height, end: height + length, from, to });
+    height += length;
+    from = to;
+  }
+  blocks.forEach((block, index) => {
+    const old = rangeOf(oldMeasures, block.old);
+    const newer = rangeOf(newMeasures, block.new);
+    if (!old || !newer) return;
+    advance([old.top, newer.top]);
+    const start = height;
+    for (const pair of block.pairs) {
+      const a = edge(oldMeasures, pair.old);
+      const b = edge(newMeasures, pair.new);
+      if (a && b) advance([a.bottom, b.bottom]);
+    }
+    advance([old.bottom, newer.bottom]);
+    bounds[index] = { kind: block.kind, old, new: newer, start, end: height };
+  });
+  advance(heights);
+  return { spans, blocks: bounds, height, heights };
+}
+
+// splitPositions maps the shared distance back to the same point in both columns.
+export function splitPositions({ spans, height, heights }, distance) {
+  if (distance <= 0) return [0, 0];
+  if (distance >= height) return heights;
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo < hi) {
+    const middle = Math.floor((lo + hi) / 2);
+    if (spans[middle].end < distance) lo = middle + 1;
+    else hi = middle;
+  }
+  const { start, end, from, to } = spans[lo];
+  const fraction = (distance - start) / (end - start);
+  return from.map((point, side) => point + (to[side] - point) * fraction);
+}
+
+const clamp = (value, limit) => Math.min(Math.max(0, limit), Math.max(0, value));
+
+// splitOffsets gives the column translations for the visible interval in shared coordinates.
+export function splitOffsets(layout, start, end) {
+  const visible = end - start;
+  return splitPositions(layout, start + visible / 2).map((position, side) => start - clamp(position - visible / 2, layout.heights[side] - visible));
+}
+
+// splitDestination returns the shared viewport top that centers a block where possible, or null if absent.
+export function splitDestination(layout, block, visible) {
+  const range = layout.blocks[block];
+  return range ? clamp((range.start + range.end - visible) / 2, layout.height - visible) : null;
+}
+
+// splitSelection finds the shared scroll position that shows a point in one column.
+export function splitSelection(layout, side, position, visible) {
+  const point = clamp(position, layout.heights[side]);
+  const span = layout.spans.find(({ to }) => point <= to[side]);
+  if (!span) return null;
+  const length = span.to[side] - span.from[side];
+  const fraction = length ? (point - span.from[side]) / length : 0;
+  const center = span.start + (span.end - span.start) * fraction;
+  return clamp(center - visible / 2, layout.height - visible);
+}
+
+const hasModifiers = (e) => e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
+const hasSelection = (selection) => selection && !selection.isCollapsed;
+
+// keyStep reads a plain Up or Down on the focus target: -1, 1, or 0 for any other key, a modifier, composition, a
+// handled event, another target or a selection.
+export function keyStep(e, selection) {
+  if (e.target !== e.currentTarget || e.defaultPrevented || e.isComposing || hasModifiers(e) || hasSelection(selection)) return 0;
+  if (e.key === "ArrowDown") return 1;
+  if (e.key === "ArrowUp") return -1;
+  return 0;
+}
+
+// nextBlock steps from the current change, or -1 for none, and stops at the ends.
+export function nextBlock(count, current, step) {
+  if (!count) return -1;
+  if (current === -1) return step > 0 ? 0 : count - 1;
+  return Math.max(0, Math.min(count - 1, current + step));
+}
+
+// shouldFocus is true for a plain click that is not on a control and leaves no selection to lose.
+export function shouldFocus(e, selection) {
+  if (e.button !== 0 || e.defaultPrevented || hasModifiers(e) || hasSelection(selection)) return false;
+  return !(e.target.closest && e.target.closest("a, button, input, select, textarea, [contenteditable], [tabindex]:not(.gr-focus)"));
+}
+
+// measureAt returns a lookup of the rectangle of a row relative to offset. Each row is read once, and only when asked.
+function measureAt(rows, offset) {
+  const measured = new Map();
+  return (index) => {
+    const row = rows[index];
+    if (!row) return null;
+    if (!measured.has(index)) {
+      const { top, bottom } = row.getBoundingClientRect();
+      measured.set(index, { top: top - offset, bottom: bottom - offset });
+    }
+    return measured.get(index);
+  };
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// mountSplit draws the bands of a split view and keeps both columns linked while the host scrolls. ctx has the window
+// (win), the scroller (an element, or null for the page), inset() (the viewport distance that a sticky host header
+// covers), keys (whether the viewer owns focus and Up/Down), active (the active change on entry) and changed(index),
+// which reports each new active change. It reads rows only at the changes, and never on a scroll. It returns
+// { goTo, dispose }.
+function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
+  const { win, scroller, keys } = ctx;
+  const changedRows = blocks.map((block) => [...sides[0].slice(block.old.from, block.old.to), ...sides[1].slice(block.new.from, block.new.to)]);
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "gr-bands");
+  svg.setAttribute("aria-hidden", "true");
+  gap.append(svg);
+  if (keys) {
+    element.classList.add("gr-focus");
+    element.setAttribute("tabindex", "0");
+    element.setAttribute("role", "group");
+    element.setAttribute("aria-label", "Side-by-side comparison");
+  }
+
+  const paths = new Map();
+  let layout;
+  let width;
+  let aligned = false;
+  let shifts = [0, 0];
+  let active = ctx.active;
+  let disposed = false;
+  let dirty = false;
+  let frame;
+  let pointer = null;
+  let pointerRange;
+  let selection;
+
+  // viewport returns the top and bottom of the area that the reader sees, in page coordinates.
+  function viewport() {
+    const first = Math.max(0, ctx.inset());
+    if (!scroller) return [first, win.innerHeight];
+    const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+    return [Math.max(first, top), Math.min(win.innerHeight, top + scroller.clientHeight)];
+  }
+
+  function measure(visible) {
+    const box = svg.getBoundingClientRect();
+    const rects = columns.map((col) => col.getBoundingClientRect());
+    if (!(box.width > 0) || !(box.height > 0)) {
+      layout = undefined;
+      aligned = false;
+      paths.clear();
+      svg.removeAttribute("viewBox");
+      svg.replaceChildren();
+      return;
+    }
+    const heights = rects.map((rect) => rect.height);
+    width = box.width;
+    layout = splitLayout(blocks, sides.map((rows, side) => measureAt(rows, rects[side].top)), heights);
+    aligned = visible > 0 && Math.max(...heights) > visible;
+    const height = aligned ? layout.height : body.style.height ? Math.max(...heights) : box.height;
+    body.style.height = aligned ? `${height}px` : "";
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const next = [];
+    layout.blocks.forEach(({ kind }, block) => {
+      let path = paths.get(block);
+      if (!path) {
+        path = doc.createElementNS(SVG_NS, "path");
+        path.setAttribute("class", `gr-band gr-band-${kind}`);
+        path.setAttribute("data-block", String(block));
+        path.classList.toggle("gr-active", active === block);
+      }
+      next.push([block, path]);
+    });
+    paths.clear();
+    for (const [block, path] of next) paths.set(block, path);
+    svg.replaceChildren(...paths.values());
+  }
+
+  function paint() {
+    frame = undefined;
+    if (disposed) return;
+    const [first, last] = viewport();
+    const changed = dirty;
+    dirty = false;
+    if (changed) measure(scroller ? scroller.clientHeight : last - first);
+    if (!layout) return;
+    let offsets = [0, 0];
+    if (aligned) {
+      let { top } = body.getBoundingClientRect();
+      const found = selection;
+      selection = undefined;
+      if (found) top = revealSelection(found, top, first, last);
+      const start = Math.min(layout.height, Math.max(0, first - top));
+      const end = Math.max(start, Math.min(layout.height, last - top));
+      if (!changed && start === end) return;
+      offsets = splitOffsets(layout, start, end);
+    }
+    if (!changed && offsets.every((offset, side) => offset === shifts[side])) return;
+    shifts = offsets;
+    for (const [side, column] of columns.entries()) {
+      column.style.transform = shifts[side] ? `translateY(${shifts[side]}px)` : "";
+    }
+    for (const [block, path] of paths) path.setAttribute("d", bandPath(layout.blocks[block], width, shifts));
+  }
+
+  function schedule() {
+    if (!disposed && frame === undefined) frame = win.requestAnimationFrame(paint);
+  }
+
+  function cancel() {
+    if (frame !== undefined) win.cancelAnimationFrame(frame);
+    frame = undefined;
+  }
+
+  function remeasure() {
+    dirty = true;
+    schedule();
+  }
+
+  function scroll() {
+    if (aligned) schedule();
+  }
+
+  function selectedRange() {
+    const current = doc.getSelection();
+    return current && current.rangeCount && !current.isCollapsed ? current.getRangeAt(0) : null;
+  }
+
+  function selectionChanged() {
+    const range = selectedRange();
+    selection = undefined;
+    if (!aligned || !range || pointer !== null || range === pointerRange) return;
+    const parent = range.startContainer.parentElement;
+    const column = parent && parent.closest(".gr-side");
+    const side = columns.indexOf(column);
+    if (side < 0 || !column.contains(range.endContainer)) return;
+    selection = { range, side };
+    schedule();
+  }
+
+  // The browser can find text at its current position before the columns catch up to the native scroll. Reveal that
+  // match once in shared coordinates, then leave subsequent scrolling alone.
+  function revealSelection({ range, side }, top, first, last) {
+    if (range !== selectedRange() || last <= first) return top;
+    const { top: from, bottom: to } = range.getBoundingClientRect();
+    const center = (from + to) / 2 - shifts[side];
+    const start = Math.min(layout.height, Math.max(0, first - top));
+    const end = Math.max(start, Math.min(layout.height, last - top));
+    const shifted = center + splitOffsets(layout, start, end)[side];
+    if (shifted >= first && shifted < last) return top;
+    const destination = splitSelection(layout, side, center - top, last - first);
+    if (destination === null) return top;
+    (scroller || win).scrollBy(0, top + destination - first);
+    return body.getBoundingClientRect().top;
+  }
+
+  function pointerDown(e) {
+    if (e.isPrimary && e.button === 0) pointer = e.pointerId;
+  }
+
+  function pointerEnd(e) {
+    if (pointer !== e.pointerId) return;
+    pointer = null;
+    pointerRange = selectedRange();
+  }
+
+  function markBlock(block, selected) {
+    for (const row of changedRows[block] || []) row.classList.toggle("gr-active", selected);
+    const path = paths.get(block);
+    if (path) path.classList.toggle("gr-active", selected);
+  }
+
+  // activate makes a change the active one and brings it to the center of the visible area.
+  function activate(next) {
+    markBlock(active, false);
+    active = next;
+    markBlock(active, true);
+    if (frame !== undefined && dirty) {
+      cancel();
+      paint();
+    }
+    const [first, last] = viewport();
+    const destination = aligned && layout ? splitDestination(layout, active, last - first) : null;
+    if (destination === null) changedRows[active][0].scrollIntoView({ block: "nearest", inline: "nearest" });
+    else (scroller || win).scrollBy(0, body.getBoundingClientRect().top + destination - first);
+    ctx.changed(active);
+  }
+
+  function keydown(e) {
+    const step = keyStep(e, doc.getSelection());
+    if (!step || !blocks.length) return;
+    e.preventDefault();
+    activate(nextBlock(blocks.length, active, step));
+  }
+
+  function click(e) {
+    if (shouldFocus(e, doc.getSelection())) element.focus({ preventScroll: true });
+  }
+
+  const geometry = typeof ResizeObserver === "function" ? new ResizeObserver(remeasure) : null;
+  if (geometry) {
+    for (const column of columns) geometry.observe(column);
+    geometry.observe(gap);
+  }
+  const fonts = doc.fonts;
+  if (fonts) fonts.addEventListener("loadingdone", remeasure);
+  if (scroller) scroller.addEventListener("scroll", scroll, { passive: true });
+  win.addEventListener("scroll", scroll, { passive: true });
+  win.addEventListener("resize", remeasure);
+  win.addEventListener("pointerup", pointerEnd);
+  win.addEventListener("pointercancel", pointerEnd);
+  doc.addEventListener("selectionchange", selectionChanged);
+  element.addEventListener("pointerdown", pointerDown);
+  if (keys) {
+    element.addEventListener("keydown", keydown);
+    element.addEventListener("click", click);
+  }
+  markBlock(active, true);
+  remeasure();
+
+  return {
+    goTo(index) {
+      if (disposed || !Number.isInteger(index) || index < 0 || index >= blocks.length) return false;
+      activate(index);
+      return true;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancel();
+      if (geometry) geometry.disconnect();
+      if (fonts) fonts.removeEventListener("loadingdone", remeasure);
+      if (scroller) scroller.removeEventListener("scroll", scroll);
+      win.removeEventListener("scroll", scroll);
+      win.removeEventListener("resize", remeasure);
+      win.removeEventListener("pointerup", pointerEnd);
+      win.removeEventListener("pointercancel", pointerEnd);
+      doc.removeEventListener("selectionchange", selectionChanged);
+      element.removeEventListener("pointerdown", pointerDown);
+      element.removeEventListener("keydown", keydown);
+      element.removeEventListener("click", click);
+    },
+  };
 }
 
 // contentWidth returns the width of the content box of el, as a ResizeObserver reports it: clientWidth includes the
@@ -345,9 +731,14 @@ function contentWidth(el) {
 }
 
 // mount shows the comparison of two raw texts { oldName, newName, oldText, newText } in container. The options:
-// view ("split" or "unified", the reader's first choice), and controls (false lets the host own the view buttons).
-// It returns { view, setView, dispose }. view is the view on show. Texts over a limit give Unified alone, with no
-// observer.
+// view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons), keys
+// (false lets the host own focus and Up/Down), scroller (the element that scrolls the comparison, or none for the
+// page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
+// onActiveChange(index, count), called when a change becomes the active one.
+// It returns { view, setView, goTo, changes, active, lineAt, locate, dispose }. view is the view on show. Texts over a
+// limit give Unified alone, with no observer. goTo, lineAt and locate work in the split view only: goTo(index) makes a
+// change active and centers it, lineAt(side, line) returns the row of a one-based line of "old" or "new", and
+// locate(node) returns { side, line } for a node inside a row. They return false or null elsewhere.
 export function mount(container, comparison, options = {}) {
   const c = comparison;
   for (const key of ["oldName", "newName", "oldText", "newText"]) {
@@ -360,6 +751,8 @@ export function mount(container, comparison, options = {}) {
   let view = "";
   let disposed = false;
   let observer = null;
+  let split = null;
+  let active = -1;
   const root = build(doc, "div", { class: "gr-viewer" });
   const content = build(doc, "div", { class: "gr-content" });
   let splitButton = null;
@@ -377,7 +770,27 @@ export function mount(container, comparison, options = {}) {
       splitButton.setAttribute("aria-pressed", String(view === "split"));
       unifiedButton.setAttribute("aria-pressed", String(view === "unified"));
     }
-    content.replaceChildren(view === "split" ? splitView(doc, c) : unifiedView(doc, c));
+    if (split) split.ctrl.dispose();
+    split = null;
+    if (view === "unified") {
+      content.replaceChildren(unifiedView(doc, c));
+      return;
+    }
+    const built = splitView(doc, c);
+    content.replaceChildren(built.element);
+    const inset = options.stickyInset;
+    const ctx = {
+      win: doc.defaultView || globalThis,
+      scroller: options.scroller || null,
+      inset: () => (typeof inset === "function" ? inset() : Number.isFinite(inset) ? inset : 0),
+      keys: options.keys !== false,
+      active,
+      changed(index) {
+        active = index;
+        if (typeof options.onActiveChange === "function") options.onActiveChange(index, built.blocks.length);
+      },
+    };
+    split = { built, ctrl: mountSplit(doc, built, ctx) };
   }
 
   function choose(choice) {
@@ -397,8 +810,8 @@ export function mount(container, comparison, options = {}) {
     root.append(build(doc, "div", { class: "gr-controls" }, [splitButton, unifiedButton]));
   }
   root.append(content);
-  update();
   container.append(root);
+  update();
 
   if (state.fits && typeof ResizeObserver === "function") {
     observer = new ResizeObserver((entries) => {
@@ -413,6 +826,26 @@ export function mount(container, comparison, options = {}) {
     get view() {
       return view;
     },
+    get changes() {
+      return split ? split.built.blocks.length : 0;
+    },
+    get active() {
+      return active;
+    },
+    goTo(index) {
+      return split ? split.ctrl.goTo(index) : false;
+    },
+    lineAt(side, line) {
+      const rows = split && (side === "old" ? split.built.sides[0] : side === "new" ? split.built.sides[1] : null);
+      return rows && Number.isInteger(line) && line >= 1 && line < rows.length ? rows[line - 1] : null;
+    },
+    locate(node) {
+      // A Text node, as a selection gives, has no closest, so it starts from its parent element.
+      const from = node && !node.closest && node.parentElement ? node.parentElement : node;
+      const row = split && from && from.closest ? from.closest(".gr-line") : null;
+      if (!row || !split.built.element.contains(row)) return null;
+      return { side: row.classList.contains("gr-old") ? "old" : "new", line: Number(row.getAttribute("data-index")) + 1 };
+    },
     setView(choice) {
       if (choice !== "split" && choice !== "unified") throw new RangeError(`unknown view ${choice}`);
       if (!disposed) {
@@ -425,6 +858,8 @@ export function mount(container, comparison, options = {}) {
       if (disposed) return;
       disposed = true;
       if (observer) observer.disconnect();
+      if (split) split.ctrl.dispose();
+      split = null;
       if (splitButton) {
         splitButton.removeEventListener("click", chooseSplit);
         unifiedButton.removeEventListener("click", chooseUnified);

@@ -77,9 +77,21 @@ func TestStyles(t *testing.T) {
 	if !strings.Contains(css, "@media (prefers-color-scheme: dark)") {
 		t.Error("viewer.css lacks a dark theme")
 	}
-	for _, name := range []string{"--gr-add", "--gr-del", "--gr-chg", "--gr-fg", "--gr-bg"} {
+	for _, name := range []string{"--gr-add", "--gr-del", "--gr-chg", "--gr-fg", "--gr-bg", "--gr-add-stroke", "--gr-del-stroke", "--gr-chg-stroke", "--gr-active"} {
 		if strings.Count(css, name+":") < 2 {
 			t.Errorf("%s needs a light and a dark value", name)
+		}
+	}
+	// The connectors take their fill and stroke from the same variables, so they follow the theme.
+	for _, kind := range []string{"add", "del", "change"} {
+		band := regexp.MustCompile(`\.gr-band-` + kind + `\s*\{[^}]*fill: var\(--gr-(add|del|chg)\);[^}]*stroke: var\(--gr-(add|del|chg)-stroke\)`)
+		if !band.MatchString(css) {
+			t.Errorf(".gr-band-%s lacks a themed fill and stroke", kind)
+		}
+	}
+	for _, want := range []string{".gr-viewer .gr-bands", "pointer-events: none", ".gr-viewer .gr-band.gr-active", ".gr-viewer .gr-line.gr-active", ".gr-viewer .gr-focus:focus-visible", ".gr-viewer .gr-end { height: 0"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("viewer.css lacks %q", want)
 		}
 	}
 	// Signs and numbers come from data attributes and stay out of selection.

@@ -63,7 +63,7 @@ test("the first width is the content width, like the observer, at the padded 720
   withDom((env) => {
     const padded = (clientWidth, left, right) => {
       const c = env.container(clientWidth);
-      env.doc.defaultView = { getComputedStyle: () => ({ paddingLeft: `${left}px`, paddingRight: `${right}px` }) };
+      env.win.getComputedStyle = () => ({ paddingLeft: `${left}px`, paddingRight: `${right}px` });
       return c;
     };
     const wide = padded(760, 20, 20);
@@ -75,9 +75,9 @@ test("the first width is the content width, like the observer, at the padded 720
     assert.ok(buttons(narrow)[0].disabled);
     env.resize(narrow, 720);
     assert.equal(b.view, "split");
-    env.doc.defaultView = { getComputedStyle: () => ({ paddingLeft: "", paddingRight: "bad" }) };
+    env.win.getComputedStyle = () => ({ paddingLeft: "", paddingRight: "bad" });
     assert.equal(mount(env.container(720), cmp()).view, "split");
-    delete env.doc.defaultView;
+    delete env.win.getComputedStyle;
     assert.equal(mount(env.container(720), cmp()).view, "split");
   });
 });
@@ -104,12 +104,11 @@ test("size limits are inclusive and a larger side falls back to Unified without 
       ["\n".repeat(10000), "y\n" + "\n".repeat(9999), false],
     ];
     for (const [oldText, newText, fit] of sets) {
-      const before = env.observers.length;
       const c = env.container(1200);
       const h = mount(c, cmp(oldText, newText));
       assert.equal(h.view, fit ? "split" : "unified");
       assert.equal(isSplit(c), fit);
-      assert.equal(env.observers.length - before, fit ? 1 : 0);
+      assert.equal(env.watching(c).length, fit ? 1 : 0);
       if (!fit) assert.ok(buttons(c).find((b) => label(b) === "Side by side").disabled);
     }
   });
@@ -185,7 +184,8 @@ test("two mounts keep separate state", () => {
     h1.dispose();
     assert.equal(c1.children.length, 0);
     assert.equal(c2.children.length, 1);
-    assert.equal(env.live().length, 1);
+    assert.equal(env.watching(c1).length, 0);
+    assert.equal(env.watching(c2).length, 1);
   });
 });
 
@@ -233,7 +233,7 @@ test("hostile names and text become text nodes and never markup or attributes", 
       const root = c.children[0];
       assert.equal(root.byTag("img").length, 0);
       assert.ok(root.textContent.includes(evil));
-      const allowed = new Set(["class", "type", "aria-pressed", "aria-hidden", "aria-label", "role", "data-n", "data-sign", "data-index", "data-block", "disabled"]);
+      const allowed = new Set(["class", "type", "aria-pressed", "aria-hidden", "aria-label", "role", "data-n", "data-sign", "data-index", "data-block", "disabled", "tabindex"]);
       for (const e of root.all()) {
         for (const [k, v] of Object.entries(e.attrs)) {
           assert.ok(allowed.has(k), `attribute ${k}`);
@@ -257,7 +257,7 @@ test("dispose removes the viewer, listeners and observers, and is safe to repeat
   withDom((env) => {
     const c = env.container(1000);
     const h = mount(c, cmp());
-    assert.equal(env.live().length, 1);
+    assert.equal(env.watching(c).length, 1);
     assert.ok(c.listenerCount() > 0);
     const root = c.children[0];
     h.dispose();

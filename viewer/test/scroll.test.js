@@ -1,0 +1,691 @@
+// Tests of the linked scrolling of the split view, on a fake DOM with a fake layout and without a browser. The cases
+// are ported from memcore (internal/wiki/js/compare.test.js at 2de07e8).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  bandPath,
+  changeBlocks,
+  keyStep,
+  mount,
+  nextBlock,
+  shouldFocus,
+  splitDestination,
+  splitLayout,
+  splitLines,
+  splitOffsets,
+  splitPositions,
+  splitSelection,
+} from "../viewer.js";
+import { FakeEl, fakeDom } from "./fake-dom.js";
+
+const SIX = ["a\nb\nc\nd\ne\n", "A\nb\nC\nd\nE\n"]; // three blocks, at the lines 0, 2 and 4.
+const LONG = [
+  "p0\np1\np2\np3\np4\npivot\nd0\nd1\nd2\nd3\nd4\ne0\ne1\ne2\ne3\ne4\n",
+  "p0\np1\np2\np3\np4\na0\na1\na2\na3\na4\na5\npivot\ne0\ne1\ne2\ne3\ne4\n",
+];
+
+// withEnv runs fn(env) on the fake DOM. The fake layout follows env.top (the top of the comparison on the page), width,
+// height and border (the inner gap), lh (the height of a line) and attached, so a test changes the layout by changing
+// env and firing an observer or the font event. A scroller, when a test makes one, moves the comparison too.
+function withEnv(fn) {
+  const env = fakeDom();
+  Object.assign(env, { top: 5, width: 30, height: 100, lh: 20, border: 2, lineReads: 0, attached: true, scroller: null, headerHeight: 0 });
+  const shift = (e) => Number(e.style.transform?.match(/translateY\((.*)px\)/)?.[1] ?? 0);
+  const rect = (top, width, height) => ({ top, bottom: top + height, left: 0, width, height });
+  env.doc.rectOf = (e) => {
+    if (e === env.scroller) return rect(env.scrollerTop, 850, e.clientHeight);
+    if (!env.attached) return rect(0, 0, 0);
+    const top = env.top - env.win.scrollY - (env.scroller?.scrollTop ?? 0);
+    const idx = Number(e.getAttribute("data-index"));
+    if (e.hasClass("gr-side")) return rect(top + shift(e), 100, (e.children.length - 1) * env.lh);
+    if (e.hasClass("gr-body")) return rect(top, 230, parseFloat(e.style.height) || env.height);
+    if (e.hasClass("gr-gap")) return rect(top, env.width + env.border, env.height);
+    if (e.tag === "svg") return rect(top, env.width, parseFloat(e.parent.parent.style.height) || env.height);
+    if (e.hasClass("gr-line")) {
+      env.lineReads++;
+      return rect(top + shift(e.parent) + idx * env.lh, 100, env.lh);
+    }
+    if (e.hasClass("gr-end")) return rect(top + shift(e.parent) + idx * env.lh, 100, 0);
+    return rect(0, 0, 0);
+  };
+  env.fireGeometry = (node) => {
+    const hit = env.observers.filter((o) => o.live && o.targets.includes(node));
+    for (const o of hit) o.cb([{ target: node, contentRect: { width: 10, height: 10 } }], o);
+    env.flush();
+    return hit.length;
+  };
+  env.fontEvent = () => {
+    [...env.doc.fonts.handlers].forEach((f) => f());
+    env.flush();
+  };
+  // makeScroller returns an element that scrolls by itself, with its viewport top in env.scrollerTop.
+  env.makeScroller = (clientHeight, scrollerTop) => {
+    env.scrollerTop = scrollerTop;
+    env.scroller = Object.assign(new FakeEl("section", env.doc), {
+      clientHeight,
+      clientTop: 0,
+      scrollTop: 0,
+      scrollBy(_x, y) {
+        this.scrollTop += y;
+        this.fire("scroll");
+      },
+    });
+    return env.scroller;
+  };
+  try {
+    return fn(env);
+  } finally {
+    env.restore();
+  }
+}
+
+// open mounts a comparison in a wide container and returns the elements that the tests use.
+function open(env, [o, n] = SIX, options = {}, width = 1000) {
+  const container = env.container(width);
+  const handle = mount(container, { oldName: "old.txt", newName: "new.txt", oldText: o, newText: n }, { controls: false, ...options });
+  env.flush();
+  const root = container.children[0];
+  return {
+    container,
+    handle,
+    paths: () => root.byTag("path"),
+    rows: (side) => root.byClass(`gr-${side}`).filter((e) => e.hasClass("gr-line")),
+    columns: () => [...root.byClass("gr-old-side"), ...root.byClass("gr-new-side")],
+    focus: () => root.byClass("gr-split")[0],
+    active: () => root.byClass("gr-line").filter((r) => r.hasClass("gr-active")).map((r) => (r.hasClass("gr-old") ? "old" : "new") + r.getAttribute("data-index")).sort(),
+    activeBands: () => root.byTag("path").filter((p) => p.hasClass("gr-active")).map((p) => p.getAttribute("data-block")),
+    body: () => root.byClass("gr-body")[0],
+    isSplit: () => root.byClass("gr-split").length === 1,
+  };
+}
+
+const marks = (n, h = 20) => Array.from({ length: n + 1 }, (_, i) => ({ top: i * h, bottom: i === n ? i * h : (i + 1) * h }));
+const lines = (text) => splitLines(text);
+
+test("the geometry of the bands and the shared distance is that of memcore", () => {
+  assert.equal(bandPath({ old: { top: 20, bottom: 40 }, new: { top: 20, bottom: 40 } }, 30), "M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z");
+  assert.equal(bandPath({ old: { top: 20, bottom: 40 }, new: { top: 20, bottom: 60 } }, 30, [10, -5]), "M0 30C15 30 15 15 30 15L30 55C15 55 15 50 0 50Z");
+  const blocks = changeBlocks(lines("a\nb\nc\n"), lines("a\nB\nB2\nc\n"));
+  const layout = splitLayout(blocks, [marks(3), marks(4)], [60, 80]);
+  assert.equal(layout.height, 80);
+  assert.deepEqual(splitPositions(layout, 0), [0, 0]);
+  assert.deepEqual(splitPositions(layout, 80), [60, 80]);
+  assert.deepEqual(splitPositions(layout, 30), [30, 30]);
+  assert.deepEqual(splitPositions(layout, 60), [40, 60]);
+  assert.deepEqual(splitOffsets(layout, 0, 40), [0, 0]);
+  assert.deepEqual(splitOffsets(layout, 40, 80), [20, 0], "the shorter column stops at its end");
+  assert.equal(splitDestination(layout, 0, 40), 20);
+  assert.equal(splitDestination(layout, 5, 40), null);
+  assert.equal(splitSelection(layout, 1, 70, 40), 40);
+  assert.equal(splitSelection(layout, 0, 1000, 40), 40);
+});
+
+test("a change with an empty side anchors at the line index, even at the end of the text", () => {
+  const blocks = changeBlocks(lines("a\n"), lines("a\nb\n"));
+  assert.deepEqual(blocks.map((b) => [b.kind, b.old, b.new]), [["add", { from: 1, to: 1 }, { from: 1, to: 2 }]]);
+  const layout = splitLayout(blocks, [marks(1), marks(2)], [20, 40]);
+  assert.deepEqual(layout.blocks[0].old, { top: 20, bottom: 20 });
+  assert.deepEqual(layout.blocks[0].new, { top: 20, bottom: 40 });
+  // Lone empty sides, in either direction.
+  for (const [old, newer, sizes, side] of [
+    [[], lines("a\nb\nc\n"), [0, 60], [marks(0), marks(3)]],
+    [lines("a\nb\n"), [], [40, 0], [marks(2), marks(0)]],
+  ].map(([o, n, s, m]) => [o, n, s, m])) {
+    const empty = splitLayout(changeBlocks(old, newer), side, sizes);
+    assert.equal(empty.height, Math.max(...sizes));
+    assert.deepEqual(splitPositions(empty, empty.height / 2), sizes.map((h) => h / 2));
+    assert.deepEqual(splitPositions(empty, empty.height), sizes);
+  }
+});
+
+test("a split column ends with a marker, and an insertion after the last line gets a band", () => {
+  withEnv((env) => {
+    const c = open(env, ["a\n", "a\nb\n"]);
+    for (const side of ["old", "new"]) {
+      const marker = c.container.byClass(`gr-${side}-end`);
+      assert.equal(marker.length, 1);
+      assert.equal(marker[0].getAttribute("aria-hidden"), "true");
+    }
+    assert.equal(c.paths().length, 1);
+    assert.equal(c.paths()[0].getAttribute("d"), "M0 20C15 20 15 20 30 20L30 40C15 40 15 20 0 20Z");
+    assert.ok(c.paths()[0].hasClass("gr-band-add"));
+    const middle = open(env, ["a\nc\n", "a\nb\nc\n"]);
+    assert.equal(middle.paths()[0].getAttribute("d"), "M0 20C15 20 15 20 30 20L30 40C15 40 15 20 0 20Z");
+    const removal = open(env, ["a\nb\nc\n", "a\nc\n"]);
+    assert.ok(removal.paths()[0].hasClass("gr-band-del"));
+    assert.equal(removal.paths()[0].getAttribute("d"), "M0 20C15 20 15 20 30 20L30 20C15 20 15 40 0 40Z");
+  });
+});
+
+test("the bands are SVG paths in the gap, in the SVG namespace, measured relative to the SVG", () => {
+  withEnv((env) => {
+    const c = open(env, ["a\nb\nc\n", "a\nB\nc\n"]);
+    const [svg] = c.container.byTag("svg");
+    assert.equal(svg.ns, "http://www.w3.org/2000/svg");
+    assert.ok(svg.parent.hasClass("gr-gap"));
+    assert.ok(svg.hasClass("gr-bands"));
+    assert.equal(svg.getAttribute("aria-hidden"), "true");
+    assert.equal(svg.getAttribute("viewBox"), "0 0 30 100");
+    assert.equal(svg.getAttribute("width"), null);
+    assert.equal(svg.getAttribute("style"), null);
+    const [path] = c.paths();
+    assert.equal(path.ns, "http://www.w3.org/2000/svg");
+    assert.equal(path.getAttribute("d"), "M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z");
+    assert.ok(path.hasClass("gr-band") && path.hasClass("gr-band-change"));
+    assert.equal(path.getAttribute("data-block"), "0");
+  });
+});
+
+test("the first mount waits for the attach, then draws from the first observed size", () => {
+  withEnv((env) => {
+    env.attached = false;
+    const c = open(env, SIX);
+    assert.equal(c.paths().length, 0, "a box with no size has no band");
+    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), null);
+    env.attached = true;
+    assert.ok(env.fireGeometry(c.columns()[0]) >= 1);
+    assert.equal(c.paths().length, 3);
+    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 30 100");
+    // The comparison is in its container before it is measured.
+    assert.equal(c.container.children[0].byClass("gr-split").length, 1);
+  });
+});
+
+test("wrapping, late fonts, gap width and hiding re-measure the bands", () => {
+  withEnv((env) => {
+    const c = open(env, ["a\nb\nc\n", "a\nB\nc\n"]);
+    const d = () => c.paths().map((p) => p.getAttribute("d"));
+    assert.deepEqual(d(), ["M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z"]);
+    env.lh = 30;
+    assert.ok(env.fireGeometry(c.columns()[0]) >= 1, "the old column is observed");
+    assert.deepEqual(d(), ["M0 30C15 30 15 30 30 30L30 60C15 60 15 60 0 60Z"]);
+    env.lh = 40;
+    assert.ok(env.fireGeometry(c.columns()[1]) >= 1, "the new column is observed");
+    assert.deepEqual(d(), ["M0 40C15 40 15 40 30 40L30 80C15 80 15 80 0 80Z"]);
+    env.lh = 20;
+    assert.equal(env.doc.fonts.handlers.size, 1);
+    env.fontEvent();
+    assert.deepEqual(d(), ["M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z"]);
+    env.width = 50;
+    assert.ok(env.fireGeometry(c.container.byClass("gr-gap")[0]) >= 1, "the gap is observed");
+    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 50 100");
+    assert.equal(d()[0], "M0 20C25 20 25 20 50 20L50 40C25 40 25 40 0 40Z");
+    env.width = 0;
+    env.height = 0;
+    env.fireGeometry(c.columns()[0]);
+    assert.deepEqual(d(), []);
+    env.width = 30;
+    env.height = 100;
+    env.fireGeometry(c.columns()[0]);
+    assert.equal(d().length, 1);
+    // A window resize measures too.
+    env.lh = 30;
+    env.win.fire("resize");
+    env.flush();
+    assert.equal(d()[0], "M0 30C15 30 15 30 30 30L30 60C15 60 15 60 0 60Z");
+  });
+});
+
+test("many triggers in one frame measure once, and a disposed view measures nothing", () => {
+  withEnv((env) => {
+    const c = open(env, SIX);
+    env.lineReads = 0;
+    env.win.fire("resize");
+    env.win.fire("resize");
+    env.doc.fonts.handlers.forEach((f) => f());
+    assert.equal(env.frames.size, 1);
+    env.flush();
+    const once = env.lineReads;
+    assert.ok(once > 0 && once <= 12, `read ${once} rows`);
+    env.win.fire("resize");
+    assert.equal(env.frames.size, 1);
+    c.handle.dispose();
+    assert.equal(env.frames.size, 0, "the queued frame is canceled");
+    env.flush();
+    assert.equal(env.lineReads, once);
+  });
+});
+
+test("a small change in a 10,000-line comparison measures only its boundaries, and scrolling reads no rows", () => {
+  withEnv((env) => {
+    const kept = "same\n".repeat(4999);
+    env.height = 10000 * env.lh;
+    env.win.innerHeight = 600;
+    const c = open(env, [kept + "old\n" + kept, kept + "new\n" + kept]);
+    assert.equal(c.paths().length, 1);
+    assert.ok(env.lineReads <= 4, `read ${env.lineReads} rows`);
+    env.lineReads = 0;
+    env.fontEvent();
+    assert.ok(env.lineReads <= 4, `read ${env.lineReads} rows after fonts loaded`);
+    env.lineReads = 0;
+    for (let y = 0; y < 100000; y += 1000) {
+      env.win.scrollY = y;
+      env.win.fire("scroll");
+      env.flush();
+    }
+    assert.equal(env.lineReads, 0, "a scroll moves two columns and the bands");
+  });
+});
+
+test("native scrolling holds the insertion and removal points at the center and keeps the bands attached", () => {
+  withEnv((env) => {
+    env.height = 340;
+    env.win.innerHeight = 120;
+    const c = open(env, LONG);
+    const [addition, removal] = c.paths();
+    const scroll = (y) => {
+      env.win.scrollY = y + env.top;
+      env.win.fire("scroll");
+      env.flush();
+    };
+    assert.equal(c.body().style.height, "440px");
+    const reads = env.lineReads;
+    scroll(120);
+    assert.equal(addition.getAttribute("d"), "M0 180C15 180 15 100 30 100L30 220C15 220 15 180 0 180Z");
+    const oldInsertion = c.rows("old")[5];
+    assert.equal(oldInsertion.getBoundingClientRect().top, 60);
+    scroll(220);
+    assert.equal(removal.getAttribute("d"), "M0 240C15 240 15 280 30 280L30 280C15 280 15 340 0 340Z");
+    assert.equal(c.rows("new")[12].getBoundingClientRect().top, 60);
+    scroll(120);
+    assert.equal(oldInsertion.getBoundingClientRect().top, 60, "the reverse scroll returns to the same point");
+    assert.deepEqual(c.paths(), [addition, removal], "scrolling reuses the paths");
+    assert.equal(env.lineReads, reads + 3, "only the test reads rows during a scroll");
+    scroll(320);
+    assert.equal(c.rows("old").at(-1).getBoundingClientRect().bottom, 120);
+    assert.equal(c.rows("new").at(-1).getBoundingClientRect().bottom, 120);
+  });
+});
+
+test("a scroll back and forth over long one-sided changes returns each column to its place", () => {
+  withEnv((env) => {
+    env.height = 2000;
+    env.win.innerHeight = 200;
+    const kept = (n, tag) => Array.from({ length: n }, (_, i) => `${tag}${i}\n`).join("");
+    const insert = kept(50, "ins");
+    const c = open(env, [kept(10, "k") + "x\n" + kept(10, "m"), kept(10, "k") + insert + "x\n" + kept(10, "m")]);
+    const seen = [];
+    for (const y of [0, 150, 400, 900, 400, 150, 0]) {
+      env.win.scrollY = y;
+      env.win.fire("scroll");
+      env.flush();
+      seen.push(c.rows("old")[0].getBoundingClientRect().top + "/" + c.rows("new")[0].getBoundingClientRect().top);
+    }
+    assert.deepEqual(seen.slice(0, 3), seen.slice(4).reverse().slice(0, 3));
+    assert.equal(seen[0], seen[6]);
+  });
+});
+
+test("keyboard destinations use the centered distance in the active scroll container", () => {
+  for (const usePanel of [false, true]) {
+    withEnv((env) => {
+      env.height = 340;
+      env.win.innerHeight = 140;
+      env.top = 70;
+      const options = { stickyInset: 20 };
+      if (usePanel) options.scroller = env.makeScroller(110, 30);
+      const host = env.scroller || env.win;
+      const viewportTop = usePanel ? env.scrollerTop : 20;
+      const center = (viewportTop + env.win.innerHeight) / 2;
+      const c = open(env, LONG, options);
+      for (const [key, block, at] of [["ArrowDown", 0, 160], ["ArrowDown", 1, 290], ["ArrowUp", 0, 160]]) {
+        c.focus().fire("keydown", { key });
+        env.flush();
+        assert.equal(host.scrollY ?? host.scrollTop, env.top + at - center);
+        assert.deepEqual(c.activeBands(), [String(block)]);
+      }
+      if (usePanel) assert.equal(env.win.scrollY, 0, "the page stays put when a panel scrolls");
+    });
+  }
+});
+
+test("the comparison centers on the area below the sticky inset of a scrolling panel", () => {
+  withEnv((env) => {
+    env.height = 340;
+    env.win.innerHeight = 140;
+    env.top = 70;
+    const inset = { value: 52 };
+    const panel = env.makeScroller(100, 27);
+    const c = open(env, LONG, { scroller: panel, stickyInset: () => inset.value });
+    const insertion = c.rows("old")[5];
+    let center = (52 + 27 + 100) / 2;
+    for (const distance of [160, 170, 160]) {
+      panel.scrollTop = env.top + distance - center;
+      panel.fire("scroll");
+      env.flush();
+      assert.equal(insertion.getBoundingClientRect().top, center);
+    }
+    panel.scrollTop = 20;
+    c.focus().fire("keydown", { key: "ArrowDown" });
+    env.flush();
+    assert.equal(panel.scrollTop, env.top + 160 - center);
+    assert.equal(insertion.getBoundingClientRect().top, center);
+    assert.equal(env.win.scrollY, 0);
+    // The inset is read when it is needed, so a header that grows is respected.
+    inset.value = 60;
+    center = (60 + 27 + 100) / 2;
+    c.handle.goTo(0);
+    env.flush();
+    assert.equal(insertion.getBoundingClientRect().top, center);
+  });
+});
+
+test("a find selection stays visible once, then lets the reader scroll away", () => {
+  withEnv((env) => {
+    env.height = 340;
+    env.win.innerHeight = 120;
+    const c = open(env, LONG);
+    const end = c.rows("old")[14];
+    const node = { parentElement: end };
+    const range = { startContainer: node, endContainer: node, getBoundingClientRect: () => end.getBoundingClientRect() };
+    env.doc.selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range };
+    env.win.scrollY = 225;
+    assert.equal(end.getBoundingClientRect().top, 60, "the native find puts its text in view");
+    env.doc.fire("selectionchange");
+    env.win.fire("scroll");
+    env.flush();
+    assert.ok(end.getBoundingClientRect().bottom <= env.win.innerHeight);
+    assert.equal(env.win.scrollY, 325);
+    assert.equal(env.doc.selection.getRangeAt(0), range, "the native selection is unchanged");
+    env.win.scrollY = 25;
+    env.win.fire("scroll");
+    env.flush();
+    assert.equal(env.win.scrollY, 25);
+    assert.ok(end.getBoundingClientRect().top > env.win.innerHeight);
+  });
+});
+
+test("a find selection in a scrolling panel scrolls the panel", () => {
+  withEnv((env) => {
+    env.height = 340;
+    env.win.innerHeight = 400;
+    const panel = env.makeScroller(120, 0);
+    const c = open(env, LONG, { scroller: panel });
+    const end = c.rows("old")[14];
+    const node = { parentElement: end };
+    const range = { startContainer: node, endContainer: node, getBoundingClientRect: () => end.getBoundingClientRect() };
+    env.doc.selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range };
+    panel.scrollTop = 225;
+    env.doc.fire("selectionchange");
+    panel.fire("scroll");
+    env.flush();
+    assert.ok(end.getBoundingClientRect().bottom <= 120);
+    assert.equal(env.win.scrollY, 0);
+    assert.equal(panel.scrollTop, 325);
+  });
+});
+
+test("pointer selection remains native while alignment continues", () => {
+  withEnv((env) => {
+    env.height = 340;
+    env.win.innerHeight = 120;
+    const c = open(env, LONG);
+    const node = { parentElement: c.rows("old")[14] };
+    const range = { startContainer: node, endContainer: node, getBoundingClientRect: () => node.parentElement.getBoundingClientRect() };
+    c.focus().fire("pointerdown", { pointerId: 3, isPrimary: true });
+    env.doc.selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range };
+    env.doc.fire("selectionchange");
+    env.win.fire("pointerup", { pointerId: 3 });
+    env.doc.fire("selectionchange");
+    env.win.scrollY = 225;
+    env.win.fire("scroll");
+    env.flush();
+    assert.equal(env.win.scrollY, 225, "a native selection does not cause a second scroll");
+    assert.ok(node.parentElement.getBoundingClientRect().top > env.win.innerHeight, "alignment still moves the column");
+  });
+});
+
+test("keys and focus belong to the viewer by default", () => {
+  withEnv((env) => {
+    const c = open(env);
+    const f = c.focus();
+    assert.equal(f.getAttribute("tabindex"), "0");
+    assert.equal(f.getAttribute("role"), "group");
+    assert.ok(f.getAttribute("aria-label").length > 0);
+    assert.deepEqual(c.active(), []);
+    const steps = [["ArrowDown", 0], ["ArrowDown", 1], ["ArrowDown", 2], ["ArrowDown", 2], ["ArrowUp", 1], ["ArrowUp", 0], ["ArrowUp", 0]];
+    for (const [key, block] of steps) {
+      assert.equal(f.fire("keydown", { key }).defaultPrevented, true, key);
+      assert.deepEqual(c.active(), [`new${block * 2}`, `old${block * 2}`]);
+      assert.deepEqual(c.activeBands(), [String(block)]);
+    }
+    // Without a measured layout the active row scrolls into view, nearest.
+    assert.ok(c.rows("old")[0].scrolled.length >= 1);
+    assert.ok(c.rows("old")[0].scrolled.every((o) => o.block === "nearest"));
+    // A click on the comparison focuses it, and leaves a selection alone.
+    const row = c.rows("old")[0];
+    assert.equal(f.fire("click", { target: row }).defaultPrevented, false);
+    assert.equal(f.focused, 1);
+    env.doc.selection = { isCollapsed: false };
+    f.fire("click", { target: row });
+    assert.equal(f.focused, 1);
+    env.doc.selection = { isCollapsed: true };
+    f.fire("click", { target: row, button: 2 });
+    assert.equal(f.focused, 1);
+    // Keys with a modifier, a selection, composition or another target keep their default.
+    const quiet = (ev) => assert.equal(f.fire("keydown", ev).defaultPrevented, false, JSON.stringify(Object.keys(ev)));
+    for (const mod of ["ctrlKey", "metaKey", "altKey", "shiftKey"]) quiet({ key: "ArrowDown", [mod]: true });
+    quiet({ key: "ArrowDown", isComposing: true });
+    quiet({ key: "ArrowDown", target: new FakeEl("button", env.doc) });
+    quiet({ key: "ArrowLeft" });
+    quiet({ key: "Tab" });
+    env.doc.selection = { isCollapsed: false };
+    quiet({ key: "ArrowDown" });
+  });
+});
+
+test("a host that owns navigation gets no focus target and no key handler", () => {
+  withEnv((env) => {
+    const seen = [];
+    const c = open(env, SIX, { keys: false, onActiveChange: (i, n) => seen.push([i, n]) });
+    const f = c.focus();
+    assert.equal(f.getAttribute("tabindex"), null);
+    assert.equal(f.getAttribute("role"), null);
+    assert.equal(f.listeners.get("keydown")?.size ?? 0, 0);
+    assert.equal(f.listeners.get("click")?.size ?? 0, 0);
+    assert.equal(f.fire("keydown", { key: "ArrowDown" }).defaultPrevented, false);
+    assert.deepEqual(c.active(), []);
+    // The host still steps through the changes itself.
+    assert.equal(c.handle.goTo(1), true);
+    assert.deepEqual(c.active(), ["new2", "old2"]);
+    assert.deepEqual(seen, [[1, 3]]);
+  });
+});
+
+test("locate finds the row of a text node in a changed word and excludes foreign hosts", () => {
+  withEnv((env) => {
+    const c = open(env, ["alpha beta\n", "alpha gamma\n"]);
+    const word = c.rows("new")[0].byClass("gr-word")[0];
+    const text = word.children[0];
+    assert.equal(text.nodeType, 3);
+    // The browser gives a Text node a parentElement, and no closest. The fake text has the parent alone.
+    Object.defineProperty(text, "parentElement", { get: () => text.parent });
+    assert.equal(text.closest, undefined);
+    assert.deepEqual(c.handle.locate(text), { side: "new", line: 1 });
+    assert.deepEqual(c.handle.locate(word), { side: "new", line: 1 });
+    // A text node of another host, even one with the same classes, is not in this comparison.
+    const other = open(env, ["alpha beta\n", "alpha gamma\n"]);
+    const foreign = other.rows("new")[0].byClass("gr-word")[0].children[0];
+    Object.defineProperty(foreign, "parentElement", { get: () => foreign.parent });
+    assert.equal(c.handle.locate(foreign), null);
+    // A text node with no parent element has no row.
+    assert.equal(c.handle.locate({ nodeType: 3, parentElement: null }), null);
+  });
+});
+
+test("goTo, the active change callback and the line lookup", () => {
+  withEnv((env) => {
+    const seen = [];
+    const c = open(env, SIX, { onActiveChange: (i, n) => seen.push([i, n]) });
+    assert.equal(c.handle.changes, 3);
+    assert.equal(c.handle.active, -1);
+    assert.equal(c.handle.goTo(2), true);
+    assert.equal(c.handle.active, 2);
+    assert.equal(c.handle.goTo(3), false);
+    assert.equal(c.handle.goTo(-1), false);
+    assert.equal(c.handle.goTo(1.5), false);
+    assert.equal(c.handle.goTo("0"), false);
+    c.focus().fire("keydown", { key: "ArrowUp" });
+    assert.deepEqual(seen, [[2, 3], [1, 3]]);
+    // Side-aware lookup by the original line numbers, one-based.
+    assert.equal(c.handle.lineAt("old", 1), c.rows("old")[0]);
+    assert.equal(c.handle.lineAt("new", 5), c.rows("new")[4]);
+    assert.equal(c.handle.lineAt("old", 0), null);
+    assert.equal(c.handle.lineAt("old", 6), null);
+    assert.equal(c.handle.lineAt("middle", 1), null);
+    assert.deepEqual(c.handle.locate(c.rows("new")[3].children[2]), { side: "new", line: 4 });
+    assert.deepEqual(c.handle.locate(c.rows("old")[0]), { side: "old", line: 1 });
+    assert.equal(c.handle.locate(c.container), null);
+    assert.equal(c.handle.locate(c.container.byClass("gr-end")[0]), null);
+    // A comparison with no changes has nothing to go to.
+    const same = open(env, ["a\n", "a\n"]);
+    assert.equal(same.handle.changes, 0);
+    assert.equal(same.handle.goTo(0), false);
+  });
+});
+
+test("Unified has no linked scrolling, so goTo and the lookup decline", () => {
+  withEnv((env) => {
+    const c = open(env, SIX, {}, 300);
+    assert.equal(c.handle.view, "unified");
+    assert.equal(c.handle.goTo(0), false);
+    assert.equal(c.handle.lineAt("old", 1), null);
+    assert.equal(c.handle.changes, 0);
+    assert.equal(env.win.listenerCount(), 0, "no scroll or resize listener");
+    assert.equal(env.frames.size, 0);
+  });
+});
+
+test("the active change survives a switch of view and a reflow", () => {
+  withEnv((env) => {
+    const c = open(env, SIX);
+    c.handle.goTo(1);
+    c.handle.setView("unified");
+    assert.equal(c.isSplit(), false);
+    assert.equal(c.handle.active, 1);
+    assert.equal(c.handle.goTo(1), false);
+    c.handle.setView("split");
+    env.flush();
+    assert.deepEqual(c.active(), ["new2", "old2"]);
+    assert.deepEqual(c.activeBands(), ["1"]);
+    env.resize(c.container, 300);
+    env.resize(c.container, 900);
+    env.flush();
+    assert.deepEqual(c.active(), ["new2", "old2"]);
+    assert.deepEqual(c.activeBands(), ["1"]);
+    env.lh = 30;
+    env.fireGeometry(c.columns()[0]);
+    assert.deepEqual(c.activeBands(), ["1"], "a re-measured band keeps the mark");
+    assert.equal(c.handle.goTo(0), true);
+    assert.deepEqual(c.active(), ["new0", "old0"]);
+  });
+});
+
+test("a switch of view releases the listeners, observers, fonts and frames of the split view", () => {
+  withEnv((env) => {
+    const panel = env.makeScroller(100, 0);
+    const c = open(env, SIX, { scroller: panel });
+    const geometry = env.live().filter((o) => !o.targets.includes(c.container));
+    assert.ok(geometry.length >= 1);
+    assert.equal(env.doc.fonts.handlers.size, 1);
+    assert.ok(env.win.listenerCount() > 0 && panel.listenerCount() > 0 && env.doc.listenerCount() > 0);
+    env.win.fire("scroll");
+    assert.equal(env.frames.size, 0, "a layout that fits queues no scroll frame");
+    env.win.fire("resize");
+    assert.equal(env.frames.size, 1);
+    c.handle.setView("unified");
+    assert.ok(geometry.every((o) => !o.live));
+    assert.equal(env.frames.size, 0);
+    assert.equal(env.doc.fonts.handlers.size, 0);
+    assert.equal(env.win.listenerCount(), 0);
+    assert.equal(panel.listenerCount(), 0);
+    assert.equal(env.doc.listenerCount(), 0);
+    assert.equal(env.live().length, 1, "only the width observer stays");
+    c.handle.setView("split");
+    assert.equal(env.doc.fonts.handlers.size, 1, "one font handler, not two");
+    c.handle.dispose();
+    assert.equal(env.live().length, 0);
+    assert.equal(env.doc.fonts.handlers.size, 0);
+    assert.equal(env.win.listenerCount(), 0);
+    assert.equal(panel.listenerCount(), 0);
+    assert.equal(env.doc.listenerCount(), 0);
+    assert.equal(env.frames.size, 0);
+    // A stale callback after the disposer changes nothing and does not throw.
+    for (const o of env.observers) o.cb([{ target: c.container, contentRect: { width: 300, height: 100 } }], o);
+    env.flush();
+    c.handle.dispose();
+  });
+});
+
+test("scrolling stays proportional to the changes, with one frame for many scroll events", () => {
+  withEnv((env) => {
+    env.height = 340;
+    env.win.innerHeight = 120;
+    const c = open(env, LONG);
+    env.lineReads = 0;
+    for (let i = 0; i < 50; i++) {
+      env.win.scrollY = i * 4;
+      env.win.fire("scroll");
+    }
+    assert.equal(env.frames.size, 1);
+    env.flush();
+    assert.equal(env.lineReads, 0);
+    const reads = c.paths().length;
+    assert.equal(reads, 2);
+  });
+});
+
+test("each comparison keeps its own active change and listeners", () => {
+  withEnv((env) => {
+    const one = open(env);
+    const two = open(env, ["x\ny\nz\n", "X\ny\nZ\n"]);
+    one.focus().fire("keydown", { key: "ArrowDown" });
+    one.focus().fire("keydown", { key: "ArrowDown" });
+    two.focus().fire("keydown", { key: "ArrowDown" });
+    assert.deepEqual(one.active(), ["new2", "old2"]);
+    assert.deepEqual(two.active(), ["new0", "old0"]);
+    one.handle.dispose();
+    two.handle.goTo(1);
+    assert.deepEqual(two.active(), ["new2", "old2"]);
+    two.handle.dispose();
+    assert.equal(env.win.listenerCount(), 0);
+  });
+});
+
+test("equal texts and hostile names give no band and no markup", () => {
+  withEnv((env) => {
+    const same = open(env, ["a\nb\n", "a\nb\n"]);
+    assert.equal(same.paths().length, 0);
+    same.focus().fire("keydown", { key: "ArrowDown" });
+    assert.deepEqual(same.active(), []);
+    const c = open(env, ["<script>1</script>\n", "<i>2</i>\n"]);
+    for (const e of c.container.all()) assert.ok(["div", "span", "svg", "path"].includes(e.tag), e.tag);
+  });
+});
+
+test("keyStep, nextBlock and shouldFocus are those of memcore", () => {
+  const target = {};
+  const key = (k, extra = {}) => ({ key: k, target, currentTarget: target, defaultPrevented: false, ...extra });
+  assert.equal(keyStep(key("ArrowDown"), null), 1);
+  assert.equal(keyStep(key("ArrowUp"), { isCollapsed: true }), -1);
+  assert.equal(keyStep(key("ArrowDown", { target: {} }), null), 0);
+  assert.equal(keyStep(key("ArrowDown", { ctrlKey: true }), null), 0);
+  assert.equal(keyStep(key("ArrowDown", { isComposing: true }), null), 0);
+  assert.equal(keyStep(key("ArrowDown", { defaultPrevented: true }), null), 0);
+  assert.equal(keyStep(key("ArrowDown"), { isCollapsed: false }), 0);
+  assert.equal(keyStep(key("ArrowLeft"), null), 0);
+  assert.equal(nextBlock(0, -1, 1), -1);
+  assert.equal(nextBlock(3, -1, 1), 0);
+  assert.equal(nextBlock(3, -1, -1), 2);
+  assert.equal(nextBlock(3, 2, 1), 2);
+  assert.equal(nextBlock(3, 0, -1), 0);
+  assert.equal(nextBlock(3, 0, 1), 1);
+  const plain = { button: 0, defaultPrevented: false, target: { closest: () => null } };
+  assert.equal(shouldFocus(plain, { isCollapsed: true }), true);
+  assert.equal(shouldFocus(plain, null), true);
+  assert.equal(shouldFocus(plain, { isCollapsed: false }), false);
+  assert.equal(shouldFocus({ ...plain, button: 2 }, null), false);
+  assert.equal(shouldFocus({ ...plain, defaultPrevented: true }, null), false);
+  assert.equal(shouldFocus({ ...plain, shiftKey: true }, null), false);
+  assert.equal(shouldFocus({ ...plain, target: { closest: () => ({}) } }, null), false);
+});

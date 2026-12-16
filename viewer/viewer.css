@@ -11,7 +11,11 @@
   --gr-chg: #fdf3d8;
   --gr-add-word: #b4e8c1;
   --gr-del-word: #f6b8b8;
+  --gr-add-stroke: #8fd3a2;
+  --gr-del-stroke: #eba0a0;
+  --gr-chg-stroke: #e6cf8a;
   --gr-hunk: #2f5f9e;
+  --gr-active: #2f5f9e;
   --gr-gap: #ecebe6;
   --gr-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--gr-fg);
@@ -31,7 +35,11 @@
     --gr-chg: #302a12;
     --gr-add-word: #1f5c33;
     --gr-del-word: #7a2626;
+    --gr-add-stroke: #2c7a46;
+    --gr-del-stroke: #a24444;
+    --gr-chg-stroke: #8c7a2c;
     --gr-hunk: #8fb4e8;
+    --gr-active: #8fb4e8;
     --gr-gap: #232321;
   }
 }
@@ -51,12 +59,20 @@
 
 .gr-viewer .gr-head, .gr-viewer .gr-body { display: grid; grid-template-columns: minmax(0, 1fr) 9% minmax(0, 1fr); }
 .gr-viewer .gr-head { border-bottom: 1px solid var(--gr-border); color: var(--gr-muted); }
-.gr-viewer .gr-body { overflow: clip; background: var(--gr-surface); }
+.gr-viewer .gr-body { overflow: clip; overflow-anchor: none; background: var(--gr-surface); }
+.gr-viewer .gr-focus:focus-visible { outline: 2px solid var(--gr-active); outline-offset: 2px; }
 .gr-viewer .gr-name { padding: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
 .gr-viewer .gr-name:first-child { grid-column: 1; }
 .gr-viewer .gr-name:last-child { grid-column: 3; }
 .gr-viewer .gr-side { min-width: 0; align-self: start; }
-.gr-viewer .gr-gap { background: var(--gr-gap); border-left: 1px solid var(--gr-border); border-right: 1px solid var(--gr-border); }
+.gr-viewer .gr-gap { position: relative; background: var(--gr-gap); border-left: 1px solid var(--gr-border); border-right: 1px solid var(--gr-border); }
+.gr-viewer .gr-bands { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
+.gr-viewer .gr-band-add { fill: var(--gr-add); stroke: var(--gr-add-stroke); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.gr-viewer .gr-band-del { fill: var(--gr-del); stroke: var(--gr-del-stroke); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.gr-viewer .gr-band-change { fill: var(--gr-chg); stroke: var(--gr-chg-stroke); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.gr-viewer .gr-band.gr-active { stroke: var(--gr-active); stroke-width: 2px; }
+.gr-viewer .gr-line.gr-active { outline: 1px solid var(--gr-active); outline-offset: -1px; }
+.gr-viewer .gr-end { height: 0; }
 .gr-viewer .gr-line { display: flex; align-items: flex-start; min-height: 1.5em; }
 .gr-viewer .gr-line.gr-add { background: var(--gr-add); }
 .gr-viewer .gr-line.gr-del { background: var(--gr-del); }
