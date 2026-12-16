@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "name": "one replaced line",
+      "old": "a\nb\nc\n",
+      "new": "a\nB\nc\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\nb\nc\n", "edits": [[1, 1, "B\n"]] }
+    },
+    {
+      "name": "repeated lines keep Git's match",
+      "old": "x\ny\nx\n",
+      "new": "x\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "x\ny\nx\n", "edits": [[1, 2, ""]] }
+    },
+    {
+      "name": "crlf lines",
+      "old": "a\r\nb\r\n",
+      "new": "a\r\nc\r\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\r\nb\r\n", "edits": [[1, 1, "c\r\n"]] }
+    },
+    {
+      "name": "no final newline appears",
+      "old": "a\nb\n",
+      "new": "a\nb",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\nb\n", "edits": [[1, 1, "b"]] }
+    },
+    {
+      "name": "no final newline disappears",
+      "old": "a\nb",
+      "new": "a\nb\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\nb", "edits": [[1, 1, "b\n"]] }
+    },
+    {
+      "name": "no final newline on both sides",
+      "old": "a\nb",
+      "new": "a\nc",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\nb", "edits": [[1, 1, "c"]] }
+    },
+    {
+      "name": "lines appended after a line with no final newline",
+      "old": "a",
+      "new": "a\nb\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a", "edits": [[0, 1, "a\nb\n"]] }
+    },
+    {
+      "name": "addition",
+      "status": "A",
+      "old": "",
+      "new": "a\nb\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "", "edits": [[0, 0, "a\nb\n"]] }
+    },
+    {
+      "name": "file emptied",
+      "old": "a\nb\n",
+      "new": "",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\nb\n", "edits": [[0, 2, ""]] }
+    },
+    {
+      "name": "deletion",
+      "status": "D",
+      "old": "a\nb\n",
+      "new": "",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\nb\n", "edits": [[0, 2, ""]] }
+    },
+    {
+      "name": "insertion at the top",
+      "old": "a\n",
+      "new": "z\na\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\n", "edits": [[0, 0, "z\n"]] }
+    },
+    {
+      "name": "empty lines",
+      "old": "a\n\n\nb\n",
+      "new": "a\n\nb\n",
+      "record": { "oldName": "f.txt", "newName": "f.txt", "original": "a\n\n\nb\n", "edits": [[2, 1, ""]] }
+    },
+    {
+      "name": "two runs in one hunk",
+      "old": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n",
+      "new": "l1\nl2\nX\nl4\nl5\nY\nl7\nl8\n",
+      "record": {
+        "oldName": "f.txt",
+        "newName": "f.txt",
+        "original": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n",
+        "edits": [[2, 1, "X\n"], [2, 1, "Y\n"]]
+      }
+    },
+    {
+      "name": "two hunks far apart",
+      "old": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\n",
+      "new": "l1\nX\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nY\nl20\n",
+      "record": {
+        "oldName": "f.txt",
+        "newName": "f.txt",
+        "original": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\n",
+        "edits": [[1, 1, "X\n"], [16, 1, "Y\n"]]
+      }
+    }
+  ]
+}

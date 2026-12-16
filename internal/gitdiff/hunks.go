@@ -99,7 +99,7 @@ type side struct {
 func (s *side) add(n int) { s.rows++; s.text += n }
 func (s *side) over() error {
 	switch {
-	case s.rows > MaxSideLines:
+	case s.rows+1-s.noEOL > MaxSideLines: // one line plus each LF, as sideLines counts
 		return unsupported(ReasonTooManyRows)
 	case s.text+s.rows-s.noEOL > MaxSideBytes:
 		return unsupported(ReasonTooManyBytes)

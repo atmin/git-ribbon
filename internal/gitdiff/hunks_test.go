@@ -188,8 +188,16 @@ func TestParseHunks(t *testing.T) {
 		rows := func(n int) string {
 			return fmt.Sprintf("@@ -0,0 +1,%d @@\n", n) + strings.Repeat("+x\n", n)
 		}
-		if hs := fits(rows(MaxSideLines)); hs.Unsupported != "" {
-			t.Errorf("%d rows: %q", MaxSideLines, hs.Unsupported)
+		// A side counts one line plus each LF, so a last row with its LF adds one.
+		if hs := fits(rows(MaxSideLines - 1)); hs.Unsupported != "" {
+			t.Errorf("%d rows: %q", MaxSideLines-1, hs.Unsupported)
+		}
+		if hs := fits(rows(MaxSideLines)); hs.Unsupported == "" || len(hs.List) != 0 {
+			t.Errorf("%d rows with a final LF: %+v", MaxSideLines, hs)
+		}
+		noLF := fmt.Sprintf("@@ -0,0 +1,%d @@\n", MaxSideLines) + strings.Repeat("+x\n", MaxSideLines) + "\\ No newline at end of file\n"
+		if hs := fits(noLF); hs.Unsupported != "" {
+			t.Errorf("%d rows, last without LF: %q", MaxSideLines, hs.Unsupported)
 		}
 		if hs := fits(rows(MaxSideLines + 1)); hs.Unsupported == "" || len(hs.List) != 0 {
 			t.Errorf("one row over: %+v", hs)
