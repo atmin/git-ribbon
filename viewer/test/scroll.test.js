@@ -10,6 +10,7 @@ import {
   nextBlock,
   shouldFocus,
   splitDestination,
+  splitGeometry,
   splitLayout,
   splitLines,
   splitOffsets,
@@ -135,6 +136,130 @@ test("a change with an empty side anchors at the line index, even at the end of 
     assert.equal(empty.height, Math.max(...sizes));
     assert.deepEqual(splitPositions(empty, empty.height / 2), sizes.map((h) => h / 2));
     assert.deepEqual(splitPositions(empty, empty.height), sizes);
+  }
+});
+
+// These coordinates are relative to the whole body. Only the gap takes
+// ribbon fills. Each nonempty end overlaps the row background by half a pixel.
+const bodyBox = { width: 230, height: 80, gapLeft: 100, gapRight: 130 };
+
+test("one perimeter and only the opposite pane marker", () => {
+  const small = lines("a\nb\nc\n");
+  const large = lines("a\nB\nC\nc\n");
+  const add = splitLayout(changeBlocks(small, large), [marks(3), marks(4)], [60, 80]);
+  const del = splitLayout(changeBlocks(large, small), [marks(4), marks(3)], [80, 60]);
+  for (const layout of [add, del]) {
+    assert.deepEqual(layout.blocks[0].paired, [40, 40]);
+    assert.equal(splitDestination(layout, 0, 40), 20);
+  }
+  const added = splitGeometry(add.blocks[0], bodyBox, [7, 3]);
+  assert.deepEqual(added, {
+    fills: [
+      { kind: "change", d: "M100 27C115 27 115 23 130 23H130.5V63H130C115 63 115 47 100 47H99.5V27Z" },
+      { kind: "add", d: "M100 47C115 47 115 43 130 43H130.5V63H130C115 63 115 47 100 47Z" },
+    ],
+    outline: "M100 27.5C115 27.5 115 23.5 130 23.5H229.5V62.5H130C115 62.5 115 46.5 100 46.5H0.5V27.5Z",
+    marker: { kind: "add", d: "M0 47.5H100" },
+  });
+  const removed = splitGeometry(del.blocks[0], bodyBox, [3, 7]);
+  assert.deepEqual(removed, {
+    fills: [
+      { kind: "change", d: "M100 23C115 23 115 27 130 27H130.5V47H130C115 47 115 63 100 63H99.5V23Z" },
+      { kind: "del", d: "M100 43C115 43 115 47 130 47C115 47 115 63 100 63H99.5V43Z" },
+    ],
+    outline: "M100 23.5C115 23.5 115 27.5 130 27.5H229.5V46.5H130C115 46.5 115 62.5 100 62.5H0.5V23.5Z",
+    marker: { kind: "del", d: "M230 47.5H130" },
+  });
+  for (const [layout, shifts, before] of [[add, [7, 3], added], [del, [3, 7], removed]]) {
+    const active = splitGeometry(layout.blocks[0], bodyBox, shifts, 2);
+    assert.deepEqual(active.fills, before.fills);
+    assert.deepEqual(active.marker, before.marker);
+    assert.equal(active.outline, layout === add
+      ? "M100 28C115 28 115 24 130 24H229V62H130C115 62 115 46 100 46H1V28Z"
+      : "M100 24C115 24 115 28 130 28H229V46H130C115 46 115 62 100 62H1V24Z");
+    assert.equal(splitDestination(layout, 0, 40), 20);
+  }
+});
+
+test("wrapped pairs have no tail or marker and the outline stays inside all four edges", () => {
+  const blocks = changeBlocks(lines("a\nb\n"), lines("A\nB\n"));
+  const layout = splitLayout(blocks, [marks(2), marks(2, 40)], [40, 80]);
+  const box = { width: 231, height: 80, gapLeft: 100.25, gapRight: 130.75 };
+  assert.deepEqual(layout.blocks[0].paired, [40, 80]);
+  const normal = splitGeometry(layout.blocks[0], box);
+  assert.equal(normal.marker, null);
+  assert.deepEqual(normal.fills, [{
+    kind: "change",
+    d: "M100.25 0C115.5 0 115.5 0 130.75 0H131.25V80H130.75C115.5 80 115.5 40 100.25 40H99.75V0Z",
+  }]);
+  assert.equal(normal.outline, "M100.25 0.5C115.5 0.5 115.5 0.5 130.75 0.5H230.5V79.5H130.75C115.5 79.5 115.5 39.5 100.25 39.5H0.5V0.5Z");
+  const active = splitGeometry(layout.blocks[0], box, [0, 0], 2);
+  assert.equal(active.outline, "M100.25 1C115.5 1 115.5 1 130.75 1H230V79H130.75C115.5 79 115.5 39 100.25 39H1V1Z");
+});
+
+test("pure changes taper at the anchor without outlining an empty pane", () => {
+  const two = lines("a\nb\n");
+  const box = { ...bodyBox, height: 40 };
+  const add = splitLayout(changeBlocks([], two), [marks(0), marks(2)], [0, 40]);
+  const del = splitLayout(changeBlocks(two, []), [marks(2), marks(0)], [40, 0]);
+  for (const layout of [add, del]) assert.deepEqual(layout.blocks[0].paired, [0, 0]);
+  assert.deepEqual(splitGeometry(add.blocks[0], box), {
+    fills: [{ kind: "add", d: "M100 0C115 0 115 0 130 0H130.5V40H130C115 40 115 0 100 0Z" }],
+    outline: "M100.5 0.5C115 0.5 115 0.5 130 0.5H229.5V39.5H130C115 39.5 115 0.5 100.5 0.5Z",
+    marker: { kind: "add", d: "M0 0.5H100" },
+  });
+  assert.deepEqual(splitGeometry(del.blocks[0], box, [0, 0], 2), {
+    fills: [{ kind: "del", d: "M100 0C115 0 115 0 130 0C115 0 115 40 100 40H99.5V0Z" }],
+    outline: "M100 1C115 1 115 1 129 1C115 1 115 39 100 39H1V1Z",
+    marker: { kind: "del", d: "M230 0.5H130" },
+  });
+  const middle = splitLayout(changeBlocks(lines("a\nc\n"), lines("a\nb\nc\n")), [marks(2), marks(3)], [40, 60]);
+  assert.deepEqual(middle.blocks[0].paired, [20, 20]);
+  const shifted = splitGeometry(middle.blocks[0], bodyBox, [10, 2]);
+  assert.equal(shifted.marker.d, "M0 30.5H100");
+  assert.equal(shifted.outline, "M100.5 30C115 30 115 22.5 130 22.5H229.5V41.5H130C115 41.5 115 30 100.5 30Z");
+});
+
+test("an extra row at the end reserves the last pixel for the clamped marker", () => {
+  const one = lines("a\n");
+  const two = lines("A\nB\n");
+  const box = { ...bodyBox, height: 40 };
+  // A wrapped pair can end anywhere in the last pixel. Its outline
+  // should meet the marker without a gap even at a fractional boundary.
+  for (const anchor of [40, 39.25]) {
+    const add = splitLayout(changeBlocks(one, two), [marks(1, anchor), marks(2)], [anchor, 40]);
+    const del = splitLayout(changeBlocks(two, one), [marks(2), marks(1, anchor)], [40, anchor]);
+    for (const stroke of [1, 2]) {
+      const inset = stroke / 2;
+      const a = splitGeometry(add.blocks[0], box, [0, 0], stroke);
+      const d = splitGeometry(del.blocks[0], box, [0, 0], stroke);
+      assert.equal(a.marker.d, "M0 39.5H100");
+      assert.equal(d.marker.d, "M230 39.5H130");
+      assert.ok(a.outline.includes(`100 ${39 - inset}H${inset}V`));
+      assert.ok(d.outline.includes(`H${230 - inset}V${39 - inset}H130`));
+      assert.equal(a.fills[1].kind, "add");
+      assert.equal(d.fills[1].kind, "del");
+    }
+  }
+});
+
+test("pure additions and removals at EOF taper just above the clamped marker", () => {
+  const one = lines("a\n");
+  const two = lines("a\nb\n");
+  const box = { ...bodyBox, height: 40 };
+  const add = splitLayout(changeBlocks(one, two), [marks(1), marks(2)], [20, 40]);
+  const del = splitLayout(changeBlocks(two, one), [marks(2), marks(1)], [40, 20]);
+  for (const stroke of [1, 2]) {
+    const a = splitGeometry(add.blocks[0], box, [20, 0], stroke);
+    const d = splitGeometry(del.blocks[0], box, [0, 20], stroke);
+    assert.equal(a.marker.d, "M0 39.5H100");
+    assert.equal(d.marker.d, "M230 39.5H130");
+    assert.equal(a.outline, stroke === 1
+      ? "M100.5 38.5C115 38.5 115 20.5 130 20.5H229.5V39.5H130C115 39.5 115 38.5 100.5 38.5Z"
+      : "M101 38C115 38 115 21 130 21H229V39H130C115 39 115 38 101 38Z");
+    assert.equal(d.outline, stroke === 1
+      ? "M100 20.5C115 20.5 115 38.5 129.5 38.5C115 38.5 115 39.5 100 39.5H0.5V20.5Z"
+      : "M100 21C115 21 115 38 129 38C115 38 115 39 100 39H1V21Z");
   }
 });
 

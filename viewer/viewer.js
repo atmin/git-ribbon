@@ -555,6 +555,59 @@ export function bandPath({ old, new: newer }, width, [oldShift, newShift] = [0, 
   return `M0 ${a}C${mid} ${a} ${mid} ${c} ${width} ${c}L${width} ${d}C${mid} ${d} ${mid} ${b} 0 ${b}Z`;
 }
 
+// splitGeometry works in body coordinates. The panes span [0, gapLeft]
+// and [gapRight, width]. Only the exterior path and marker take a stroke.
+// The marker uses a flat cap, so its endpoint stays on the pane boundary.
+export function splitGeometry(block, { width, height, gapLeft, gapRight }, shifts = [0, 0], stroke = 1) {
+  const { kind, paired, extra } = block;
+  const [dyOld, dyNew] = shifts;
+  const oldTop = block.old.top + dyOld;
+  const oldBottom = block.old.bottom + dyOld;
+  const newTop = block.new.top + dyNew;
+  const newBottom = block.new.bottom + dyNew;
+  const mid = (gapLeft + gapRight) / 2;
+  const curve = (from, x, to) => `C${mid} ${from} ${mid} ${to} ${x} ${to}`;
+
+  // Extend the ends over the adjacent row backgrounds to seal fractional
+  // joins. Leave each taper at the exact gap edge. A tail uses the same
+  // lower curve as the full fill underneath it.
+  function fill(color, a, b) {
+    const right = b === newBottom ? "" : `H${gapRight + 0.5}V${newBottom}H${gapRight}`;
+    const left = a === oldBottom ? "" : `H${gapLeft - 0.5}V${a}`;
+    const d = `M${gapLeft} ${a}` + curve(a, gapRight, b) + right + curve(newBottom, gapLeft, oldBottom) + left + "Z";
+    return { kind: color, d };
+  }
+
+  const fills = [fill(kind, oldTop, newTop)];
+  if (kind === "change" && extra) fills.push(fill(extra, paired[0] + dyOld, paired[1] + dyNew));
+
+  let marker = null;
+  let reserve = 0;
+  if (extra) {
+    const left = extra === "add";
+    const anchor = left ? paired[0] + dyOld : paired[1] + dyNew;
+    const y = Math.max(0.5, Math.min(height - 0.5, anchor + 0.5));
+    marker = { kind: extra, d: left ? `M0 ${y}H${gapLeft}` : `M${width} ${y}H${gapRight}` };
+    // Move the outline up only as far as the marker moved into the pane.
+    reserve = clamp(anchor + 0.5 - y, 1);
+  }
+
+  const inset = stroke / 2;
+  const tip = (y) => Math.max(inset, Math.min(height - inset - reserve, y));
+  const add = kind === "add";
+  const del = kind === "del";
+  const xOld = add ? gapLeft + inset : gapLeft;
+  const xNew = del ? gapRight - inset : gapRight;
+  const a = add ? tip(oldTop) : oldTop + inset;
+  const b = del ? tip(newTop) : newTop + inset;
+  const c = del ? b : newBottom - inset - (extra === "del" ? reserve : 0);
+  const d = add ? a : oldBottom - inset - (extra === "add" ? reserve : 0);
+  const right = del ? "" : `H${width - inset}V${c}H${gapRight}`;
+  const left = add ? "" : `H${inset}V${a}`;
+  const outline = `M${xOld} ${a}` + curve(a, xNew, b) + right + curve(c, xOld, d) + left + "Z";
+  return { fills, outline, marker };
+}
+
 // splitLayout assigns a shared distance to each unchanged run, pair, and unpaired tail. Only change blocks need line
 // measurements. The browser supplies the height of each column separately.
 export function splitLayout(blocks, [oldMeasures, newMeasures], heights) {
@@ -579,8 +632,13 @@ export function splitLayout(blocks, [oldMeasures, newMeasures], heights) {
       const b = edge(newMeasures, pair.new);
       if (a && b) advance([a.bottom, b.bottom]);
     }
+    // Before the unpaired tail, from holds the last pair's lower edges,
+    // or the two anchors when the block has no pairs.
+    const paired = from;
+    const delta = (block.new.to - block.new.from) - (block.old.to - block.old.from);
+    const extra = delta > 0 ? "add" : delta < 0 ? "del" : null;
     advance([old.bottom, newer.bottom]);
-    bounds[index] = { kind: block.kind, old, new: newer, start, end: height };
+    bounds[index] = { kind: block.kind, old, new: newer, paired, extra, start, end: height };
   });
   advance(heights);
   return { spans, blocks: bounds, height, heights };
