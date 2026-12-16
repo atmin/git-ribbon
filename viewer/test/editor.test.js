@@ -146,6 +146,34 @@ test("the selected text anchors whole lines and protects a draft across navigati
   assert.notEqual(await page.ready, viewer);
 });
 
+test("opening a comment keeps the Unified outline and original line addresses", async (t) => {
+  const { viewer, hover, get, review, key } = await setup(t, reduced);
+  assert.ok(viewer.goTo(1));
+  const old = viewer.lineAt("old", 80);
+  const added = viewer.lineAt("new", 79);
+  function checkRows() {
+    assert.equal(viewer.lineAt("old", 80), old);
+    assert.equal(viewer.lineAt("new", 79), added);
+    for (const row of [old, added]) {
+      assert.equal(row.getAttribute("data-block"), "1");
+      assert.ok(row.hasClass("gr-block-change") && row.hasClass("gr-active"));
+      assert.equal(row.hasClass("gr-first"), row === old);
+      assert.equal(row.hasClass("gr-last"), row === added);
+    }
+  }
+  checkRows();
+  const action = hover("old", 80);
+  action.click();
+  assert.match(get("editor").textContent, /Old line 80/);
+  const { side, first, last, excerpt } = review.draft;
+  assert.deepEqual({ side, first, last, excerpt }, { side: "old", first: 80, last: 80, excerpt: "old" });
+  checkRows();
+  assert.ok(key("Escape"));
+  assert.equal(action.focused, 1);
+  assert.deepEqual(viewer.locate(action), { side: "old", line: 80 });
+  checkRows();
+});
+
 test("Unified context offers both sides with their own numbers and retains draft text", async (t) => {
   const { get, hover, viewer, select, type, key, review } = await setup(t);
   viewer.setView("unified");

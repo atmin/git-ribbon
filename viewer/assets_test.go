@@ -132,6 +132,7 @@ func TestStyles(t *testing.T) {
 		checkRule(normal, ".gr-fill-"+kind.name, "fill: var(--gr-"+kind.color+")")
 		stroke := "stroke: var(--gr-" + kind.color + "-stroke)"
 		checkRule(normal, ".gr-band-"+kind.name, stroke)
+		checkRule(normal, ".gr-block-"+kind.name+"::before", "border-color: var(--gr-"+kind.color+"-stroke)")
 		if kind.name != "change" {
 			checkRule(normal, ".gr-anchor-"+kind.name, stroke)
 		}
@@ -144,12 +145,20 @@ func TestStyles(t *testing.T) {
 	checkRule(forced, ".gr-band.gr-active", "stroke: Highlight")
 	checkRule(normal, ".gr-focus:focus-visible", "outline: 2px solid var(--gr-active)")
 	checkRule(normal, ".gr-end", "height: 0")
-	// Unified still uses a continuous gutter mark, even when a row wraps.
-	checkRule(normal, ".gr-urow.gr-active", "box-shadow: inset 3px 0 0 var(--gr-active)")
-	if regexp.MustCompile(`\.gr-urow\.gr-active\s*\{[^}]*(outline|border):`).MatchString(css) {
-		t.Error("Unified draws horizontal lines between active rows")
+	// The pseudo-element keeps all four edges inside each group of Unified
+	// rows. Only the first and last row close a horizontal edge.
+	checkRule(normal, ".gr-urow[data-block]", "position: relative")
+	checkRule(normal, ".gr-urow[data-block]::before", `content: ""`, "position: absolute", "inset: 0",
+		"pointer-events: none", "border-style: none solid", "border-width: 1px")
+	checkRule(normal, ".gr-urow.gr-first::before", "border-top-style: solid")
+	checkRule(normal, ".gr-urow.gr-last::before", "border-bottom-style: solid")
+	checkRule(normal, ".gr-urow.gr-active::before", "border-width: 2px", "border-color: var(--gr-active)")
+	checkRule(forced, ".gr-urow[data-block]::before", "border-color: CanvasText", "forced-color-adjust: none")
+	checkRule(forced, ".gr-urow.gr-active::before", "border-color: Highlight")
+	rowRule := `(?:\.gr-urow|\.gr-block-[\w-]+|\[data-block\b)[^{}]*\{[^}]*`
+	if regexp.MustCompile(rowRule + `(box-shadow|outline)\s*:`).MatchString(css) {
+		t.Error("Unified has a stripe or an outline on each row")
 	}
-	checkRule(forced, ".gr-urow.gr-active::before", "position: absolute", "background: Highlight")
 	// Signs and numbers come from data attributes and stay out of selection.
 	for _, want := range []string{"content: attr(data-n)", "content: attr(data-sign)"} {
 		if !strings.Contains(css, want) {

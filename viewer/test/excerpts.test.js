@@ -52,6 +52,29 @@ test("excerpts show labeled Unified rows with both original numbers and explicit
   assert.equal(c.byClass("gr-eof").length, 1);
 });
 
+test("omitted lines separate outlines", (t) => {
+  const env = setup(t);
+  const c = env.container();
+  const h = mount(c, record());
+  const locations = (name) => c.byClass(name).map((row) => h.locate(row));
+  assert.deepEqual(locations("gr-first"), [
+    { side: "old", line: 98 }, { side: "old", line: 100 }, { side: "old", line: 120 },
+  ]);
+  assert.deepEqual(locations("gr-last"), [
+    { side: "new", line: 99 }, { side: "new", line: 101 }, { side: "old", line: 120 },
+  ]);
+  for (const row of [...c.byClass("gr-reduced"), ...c.byClass("gr-omitted"), ...c.byClass("gr-same")]) {
+    assert.equal(row.getAttribute("data-block"), null);
+    assert.ok(!row.classes.some((name) => name.startsWith("gr-block-")));
+  }
+  assert.ok(h.goTo(1));
+  assert.deepEqual(locations("gr-active"), [{ side: "old", line: 100 }, { side: "new", line: 101 }]);
+  assert.ok(h.goTo(2));
+  assert.deepEqual(locations("gr-active"), [{ side: "old", line: 120 }]);
+  assert.ok(h.lineAt("old", 120).hasClass("gr-block-del"));
+  assert.equal(c.byClass("gr-anchor").length, 0);
+});
+
 test("jumps and callbacks follow edits across gaps even when the changed rows touch on screen", (t) => {
   const env = setup(t);
   const c = env.container(400);

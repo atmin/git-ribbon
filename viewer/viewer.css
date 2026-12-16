@@ -76,10 +76,24 @@
 .gr-viewer .gr-band-del, .gr-viewer .gr-anchor-del { stroke: var(--gr-del-stroke); }
 .gr-viewer .gr-band-change { stroke: var(--gr-chg-stroke); }
 .gr-viewer .gr-band.gr-active { stroke: var(--gr-active); stroke-width: 2px; }
-.gr-viewer .gr-urow.gr-active { box-shadow: inset 3px 0 0 var(--gr-active); }
 .gr-viewer .gr-end { height: 0; }
 .gr-viewer .gr-line, .gr-viewer .gr-urow { display: flex; align-items: flex-start; min-height: 1.5em; }
 .gr-viewer .gr-unified { padding: 8px 0; overflow-x: auto; background: var(--gr-surface); border-radius: 8px; }
+.gr-viewer .gr-urow[data-block] { position: relative; }
+.gr-viewer .gr-urow[data-block]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-style: none solid;
+  border-width: 1px;
+}
+.gr-viewer .gr-block-add::before { border-color: var(--gr-add-stroke); }
+.gr-viewer .gr-block-del::before { border-color: var(--gr-del-stroke); }
+.gr-viewer .gr-block-change::before { border-color: var(--gr-chg-stroke); }
+.gr-viewer .gr-urow.gr-first::before { border-top-style: solid; }
+.gr-viewer .gr-urow.gr-last::before { border-bottom-style: solid; }
+.gr-viewer .gr-urow.gr-active::before { border-color: var(--gr-active); border-width: 2px; }
 .gr-viewer .gr-reduced, .gr-viewer .gr-omitted { padding: 6px 12px; overflow-wrap: anywhere; font: 13px/1.5 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
 .gr-viewer .gr-reduced { color: var(--gr-fg); font-weight: 600; }
 .gr-viewer .gr-omitted { color: var(--gr-hunk); background: var(--gr-bg); border-block: 1px solid var(--gr-border); }
@@ -126,17 +140,8 @@
   .gr-viewer .gr-fill { fill: Canvas; }
   .gr-viewer .gr-band, .gr-viewer .gr-anchor { stroke: CanvasText; }
   .gr-viewer .gr-band.gr-active { stroke: Highlight; }
-  .gr-viewer .gr-urow.gr-active { position: relative; }
-  .gr-viewer .gr-urow.gr-active::before {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: 3px;
-    background: Highlight;
-    forced-color-adjust: none;
-    pointer-events: none;
-  }
+  .gr-viewer .gr-urow[data-block]::before { forced-color-adjust: none; border-color: CanvasText; }
+  .gr-viewer .gr-urow.gr-active::before { border-color: Highlight; }
   .gr-viewer .gr-word-del { outline: 1px dotted; }
   .gr-viewer .gr-word-add { outline: 1px solid; }
 }

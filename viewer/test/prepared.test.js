@@ -72,6 +72,50 @@ test("Unified shows every line with both numbers, drawn from data attributes", (
   });
 });
 
+test("one outline spans old and new Unified rows", () => {
+  withDom((env) => {
+    const c = env.container(719);
+    const h = mount(c, prep("old 1\nold 2\nkept\nnext\nremoved\n", [[0, 2, "new\n"], [1, 0, "added\n"], [1, 1, ""]]));
+    assert.equal(h.changes, 3);
+    const edges = () => urows(c).map((row) => [
+      row.getAttribute("data-block"), row.classes.find((name) => name.startsWith("gr-block-")),
+      row.hasClass("gr-first"), row.hasClass("gr-last"),
+    ]);
+    const expected = [
+      ["0", "gr-block-change", true, false],
+      ["0", "gr-block-change", false, false],
+      ["0", "gr-block-change", false, true],
+      [null, undefined, false, false],
+      ["1", "gr-block-add", true, true],
+      [null, undefined, false, false],
+      ["2", "gr-block-del", true, true],
+    ];
+    assert.deepEqual(edges(), expected);
+    assert.deepEqual(urows(c).map(kindOf), ["del", "del", "add", "same", "add", "same", "del"]);
+    assert.equal(c.byClass("gr-anchor").length, 0);
+    const marker = env.doc.createElement("button");
+    const old = h.lineAt("old", 2);
+    h.setMarkers([{ side: "old", line: 2, element: marker }]);
+    assert.ok(old.contains(marker));
+    assert.ok(h.goTo(0));
+    const selected = () => c.byClass("gr-active").map((row) => h.locate(row));
+    assert.deepEqual(selected(), [{ side: "old", line: 1 }, { side: "old", line: 2 }, { side: "new", line: 1 }]);
+    assert.ok(h.goTo(1));
+    assert.deepEqual(selected(), [{ side: "new", line: 3 }]);
+    assert.equal(h.lineAt("old", 2), old);
+    assert.deepEqual(edges(), expected);
+    env.resize(c, 720);
+    assert.equal(h.view, "split");
+    assert.ok(h.goTo(2));
+    env.resize(c, 719);
+    assert.equal(h.view, "unified");
+    assert.deepEqual(selected(), [{ side: "old", line: 5 }]);
+    assert.deepEqual(edges(), expected);
+    assert.ok(h.lineAt("old", 2).contains(marker));
+    assert.equal(h.rangeText("old", 1, 2), "old 1\nold 2\n");
+  });
+});
+
 test("goTo, active callbacks and line lookup work in both views", () => {
   withDom((env) => {
     const calls = [];
@@ -130,6 +174,7 @@ test("raw Unified is unchanged and has no change targets", () => {
     assert.equal(h.view, "unified");
     assert.equal(c.byClass("gr-diff").length, 1);
     assert.equal(urows(c).length, 0);
+    assert.equal(c.byClass("gr-first").length + c.byClass("gr-last").length, 0);
     assert.equal(h.goTo(0), false);
     assert.equal(h.changes, 0);
     assert.equal(h.lineAt("old", 1), null);

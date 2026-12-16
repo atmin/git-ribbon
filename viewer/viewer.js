@@ -513,6 +513,7 @@ function preparedUnified(doc, model) {
     const block = blockOf.get(`${op.kind}${op.kind === "+" ? n : o}`);
     if (block !== undefined) {
       row.setAttribute("data-block", String(block));
+      row.classList.add(`gr-block-${blocks[block].kind}`);
       changed[block].push(row);
     }
     if (op.kind !== "+") {
@@ -527,6 +528,10 @@ function preparedUnified(doc, model) {
     }
     return row;
   });
+  for (const group of changed) {
+    group[0].classList.add("gr-first");
+    group.at(-1).classList.add("gr-last");
+  }
   if (model.reason) rows.unshift(build(doc, "div", { class: "gr-reduced" }, ["Reduced context · ", model.reason]));
   const element = build(doc, "div", { class: "gr-unified" }, rows);
   return { element, blocks, oldRows, newRows, changed, rows };
