@@ -2,6 +2,32 @@
 //
 // Importing the package needs neither a browser nor Git. A host serves the files of [Assets] unchanged.
 //
+// # Read-only host
+//
+// Serve viewer.js as an ES module and viewer.css as a stylesheet from [Assets].
+// For example, a Go 1.24 host can register both under the same static prefix:
+//
+//	mux.Handle("GET /-/static/", http.StripPrefix("/-/static/", http.FileServerFS(viewer.Assets)))
+//
+// Link /-/static/viewer.css from the page. Serve the host's browser script
+// under /-/static/ as an ES module. It imports ./viewer.js and mounts a
+// comparison using just the names and raw texts:
+//
+//	import { mount } from "./viewer.js";
+//	const comparison = mount(container, { oldName, newName, oldText, newText });
+//
+// Each comparison owns its view controls and handles Up and Down while its
+// split view has focus. Pass { scroller: panel } as the third argument for a
+// scrolling element. Omit scroller for page scrolling. In either case,
+// stickyInset gives the number of pixels covered at the top of the viewport
+// or a function that returns it. The viewer follows the container width.
+//
+// Call comparison.dispose() before replacing or removing the container.
+// This releases the listeners and observers and removes the comparison.
+// The viewer needs no Git repository, storage or clipboard access. The
+// standalone example in testdata/host demonstrates both scroll containers
+// with external scripts and styles under a same-origin policy.
+//
 // # Origin
 //
 // The line, word and Unified algorithms in viewer.js are copied from the memcore repository, file

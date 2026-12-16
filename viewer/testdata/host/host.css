@@ -1,0 +1,33 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --fg: #1d1d1b;
+  --muted: #65655e;
+  --border: #deded7;
+  font: 14px/1.5 system-ui, sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #121211; --fg: #e8e8e4; --muted: #b4b4ab; --border: #373735; }
+}
+
+body { margin: 0; }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 24px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.bar a { color: inherit; }
+.bar strong { margin-right: auto; }
+main { padding: 0 24px 24px; }
+section { scroll-margin-top: 64px; }
+h1, h2 { font-size: 18px; margin: 20px 0 8px; }
+p { color: var(--muted); margin: 6px 0 12px; }
+.history-layout { display: grid; grid-template-columns: clamp(320px, 28vw, 390px) minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; }
+aside { padding: 17px 18px; border-right: 1px solid var(--border); }
+#toggle { color: inherit; font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); cursor: pointer; }
+/* Keep the small fixture scrollable even on tall screens. */
+.history-detail { position: sticky; top: 64px; align-self: start; min-width: 0; max-height: min(280px, 100dvh - 76px); box-sizing: border-box; padding: 17px 18px; overflow: auto; }
+@media (max-width: 940px) {
+  .history-layout { display: block; }
+  aside { border-right: none; border-bottom: 1px solid var(--border); }
+  .bar, main { padding-inline: 12px; }
+}

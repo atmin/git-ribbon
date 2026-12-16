@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review and History · Git Ribbon viewer</title>
+  <link rel="stylesheet" href="/-/static/host.css">
+  <link rel="stylesheet" href="/-/static/viewer.css">
+  <script type="module" src="/-/static/start.js"></script>
+</head>
+<body>
+  <header id="bar" class="bar">
+    <strong>Git Ribbon viewer</strong>
+    <a href="#review-page">Review</a>
+    <a href="#history-page">History</a>
+  </header>
+  <main>
+    <section id="review-page">
+      <h1>Review</h1>
+      <p>Click a side-by-side comparison and press Up or Down to move between changes.</p>
+      <div id="review"></div>
+    </section>
+    <section id="history-page">
+      <h2>History</h2>
+      <div class="history-layout">
+        <aside>
+          <strong>Earlier version</strong>
+          <p>Scroll the comparison separately from the page.</p>
+          <button type="button" id="toggle" aria-controls="panel">Close comparison</button>
+        </aside>
+        <div id="panel" class="history-detail" role="region" aria-label="Version comparison">
+          <div id="history"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
