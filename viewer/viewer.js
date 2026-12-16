@@ -1,6 +1,6 @@
 // The raw text comparison of the Git Ribbon viewer. The line, word and Unified algorithms are copied from memcore
 // (internal/wiki/static/diff.js at revision 2de07e8, see doc.go). This file touches no DOM and imports nothing, so
-// node --test loads it as an ES module. A combined inline module can drop the "export " prefixes and keep the rest.
+// node --test loads it as an ES module. A report inlines this source unchanged, exports included.
 
 // diffContext is the count of kept lines around each change.
 const diffContext = 3;
@@ -139,7 +139,11 @@ export function wordRuns(oldLine, newLine, budget = wordBudget) {
 // pairs its lines in order, and leaves the excess lines unpaired. A pair has the runs of its words, or null for both
 // when the budget of tokens is spent. The budget is shared by all pairs, and a pair past it ends the word work.
 export function changeBlocks(a, b, budget = wordBudget) {
-  const ops = diffOps(a, b);
+  return blocksOf(diffOps(a, b), a, b, budget);
+}
+
+// blocksOf groups the edits ops, whoever chose them, into the blocks of changeBlocks. a and b are the lines they join.
+function blocksOf(ops, a, b, budget = wordBudget) {
   const blocks = [];
   let o = 0;
   let n = 0;
@@ -227,6 +231,47 @@ export function diffRows(oldName, newName, oldText, newText) {
   return rows;
 }
 
+// preparedLines checks a prepared comparison and rebuilds it from its edits, with no line comparison. The input has
+// the original text and edits [keep, remove, inserted text] in source order (see doc.go). It returns
+// { oldLines, newLines, ops, blocks }: the lines of both sides, the kept, removed and added lines in the order of
+// the file, and the blocks of changeBlocks for the same runs. It throws a TypeError for a wrong type and a RangeError
+// for a wrong count or position.
+export function preparedLines(c) {
+  if (typeof c.original !== "string") throw new TypeError("original must be a string");
+  if (!Array.isArray(c.edits)) throw new TypeError("edits must be an array");
+  const oldLines = splitLines(c.original);
+  const ops = [];
+  const newLines = [];
+  let at = 0;
+  c.edits.forEach((edit, i) => {
+    if (!Array.isArray(edit) || edit.length !== 3) throw new TypeError(`edit ${i} must be [keep, remove, inserted]`);
+    const [keep, remove, inserted] = edit;
+    if (typeof keep !== "number" || typeof remove !== "number") throw new TypeError(`edit ${i} counts must be numbers`);
+    if (typeof inserted !== "string") throw new TypeError(`edit ${i} inserted text must be a string`);
+    if (!Number.isInteger(keep) || !Number.isInteger(remove) || keep < 0 || remove < 0) throw new RangeError(`edit ${i} counts must be whole and not negative`);
+    if (remove === 0 && inserted === "") throw new RangeError(`edit ${i} changes nothing`);
+    if (i > 0 && keep === 0) throw new RangeError(`edit ${i} touches the run before it`);
+    if (keep + remove > oldLines.length - at) throw new RangeError(`edit ${i} passes the end of the original`);
+    for (const text of oldLines.slice(at, at + keep)) {
+      ops.push({ kind: " ", text });
+      newLines.push(text);
+    }
+    for (const text of oldLines.slice(at + keep, at + keep + remove)) ops.push({ kind: "-", text });
+    for (const text of splitLines(inserted)) {
+      ops.push({ kind: "+", text });
+      newLines.push(text);
+    }
+    at += keep + remove;
+  });
+  for (const text of oldLines.slice(at)) {
+    ops.push({ kind: " ", text });
+    newLines.push(text);
+  }
+  // Only the last line of a side lacks its newline.
+  if (newLines.some((line, i) => i < newLines.length - 1 && !line.endsWith("\n"))) throw new RangeError("a line without a newline is not the last");
+  return { oldLines, newLines, ops, blocks: blocksOf(ops, oldLines, newLines) };
+}
+
 // The limits of a full comparison, copied from memcore (internal/wiki/static/tokens.js at 2de07e8). A text counts one
 // line, plus one for each line feed.
 export const maxBytes = 262144;
@@ -298,14 +343,11 @@ function splitSide(doc, side, lines, info) {
   return { column: build(doc, "div", { class: `gr-side gr-${side}-side` }, rows), rows };
 }
 
-// splitView returns { element, blocks, columns, sides, gap, body } for the two columns of the raw texts. sides holds
-// the rows of each column, then its end marker.
-function splitView(doc, c) {
-  const a = splitLines(c.oldText);
-  const b = splitLines(c.newText);
+// splitView returns { element, blocks, columns, sides, gap, body } for the two columns of the lines a and b, which
+// have the change blocks. sides holds the rows of each column, then its end marker.
+function splitView(doc, c, { a, b, blocks }) {
   const oldInfo = new Map();
   const newInfo = new Map();
-  const blocks = changeBlocks(a, b);
   blocks.forEach((block, index) => {
     const oldKind = block.kind === "change" ? "del" : block.kind;
     const newKind = block.kind === "change" ? "add" : block.kind;
@@ -334,6 +376,67 @@ function unifiedView(doc, c) {
   const rows = diffRows(c.oldName, c.newName, c.oldText, c.newText);
   const pre = build(doc, "pre", { class: "gr-diff" }, rows.map((row) => build(doc, "span", { class: `gr-row gr-${row.kind}` }, [row.text + "\n"])));
   return rows.length ? pre : build(doc, "div", { class: "gr-plain" }, [pre, build(doc, "p", { class: "gr-empty" }, ["No differences."])]);
+}
+
+// rawLines returns the lines and change blocks of two raw texts, found by the line comparison.
+function rawLines(oldText, newText) {
+  const a = splitLines(oldText);
+  const b = splitLines(newText);
+  return { a, b, blocks: changeBlocks(a, b) };
+}
+
+// preparedUnified returns the Unified view of prepared edits: { element, blocks, oldRows, newRows, changed }. Every line
+// of both sides has a row. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
+// from data attributes so a copy of the source leaves them out. data-old and data-new hold the numbers, which make each
+// row addressable. oldRows and newRows list the row of each line, and changed the rows of each change block.
+function preparedUnified(doc, model) {
+  const { ops, blocks, oldLines, newLines } = model;
+  const oldRuns = new Map();
+  const newRuns = new Map();
+  const blockOf = new Map();
+  blocks.forEach((block, index) => {
+    for (let i = block.old.from; i < block.old.to; i++) blockOf.set(`-${i}`, index);
+    for (let i = block.new.from; i < block.new.to; i++) blockOf.set(`+${i}`, index);
+    for (const pair of block.pairs) {
+      oldRuns.set(pair.old, pair.oldRuns);
+      newRuns.set(pair.new, pair.newRuns);
+    }
+  });
+  const oldRows = [];
+  const newRows = [];
+  const changed = blocks.map(() => []);
+  let o = 0;
+  let n = 0;
+  const rows = ops.map((op) => {
+    const kind = kinds[op.kind];
+    const attrs = { class: `gr-urow gr-${kind}` };
+    const line = op.kind === "+" ? newLines[n] : oldLines[o];
+    const runs = op.kind === "-" ? oldRuns.get(o) : op.kind === "+" ? newRuns.get(n) : null;
+    if (op.kind !== "+") attrs["data-old"] = String(o + 1);
+    if (op.kind !== "-") attrs["data-new"] = String(n + 1);
+    const kids = [
+      build(doc, "span", { class: "gr-num", "data-n": op.kind === "+" ? "" : String(o + 1), "aria-hidden": "true" }),
+      build(doc, "span", { class: "gr-num", "data-n": op.kind === "-" ? "" : String(n + 1), "aria-hidden": "true" }),
+      op.kind === " "
+        ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
+        : build(doc, "span", { class: "gr-sign", "data-sign": op.kind, role: "img", "aria-label": op.kind === "-" ? "Removed line" : "Added line" }),
+      build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs || null, op.kind === "-" ? "del" : "add")),
+    ];
+    if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
+    const row = build(doc, "div", attrs, kids);
+    if (op.kind !== "+") oldRows.push(row);
+    if (op.kind !== "-") newRows.push(row);
+    const block = blockOf.get(`${op.kind}${op.kind === "+" ? n : o}`);
+    if (block !== undefined) {
+      row.setAttribute("data-block", String(block));
+      changed[block].push(row);
+    }
+    if (op.kind !== "+") o++;
+    if (op.kind !== "-") n++;
+    return row;
+  });
+  const element = build(doc, "div", { class: "gr-unified" }, rows);
+  return { element, blocks, oldRows, newRows, changed };
 }
 
 // edge returns the measure at index i of a side, or null when it is missing or not finite. A side is an array or a
@@ -730,30 +833,65 @@ function contentWidth(el) {
   return Math.max(0, width - px(style && style.paddingLeft) - px(style && style.paddingRight));
 }
 
-// mount shows the comparison of two raw texts { oldName, newName, oldText, newText } in container. The options:
+// mount shows a comparison in container. The comparison is either two raw texts { oldName, newName, oldText, newText },
+// which it compares itself, or prepared edits { oldName, newName, original, edits }, which it shows as given and never
+// compares by lines (see doc.go). The options:
 // view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons), keys
-// (false lets the host own focus and Up/Down), scroller (the element that scrolls the comparison, or none for the
+// (false lets the host own focus and Up/Down; the default viewer handles them in the split view only, and a report that
+// wants them in both views owns them), scroller (the element that scrolls the comparison, or none for the
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
-// onActiveChange(index, count), called when a change becomes the active one.
+// onActiveChange(index, count), called when a change becomes the active one, from goTo or a key, in either view. A view
+// change does not call it.
 // It returns { view, setView, goTo, changes, active, lineAt, locate, dispose }. view is the view on show. Texts over a
-// limit give Unified alone, with no observer. goTo, lineAt and locate work in the split view only: goTo(index) makes a
-// change active and centers it, lineAt(side, line) returns the row of a one-based line of "old" or "new", and
-// locate(node) returns { side, line } for a node inside a row. They return false or null elsewhere.
+// limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
+// prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
+// the row of a one-based line of "old" or "new", and locate(node) returns { side, line } for a node inside a row. In
+// Unified a kept row is on both sides: lineAt gives it for either, and locate names the new line and adds oldLine. They
+// return false or null elsewhere. changes counts the blocks on show.
 export function mount(container, comparison, options = {}) {
   const c = comparison;
-  for (const key of ["oldName", "newName", "oldText", "newText"]) {
+  const prepared = c.original !== undefined || c.edits !== undefined;
+  if (prepared && (c.oldText !== undefined || c.newText !== undefined)) throw new TypeError("raw texts and prepared edits cannot be mixed");
+  for (const key of ["oldName", "newName"]) {
     if (typeof c[key] !== "string") throw new TypeError(`${key} must be a string`);
   }
+  let model = null;
+  let oldText = c.oldText;
+  let newText = c.newText;
+  if (prepared) {
+    model = preparedLines(c);
+    oldText = c.original;
+    newText = model.newLines.join("");
+  } else {
+    for (const key of ["oldText", "newText"]) if (typeof c[key] !== "string") throw new TypeError(`${key} must be a string`);
+  }
   const doc = container.ownerDocument;
-  const a = fits(c.oldText);
-  const b = fits(c.newText);
+  const a = fits(oldText);
+  const b = fits(newText);
   const state = { fits: a.linesFit && a.bytesFit && b.linesFit && b.bytesFit, width: contentWidth(container), choice: options.view === "unified" ? "unified" : "split" };
   let view = "";
   let disposed = false;
   let observer = null;
   let split = null;
+  let uni = null;
   let active = -1;
   const root = build(doc, "div", { class: "gr-viewer" });
+
+  // announce records a new active change and tells the host, whichever view moved it.
+  function announce(index, count) {
+    active = index;
+    if (typeof options.onActiveChange === "function") options.onActiveChange(index, count);
+  }
+
+  // goToUnified makes a change of the prepared Unified view active and scrolls its first row into view.
+  function goToUnified(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= uni.changed.length) return false;
+    for (const row of uni.changed[active] || []) row.classList.remove("gr-active");
+    for (const row of uni.changed[index]) row.classList.add("gr-active");
+    uni.changed[index][0].scrollIntoView({ block: "center", inline: "nearest" });
+    announce(index, uni.changed.length);
+    return true;
+  }
   const content = build(doc, "div", { class: "gr-content" });
   let splitButton = null;
   let unifiedButton = null;
@@ -772,11 +910,19 @@ export function mount(container, comparison, options = {}) {
     }
     if (split) split.ctrl.dispose();
     split = null;
+    uni = null;
     if (view === "unified") {
-      content.replaceChildren(unifiedView(doc, c));
+      if (!model) {
+        content.replaceChildren(unifiedView(doc, { oldName: c.oldName, newName: c.newName, oldText, newText }));
+        return;
+      }
+      const built = preparedUnified(doc, model);
+      content.replaceChildren(built.element);
+      uni = built;
+      for (const row of built.changed[active] || []) row.classList.add("gr-active");
       return;
     }
-    const built = splitView(doc, c);
+    const built = splitView(doc, c, model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText));
     content.replaceChildren(built.element);
     const inset = options.stickyInset;
     const ctx = {
@@ -785,10 +931,7 @@ export function mount(container, comparison, options = {}) {
       inset: () => (typeof inset === "function" ? inset() : Number.isFinite(inset) ? inset : 0),
       keys: options.keys !== false,
       active,
-      changed(index) {
-        active = index;
-        if (typeof options.onActiveChange === "function") options.onActiveChange(index, built.blocks.length);
-      },
+      changed: (index) => announce(index, built.blocks.length),
     };
     split = { built, ctrl: mountSplit(doc, built, ctx) };
   }
@@ -827,22 +970,33 @@ export function mount(container, comparison, options = {}) {
       return view;
     },
     get changes() {
-      return split ? split.built.blocks.length : 0;
+      return split ? split.built.blocks.length : uni ? uni.changed.length : 0;
     },
     get active() {
       return active;
     },
     goTo(index) {
-      return split ? split.ctrl.goTo(index) : false;
+      return split ? split.ctrl.goTo(index) : uni ? goToUnified(index) : false;
     },
     lineAt(side, line) {
-      const rows = split && (side === "old" ? split.built.sides[0] : side === "new" ? split.built.sides[1] : null);
+      if (side !== "old" && side !== "new") return null;
+      if (uni) return Number.isInteger(line) ? (side === "old" ? uni.oldRows : uni.newRows)[line - 1] || null : null;
+      const rows = split && split.built.sides[side === "old" ? 0 : 1];
       return rows && Number.isInteger(line) && line >= 1 && line < rows.length ? rows[line - 1] : null;
     },
     locate(node) {
       // A Text node, as a selection gives, has no closest, so it starts from its parent element.
       const from = node && !node.closest && node.parentElement ? node.parentElement : node;
-      const row = split && from && from.closest ? from.closest(".gr-line") : null;
+      if (!from || !from.closest) return null;
+      if (uni) {
+        const row = from.closest(".gr-urow");
+        if (!row || !uni.element.contains(row)) return null;
+        const old = row.getAttribute("data-old");
+        const now = row.getAttribute("data-new");
+        if (now === null) return { side: "old", line: Number(old) };
+        return old === null ? { side: "new", line: Number(now) } : { side: "new", line: Number(now), oldLine: Number(old) };
+      }
+      const row = split ? from.closest(".gr-line") : null;
       if (!row || !split.built.element.contains(row)) return null;
       return { side: row.classList.contains("gr-old") ? "old" : "new", line: Number(row.getAttribute("data-index")) + 1 };
     },
@@ -860,6 +1014,7 @@ export function mount(container, comparison, options = {}) {
       if (observer) observer.disconnect();
       if (split) split.ctrl.dispose();
       split = null;
+      uni = null;
       if (splitButton) {
         splitButton.removeEventListener("click", chooseSplit);
         unifiedButton.removeEventListener("click", chooseUnified);

@@ -12,5 +12,42 @@
 // # Source rules
 //
 // viewer.js has no imports and no DOM access in its algorithms. Its public functions are marked with "export " so that
-// node --test can load the file as an ES module. A combined inline module drops that prefix and keeps the rest.
+// node --test can load the file as an ES module. A report that inlines the viewer must include this source unchanged,
+// exports included, and import nothing: it reads the viewer's functions from the module it builds around that text.
+//
+// # Prepared input
+//
+// Besides two raw texts, mount takes prepared edits, which a host such as a Git reader computes. The viewer shows
+// them as given. It never compares the lines again, not even for Unified, so repeated lines keep the match that the
+// host chose. Only the words inside paired changed lines are compared. The record is this JSON object. It must not
+// also hold the raw keys oldText or newText: mixing them is a TypeError. Other keys are metadata that the viewer
+// ignores. It reads these keys:
+//
+//	{
+//	  "oldName": "a/path.txt",
+//	  "newName": "b/path.txt",
+//	  "original": "the whole old text, every line with its newline\n",
+//	  "edits": [[keep, remove, "inserted text"], ...]
+//	}
+//
+// oldName and newName are display strings. original is one JSON string holding the old side byte for byte, including
+// CR characters and a last line that may lack its newline. An edit is a three-element array in source order, from the
+// first change to the last:
+//
+//   - keep, a whole number of lines that stay, counted from the end of the previous edit (from the start for the
+//     first edit);
+//   - remove, a whole number of old lines that go, which follow those kept lines;
+//   - inserted text, one JSON string of the lines that replace them, each with its newline, or "" for none.
+//
+// Lines after the last edit stay. The new side is the kept lines and the inserted text in that order, so no new text
+// is stored twice. An edit that neither removes nor inserts is invalid, and so is a keep of 0 in any edit but the first,
+// because adjacent changes form one edit. The counts may not pass the lines of original. Only the last line of a side
+// may lack its newline. The viewer throws a TypeError for a wrong type or array length and a RangeError for any other
+// violation, before it draws. An empty original with one insertion adds a file, and removing every line empties it.
+// A line that differs only by its newline is a removal of the old line and an insertion of the new one. The Go code
+// that writes the record must encode it with the keys above and the standard JSON string escapes.
+//
+// A handle of mount gives goTo, an active-change callback and side-aware line lookup in both views of prepared input.
+// Raw input supports them in the split view only. The default Up and Down keys of the viewer work in the split view
+// only; a report that wants them in both views sets keys to false and owns them. lineAt takes whole line numbers only.
 package viewer

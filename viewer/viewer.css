@@ -73,7 +73,9 @@
 .gr-viewer .gr-band.gr-active { stroke: var(--gr-active); stroke-width: 2px; }
 .gr-viewer .gr-line.gr-active { outline: 1px solid var(--gr-active); outline-offset: -1px; }
 .gr-viewer .gr-end { height: 0; }
-.gr-viewer .gr-line { display: flex; align-items: flex-start; min-height: 1.5em; }
+.gr-viewer .gr-line, .gr-viewer .gr-urow { display: flex; align-items: flex-start; min-height: 1.5em; }
+.gr-viewer .gr-unified { padding: 8px 0; overflow-x: auto; background: var(--gr-surface); border-radius: 8px; }
+.gr-viewer .gr-urow.gr-active { outline: 1px solid var(--gr-active); outline-offset: -1px; }
 .gr-viewer .gr-line.gr-add { background: var(--gr-add); }
 .gr-viewer .gr-line.gr-del { background: var(--gr-del); }
 .gr-viewer .gr-line.gr-chg { background: var(--gr-chg); }

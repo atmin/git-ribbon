@@ -30,7 +30,7 @@ func TestAssets(t *testing.T) {
 	if strings.Contains(src, "\r") {
 		t.Error("viewer.js has CR characters; trusted assets use LF")
 	}
-	for _, want := range []string{"export function diffOps", "export function wordRuns", "export function diffRows", "export function changeBlocks", "export function mount"} {
+	for _, want := range []string{"export function diffOps", "export function wordRuns", "export function diffRows", "export function changeBlocks", "export function preparedLines", "export function mount"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("viewer.js lacks %q", want)
 		}
@@ -89,7 +89,7 @@ func TestStyles(t *testing.T) {
 			t.Errorf(".gr-band-%s lacks a themed fill and stroke", kind)
 		}
 	}
-	for _, want := range []string{".gr-viewer .gr-bands", "pointer-events: none", ".gr-viewer .gr-band.gr-active", ".gr-viewer .gr-line.gr-active", ".gr-viewer .gr-focus:focus-visible", ".gr-viewer .gr-end { height: 0"} {
+	for _, want := range []string{".gr-viewer .gr-bands", "pointer-events: none", ".gr-viewer .gr-band.gr-active", ".gr-viewer .gr-line.gr-active", ".gr-viewer .gr-focus:focus-visible", ".gr-viewer .gr-end { height: 0", ".gr-viewer .gr-urow.gr-active"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("viewer.css lacks %q", want)
 		}
