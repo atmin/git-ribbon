@@ -58,6 +58,11 @@ type File struct {
 	OldID, NewID     string
 	OldPath, NewPath []byte
 
+	// rightID is the full ID that a checked index header gave for the right
+	// side. It is empty without a well-formed one. In a working comparison it
+	// names the working bytes and need not be a stored blob.
+	rightID string
+
 	p    *patch
 	want int
 	done int
@@ -411,6 +416,9 @@ func (f *File) check(sec *Section) error {
 			ids, mode, _ := strings.Cut(strings.TrimPrefix(l, "index "), " ")
 			l, r, ok := strings.Cut(ids, "..")
 			err = mismatch(!ok || !sameID(l, oldID) || !sameID(r, newID) || mode != "" && mode != newMode, l)
+			if err == nil && validID(r) && len(r) == len(f.NewID) {
+				f.rightID = r
+			}
 		case strings.HasPrefix(l, "old mode "):
 			err = mismatch(strings.TrimPrefix(l, "old mode ") != oldMode, l)
 		case strings.HasPrefix(l, "new mode "):
