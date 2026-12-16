@@ -53,6 +53,29 @@ For documentation alone, check links and read the changed text against the curre
 Always run `git diff --cached --check` and inspect the staged changes before committing.
 Run the full checks again on the final commit, including any fixups. Report any check that could not run.
 
+## Record the README demos
+
+From the checkout root, build the version you want to show. The recorder needs Playwright and FFmpeg only for this step.
+Install them in a temporary directory to keep the checkout clean.
+
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" --no-save --ignore-scripts --no-audit --no-fund playwright@1.58.2 @ffmpeg-installer/ffmpeg@1.1.0
+"$tools/node_modules/.bin/playwright" install chromium
+CGO_ENABLED=0 go build -trimpath -o "$tools/git-ribbon" ./cmd/git-ribbon
+NODE_PATH="$tools/node_modules" PATH="$tools:$PATH" node scripts/record-demos.cjs
+```
+
+The [recorder](scripts/record-demos.cjs) runs `git ribbon HEAD` in a temporary repository with [two fixed commits](scripts/demos/fixture.cjs).
+It opens the report in headless Chromium and keeps the copied Markdown in memory.
+The [recording page](scripts/demos/stage.html) supplies the terminal, pointer, keycaps and editor.
+
+Check the executable path that the recorder prints. It writes both GIFs to the checkout that holds the script.
+The original recordings use macOS on Apple silicon. System fonts can change the pixels and line breaks on other machines.
+
+Check `docs/review.gif` and `docs/comments.gif` in the README after each run.
+The left pane should pause during the insertion. The Markdown should include the selected lines and comment.
+
 ## Release
 
 A release comes from a stable tag in the form `vX.Y.Z`. The following files control the release.

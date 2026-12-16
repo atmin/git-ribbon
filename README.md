@@ -6,6 +6,8 @@ During a long insertion, the old side can pause while you read the new lines.
 
 Git Ribbon leaves the working tree, index and refs unchanged.
 
+![Running git ribbon HEAD, scrolling through a long insertion and using the arrow keys to visit changes and files.](docs/review.gif)
+
 ## Install
 
 Git Ribbon runs on macOS and Linux, on arm64 and amd64. You need Git 2.45 or newer.
@@ -99,6 +101,8 @@ Only visible text changes count toward the total. Above 32 MiB of HTML, the comm
 
 Hover over a line and click **+**. For a range, select text on one side and click **+** on a selected line.
 Selections cannot cross gaps. You can comment on deleted lines and unchanged context. In Unified, choose Old or New for unchanged lines.
+
+![Selecting two lines, saving a comment and pasting the Markdown review into an editor.](docs/comments.gif)
 
 With the keyboard, Tab to **+** in either pane. Move it with Up and Down, then press Enter.
 Choose **Save** or press Command+Enter on macOS or Ctrl+Enter on Linux. Escape cancels the draft.
