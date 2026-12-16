@@ -22,6 +22,30 @@
 // stickyInset gives the number of pixels covered at the top of the viewport
 // or a function that returns it. The viewer follows the container width.
 //
+// For syntax colors, a host can pass its own Prism tokenizer in the options.
+//
+//	const comparison = mount(container, input, { prism });
+//
+// The viewer reads prism.languages and calls prism.tokenize(text, grammar).
+// Supply grammar objects as own properties of languages. The supported keys
+// are bash, go, python, rust, javascript, typescript, json, yaml, toml, markup,
+// css, markdown, sql and diff. Each side uses its own filename extension.
+// If the extension is unknown, the viewer checks the first 256 characters
+// for a shell, Python or Node shebang.
+//
+// tokenize returns an array of strings and tokens. A token has a string type,
+// content (a string or nested tokens) and an optional alias (a string or an
+// array of strings). The token text must reproduce the source exactly.
+// The viewer calls the tokenizer at most once per side per mount. Missing
+// grammars, exceptions and mismatches leave that side without syntax colors.
+// To avoid slow tokenization in JavaScript, TypeScript and Markdown, it also
+// skips a side with a run longer than 4,096 UTF-16 units made up of letters,
+// digits, underscores, dollar signs or non-ASCII characters.
+//
+// Split and numbered Unified show syntax on full comparisons within the size
+// limits. Raw Unified and excerpts keep their plain text. The viewer reads
+// no global Prism and bundles no grammars.
+//
 // Call comparison.dispose() before replacing or removing the container.
 // This releases the listeners and observers and removes the comparison.
 // The viewer needs no Git repository, storage or clipboard access. The

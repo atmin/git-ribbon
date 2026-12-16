@@ -801,6 +801,34 @@ test("a switch of view releases the listeners, observers, fonts and frames of th
   });
 });
 
+test("scrolling and reflow keep syntax cached within each mount", () => {
+  withEnv((env) => {
+    env.height = 360;
+    env.win.innerHeight = 120;
+    const calls = [];
+    const prism = {
+      languages: { javascript: {} },
+      tokenize(text) { calls.push(text); return [{ type: "comment", content: text }]; },
+    };
+    const texts = LONG.map((text) => "#!/usr/bin/env node\n" + text);
+    const c = open(env, texts, { prism });
+    assert.deepEqual(calls, texts);
+    const row = c.rows("old")[1];
+    const part = row.byClass("gr-syntax-comment")[0];
+    assert.equal(part.textContent, "p0");
+    env.lineReads = 0;
+    env.win.scrollBy(0, 90);
+    assert.equal(env.frames.size, 1);
+    env.flush();
+    assert.equal(env.lineReads, 0);
+    env.win.fire("resize");
+    env.fontEvent();
+    assert.equal(c.rows("old")[1], row);
+    assert.equal(row.byClass("gr-syntax-comment")[0], part);
+    assert.deepEqual(calls, texts);
+  });
+});
+
 test("scrolling stays proportional to the changes, with one frame for many scroll events", () => {
   withEnv((env) => {
     env.height = 340;

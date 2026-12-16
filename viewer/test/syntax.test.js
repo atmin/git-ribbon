@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { reportPrism } from "../../internal/report/prism.js";
-import { maxBytes, maxLines, splitLines, syntaxRuns, wordRuns } from "../viewer.js";
+import { maxBytes, maxLines, mount, splitLines, syntaxRuns, wordRuns } from "../viewer.js";
+import { fakeDom } from "./fake-dom.js";
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
@@ -303,4 +304,188 @@ test("long identifiers skip only the affected grammars and preserve exact word r
   const words = wordRuns(old, next);
   assert.equal(words.old.map((part) => part.text).join(""), old);
   assert.equal(words.new.map((part) => part.text).join(""), next);
+});
+
+function viewerDom(t) {
+  const env = fakeDom();
+  t.after(() => env.restore());
+  return env;
+}
+
+test("word marks win across tokens in both prepared layouts", (t) => {
+  const env = viewerDom(t);
+  const c = env.container();
+  const original = 'let first = fn("keep tiny blue end", 2);\r\n';
+  const after = 'const second = fn("keep giant green end", 2);\r\n';
+  const h = mount(c, { oldName: "before.js", newName: "after.js", original, edits: [[0, 1, after]] }, { prism: reportPrism });
+  for (const view of ["split", "unified"]) {
+    assert.equal(h.setView(view), view);
+    assert.equal(h.changes, 1);
+    assert.equal(c.byClass("gr-text").length, 2);
+    for (const [side, text, phrases] of [
+      ["old", original, ["let first", "tiny blue"]],
+      ["new", after, ["const second", "giant green"]],
+    ]) {
+      const row = h.lineAt(side, 1);
+      const words = row.byClass("gr-word");
+      assert.deepEqual(words.map((w) => w.textContent), phrases);
+      assert.ok(words.every((w) => w.children.length === 1 && w.children[0].nodeType === 3));
+      assert.ok(words.every((w) => w.parent.hasClass("gr-text")));
+      assert.deepEqual(row.byClass("gr-syntax").map((s) => [s.classes, s.textContent]), [
+        [["gr-syntax", "gr-syntax-function"], "fn"],
+        [["gr-syntax", "gr-syntax-string"], '"keep '],
+        [["gr-syntax", "gr-syntax-string"], ' end"'],
+        [["gr-syntax", "gr-syntax-literal"], "2"],
+      ]);
+      assert.equal(row.byClass("gr-text")[0].textContent, text.slice(0, -1));
+      assert.equal(h.rangeText(side, 1, 1), text);
+      assert.deepEqual(h.locate(row.byClass("gr-syntax-function")[0]), { side, line: 1 });
+    }
+  }
+});
+
+test("a rename uses each side's grammar and the new grammar for Unified context", (t) => {
+  const env = viewerDom(t);
+  const calls = [];
+  const prism = {
+    languages: { javascript: { type: "comment" }, go: { type: "string" } },
+    tokenize(text, grammar) { calls.push(text); return [token(grammar.type, text)]; },
+  };
+  const c = env.container(719);
+  const original = "keep old\nsame";
+  const record = { oldName: "a.js", newName: "a.go", original, edits: [[0, 1, "keep new\nextra\n"]] };
+  const h = mount(c, record, { prism });
+  const expected = [original, "keep new\nextra\nsame"];
+  assert.deepEqual(calls, expected);
+  const parts = (side, line) => h.lineAt(side, line).byClass("gr-syntax").map((s) => [s.classes[1], s.textContent]);
+  assert.deepEqual(parts("old", 1), [["gr-syntax-comment", "keep "]]);
+  assert.deepEqual(parts("new", 1), [["gr-syntax-string", "keep "]]);
+  assert.deepEqual(parts("new", 2), [["gr-syntax-string", "extra"]]);
+  assert.deepEqual(parts("old", 2), [["gr-syntax-string", "same"]]);
+  assert.equal(h.lineAt("old", 2), h.lineAt("new", 3));
+  env.resize(c, 720);
+  assert.deepEqual(parts("old", 2), [["gr-syntax-comment", "same"]]);
+  assert.deepEqual(parts("new", 3), [["gr-syntax-string", "same"]]);
+  const other = mount(env.container(), record, { prism });
+  assert.deepEqual(calls, [...expected, ...expected]);
+  h.dispose();
+  assert.equal(c.children.length, 0);
+  assert.equal(h.setView("unified"), "split");
+  other.setView("unified");
+  other.setView("split");
+  assert.deepEqual(calls, [...expected, ...expected]);
+  other.dispose();
+});
+
+test("raw Unified stays a plain patch and raw Split reads only a supplied tokenizer", (t) => {
+  const env = viewerDom(t);
+  const raw = { oldName: "a.js", newName: "b.js", oldText: "const x = 1;\n", newText: "const x = 2;\n" };
+  let reads = 0;
+  Object.defineProperty(globalThis, "Prism", { configurable: true, get() { reads++; return reportPrism; } });
+  t.after(() => { delete globalThis.Prism; });
+  const plain = env.container();
+  const base = mount(plain, raw);
+  assert.equal(plain.byClass("gr-syntax").length, 0);
+  assert.equal(plain.byClass("gr-word").length, 2);
+  base.setView("unified");
+  const patch = plain.byClass("gr-diff")[0].textContent;
+  const c = env.container(719);
+  const calls = [];
+  const prism = {
+    languages: reportPrism.languages,
+    tokenize(text, grammar) { calls.push(text); return reportPrism.tokenize(text, grammar); },
+  };
+  const h = mount(c, raw, { prism });
+  assert.equal(c.byClass("gr-diff")[0].textContent, patch);
+  assert.deepEqual(calls, []);
+  env.resize(c, 720);
+  assert.equal(c.byClass("gr-syntax-keyword").length, 2);
+  assert.deepEqual(c.byClass("gr-word").map((w) => w.textContent), ["1", "2"]);
+  h.setView("unified");
+  assert.equal(c.byClass("gr-diff")[0].textContent, patch);
+  assert.equal(c.byClass("gr-syntax").length, 0);
+  h.setView("split");
+  assert.deepEqual(calls, [raw.oldText, raw.newText]);
+  assert.equal(reads, 0);
+});
+
+test("a bad token stream drops only that side and token names never reach markup", (t) => {
+  const env = viewerDom(t);
+  const c = env.container();
+  const hostile = '"><img src=x onerror=alert(1)>';
+  const before = hostile + " old\n";
+  const after = hostile + " new\n";
+  const files = { oldName: "a.js", newName: "b.js", original: before, edits: [[0, 1, after]] };
+  let calls = 0;
+  const prism = {
+    languages: { javascript: {} },
+    tokenize(text) {
+      calls++;
+      if (text === before) return [token("string", "wrong")];
+      return [token(hostile, text, ["constructor", "comment"])];
+    },
+  };
+  const h = mount(c, files, { prism });
+  for (const view of ["split", "unified"]) {
+    h.setView(view);
+    assert.equal(h.lineAt("old", 1).byClass("gr-syntax").length, 0);
+    assert.equal(h.lineAt("new", 1).byClass("gr-syntax-comment")[0].textContent, hostile + " ");
+    assert.equal(c.byTag("img").length, 0);
+    assert.ok(c.all().every((e) => !Object.values(e.attrs).some((value) => value.includes(hostile))));
+    assert.deepEqual(c.byClass("gr-word").map((w) => w.textContent), ["old", "new"]);
+    assert.equal(h.rangeText("old", 1, 1), before);
+    assert.equal(h.rangeText("new", 1, 1), after);
+  }
+  assert.equal(calls, 2);
+});
+
+test("a slow word leaves one side plain without losing text or phrase marks", (t) => {
+  const env = viewerDom(t);
+  const c = env.container();
+  const original = "const " + "x".repeat(4097) + " = 1;\r\n";
+  const next = "const name = 1;";
+  const calls = [];
+  const prism = {
+    languages: { javascript: {} },
+    tokenize(text) { calls.push(text); return [token("keyword", text)]; },
+  };
+  const h = mount(c, { oldName: "a.js", newName: "a.js", original, edits: [[0, 1, next]] }, { prism });
+  for (const view of ["split", "unified"]) {
+    h.setView(view);
+    assert.equal(h.lineAt("old", 1).byClass("gr-syntax").length, 0);
+    assert.ok(h.lineAt("new", 1).byClass("gr-syntax-keyword").length);
+    assert.equal(h.lineAt("old", 1).byClass("gr-text")[0].textContent, original.slice(0, -1));
+    assert.equal(h.rangeText("old", 1, 1), original);
+    assert.equal(h.rangeText("new", 1, 1), next);
+    assert.equal(c.byClass("gr-word-del")[0].textContent, "x".repeat(4097));
+    assert.equal(c.byClass("gr-word-add")[0].textContent, "name");
+  }
+  assert.deepEqual(calls, [next]);
+});
+
+test("oversized comparisons and excerpts skip syntax on both sides", (t) => {
+  const env = viewerDom(t);
+  let calls = 0;
+  const prism = { languages: { go: {} }, tokenize(text) { calls++; return [token("string", text)]; } };
+  const names = { oldName: "a.go", newName: "b.go" };
+  for (const record of [
+    { original: "ok\n", edits: [[0, 1, "x".repeat(maxBytes + 1)]] },
+    { oldText: "\n".repeat(maxLines), newText: "ok\n" },
+    { reason: "large", excerpts: [
+      { oldStart: 20, newStart: 20, oldCount: 1, newCount: 1, original: "a\n", edits: [[0, 1, "b\n"]] },
+      { oldStart: 40, newStart: 40, oldCount: 1, newCount: 1, original: "x", edits: [[0, 1, "y"]] },
+    ] },
+  ]) {
+    const c = env.container();
+    const h = mount(c, { ...names, ...record }, { prism });
+    assert.equal(h.view, "unified");
+    assert.equal(c.byClass("gr-syntax").length, 0);
+    if (record.excerpts) {
+      assert.equal(c.byClass("gr-omitted").length, 2);
+      assert.equal(h.rangeText("old", 20, 40), null);
+      assert.equal(h.rangeText("new", 40, 40), "y");
+    }
+    h.dispose();
+  }
+  assert.equal(calls, 0);
 });

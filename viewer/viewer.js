@@ -474,26 +474,42 @@ function build(doc, tag, attrs, kids) {
   return e;
 }
 
-// textRuns displays the line without its final LF, with one span per changed phrase.
-// The kind is del or add. The runs are null for a line with no word marks.
-function textRuns(doc, line, runs, kind) {
+// Walk both sets of boundaries from left to right, always slicing the
+// source. A marked phrase replaces every syntax color under it.
+function textRuns(doc, line, runs, kind, syntax) {
   const body = line.endsWith("\n") ? line.slice(0, -1) : line;
-  if (!runs) return [body];
+  if (!runs && !syntax) return [body];
   const out = [];
+  let token = 0;
+  let tokenEnd = syntax?.[0]?.text.length;
   let start = 0;
-  for (let i = 0; i < runs.length && start < body.length; i++) {
-    const run = runs[i];
-    let end = start + run.text.length;
-    // Runs alternate. A gap touching the final LF includes it in the same whitespace token.
-    while (run.changed && i + 2 < runs.length) {
-      const gap = runs[i + 1].text;
-      if (!/^[\t\p{Zs}]+$/u.test(gap)) break;
-      end += gap.length + runs[i + 2].text.length;
-      i += 2;
+  for (let i = 0; start < body.length; i++) {
+    const run = runs?.[i];
+    let end = run ? start + run.text.length : body.length;
+    if (run?.changed) {
+      // Runs alternate. A gap touching the final LF includes it in the same whitespace token.
+      while (i + 2 < runs.length) {
+        const gap = runs[i + 1].text;
+        if (!/^[\t\p{Zs}]+$/u.test(gap)) break;
+        end += gap.length + runs[i + 2].text.length;
+        i += 2;
+      }
+      out.push(build(doc, "span", { class: `gr-word gr-word-${kind}` }, [body.slice(start, end)]));
+      start = end;
+      continue;
     }
-    const text = body.slice(start, end);
-    out.push(run.changed ? build(doc, "span", { class: `gr-word gr-word-${kind}` }, [text]) : text);
-    start = end;
+
+    end = Math.min(end, body.length);
+    while (start < end) {
+      // Skip tokens covered by the preceding phrase. A token can also
+      // continue past that phrase, as in a string with one word changed.
+      while (syntax && tokenEnd <= start) tokenEnd += syntax[++token].text.length;
+      const next = syntax ? Math.min(tokenEnd, end) : end;
+      const role = syntax?.[token].role;
+      const text = body.slice(start, next);
+      out.push(role ? build(doc, "span", { class: `gr-syntax gr-syntax-${role}` }, [text]) : text);
+      start = next;
+    }
   }
   return out;
 }
@@ -501,7 +517,7 @@ function textRuns(doc, line, runs, kind) {
 // splitSide returns the column of one side: a row for each line. info has the kind and the runs of the lines that a
 // block changes. The number and the sign are empty elements that the style draws from data attributes, so a copy of
 // the source leaves them out.
-function splitSide(doc, side, lines, info) {
+function splitSide(doc, side, lines, info, syntax) {
   const sign = side === "old" ? "-" : "+";
   const word = side === "old" ? "del" : "add";
   const rows = lines.map((line, i) => {
@@ -512,7 +528,7 @@ function splitSide(doc, side, lines, info) {
     const mark = kind === "same"
       ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
       : build(doc, "span", { class: "gr-sign", "data-sign": sign, role: "img", "aria-label": label });
-    const kids = [num, mark, build(doc, "span", { class: "gr-text" }, textRuns(doc, line, at ? at.runs : null, word))];
+    const kids = [num, mark, build(doc, "span", { class: "gr-text" }, textRuns(doc, line, at?.runs, word, syntax?.[i]))];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const attrs = { class: `gr-line gr-${side} gr-${kind}`, "data-index": String(i) };
     if (at) attrs["data-block"] = String(at.block);
@@ -527,7 +543,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // splitView builds the two columns and their shared overlay. Each side
 // holds the rows of its column, then its end marker.
-function splitView(doc, c, { a, b, blocks }) {
+function splitView(doc, c, { a, b, blocks }, syntax) {
   const oldInfo = new Map();
   const newInfo = new Map();
   blocks.forEach((block, index) => {
@@ -543,7 +559,7 @@ function splitView(doc, c, { a, b, blocks }) {
       n.runs = pair.newRuns;
     }
   });
-  const sides = [splitSide(doc, "old", a, oldInfo), splitSide(doc, "new", b, newInfo)];
+  const sides = [splitSide(doc, "old", a, oldInfo, syntax?.old), splitSide(doc, "new", b, newInfo, syntax?.new)];
   const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
   const svg = doc.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", "gr-bands");
@@ -581,7 +597,7 @@ function omittedLines(oldNext, newNext, oldStart, newStart) {
 // shown on either side has a row. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
 // from data attributes so a copy of the source leaves them out. data-old and data-new hold the numbers, which make each
 // row addressable. oldRows and newRows map the actual numbers to rows and dense indices in the visible text.
-function preparedUnified(doc, model) {
+function preparedUnified(doc, model, syntax) {
   const { ops, blocks, oldLines, newLines } = model;
   const oldRuns = new Map();
   const newRuns = new Map();
@@ -617,6 +633,7 @@ function preparedUnified(doc, model) {
     const attrs = { class: `gr-urow gr-${kind}` };
     const line = op.kind === "+" ? newLines[n] : oldLines[o];
     const runs = op.kind === "-" ? oldRuns.get(o) : op.kind === "+" ? newRuns.get(n) : null;
+    const colors = op.kind === "-" ? syntax?.old?.[o] : syntax?.new?.[n];
     if (op.kind !== "+") attrs["data-old"] = String(oldNumber);
     if (op.kind !== "-") attrs["data-new"] = String(newNumber);
     const kids = [
@@ -625,7 +642,7 @@ function preparedUnified(doc, model) {
       op.kind === " "
         ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
         : build(doc, "span", { class: "gr-sign", "data-sign": op.kind, role: "img", "aria-label": op.kind === "-" ? "Removed line" : "Added line" }),
-      build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs || null, op.kind === "-" ? "del" : "add")),
+      build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs, op.kind === "-" ? "del" : "add", colors)),
     ];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const row = build(doc, "div", attrs, kids);
@@ -1322,7 +1339,8 @@ function lineActions(root, handle, model, options, viewport) {
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
 // onActiveChange(index, count), called for goTo or a key. For prepared input, trackScroll also follows the change
 // nearest the visible center and keeps the current line across view switches. onViewChange(view, canSplit) reports
-// the effective view and whether the host can offer split.
+// the effective view and whether the host can offer split. A host may pass prism with languages and
+// tokenize(text, grammar) for syntax colors in Split and numbered Unified.
 // It returns { view, setView, goTo, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
 // limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
 // prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
@@ -1365,8 +1383,11 @@ export function mount(container, comparison, options = {}) {
   let observer = null;
   let split = null;
   let uni = null;
+  let syntax = null;
   let active = -1;
   const root = build(doc, "div", { class: "gr-viewer" });
+  // Position action gutters before the first measurement to avoid laying out every row twice.
+  if (model && options.onLineAction) root.classList.add("gr-annotated");
 
   const win = doc.defaultView || globalThis;
   const scroller = options.scroller || null;
@@ -1500,12 +1521,20 @@ export function mount(container, comparison, options = {}) {
   }
 
   function render(anchor) {
+    if (view === "unified" && !model) {
+      content.replaceChildren(unifiedView(doc, { oldName: c.oldName, newName: c.newName, oldText, newText }));
+      return;
+    }
+    // Raw Unified can stay a plain patch for the entire mount. Prepare
+    // both sides on first use and cache even failed tokenizations.
+    if (!syntax && canSplit && options.prism) {
+      syntax = {
+        old: syntaxRuns(c.oldName, oldText, options.prism),
+        new: syntaxRuns(c.newName, newText, options.prism),
+      };
+    }
     if (view === "unified") {
-      if (!model) {
-        content.replaceChildren(unifiedView(doc, { oldName: c.oldName, newName: c.newName, oldText, newText }));
-        return;
-      }
-      const built = preparedUnified(doc, model);
+      const built = preparedUnified(doc, model, syntax);
       content.replaceChildren(built.element);
       uni = built;
       for (const row of built.changed[active] || []) row.classList.add("gr-active");
@@ -1518,7 +1547,8 @@ export function mount(container, comparison, options = {}) {
       remember();
       return;
     }
-    const built = splitView(doc, c, model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText));
+    const lines = model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText);
+    const built = splitView(doc, c, lines, syntax);
     content.replaceChildren(built.element);
     const ctx = {
       win, scroller, inset, remember, scrolled: track ? scrolled : null,
@@ -1645,6 +1675,7 @@ export function mount(container, comparison, options = {}) {
       if (split) split.ctrl.dispose();
       split = null;
       uni = null;
+      syntax = null;
       if (splitButton) {
         splitButton.removeEventListener("click", chooseSplit);
         unifiedButton.removeEventListener("click", chooseUnified);

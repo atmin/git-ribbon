@@ -30,12 +30,30 @@ func TestAssets(t *testing.T) {
 	if strings.Contains(src, "\r") {
 		t.Error("viewer.js has CR characters; trusted assets use LF")
 	}
-	for _, want := range []string{"export function diffOps", "export function wordRuns", "export function diffRows", "export function changeBlocks", "export function preparedLines", "export function mount"} {
+	for _, want := range []string{"export function diffOps", "export function wordRuns", "export function syntaxRuns", "export function diffRows", "export function changeBlocks", "export function preparedLines", "export function mount"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("viewer.js lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"\nimport ", "require(", "document.", "window.", "innerHTML", "eval(", `setAttribute("style"`} {
+	// Hosts pass a tokenizer through options.prism. Only the viewport
+	// needs a global fallback.
+	code := regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`).ReplaceAllString(src, " ")
+	if !strings.Contains(code, "doc.defaultView || globalThis") {
+		t.Error("viewer.js lacks the viewport fallback")
+	}
+	if regexp.MustCompile(`\bPrism\b`).MatchString(code) {
+		t.Error("viewer.js refers to a global Prism")
+	}
+	// The viewer reads languages[language] but defines no grammars.
+	registry := `\blanguages\b["']?\s*[:=]\s*\{`
+	assignment := `\blanguages\s*(?:\.\s*[\w$]+|\[[^\]\n]+\])\s*=[^=]`
+	if regexp.MustCompile(registry + "|" + assignment).MatchString(code) {
+		t.Error("viewer.js defines syntax grammars")
+	}
+	for _, bad := range []string{
+		"reportPrism", "languages.insertBefore", "languages.extend",
+		"\nimport ", "require(", "document.", "window.", "innerHTML", "eval(", `setAttribute("style"`,
+	} {
 		if strings.Contains(src, bad) {
 			t.Errorf("viewer.js holds %q, which the viewer must not need", bad)
 		}
@@ -83,16 +101,21 @@ func TestStyles(t *testing.T) {
 		}
 	}
 	light, dark, _ := strings.Cut(css, "@media (prefers-color-scheme: dark)")
-	for _, fill := range []struct{ name, light, dark string }{
+	for _, color := range []struct{ name, light, dark string }{
 		{"chg", "#fdf6e3", "#342e1d"},
 		{"add", "#ebf7ee", "#182e22"},
 		{"del", "#fceeed", "#362324"},
 		{"add-word", "#ccebd6", "#254e3b"},
 		{"del-word", "#f6d2cf", "#603335"},
+		{"syntax-keyword", "#77349c", "#d8afff"},
+		{"syntax-function", "#165699", "#8ac5ff"},
+		{"syntax-string", "#006365", "#81d7d1"},
+		{"syntax-literal", "#824710", "#f2c38a"},
+		{"syntax-comment", "#61625c", "#b4b6b3"},
 	} {
-		property := "--gr-" + fill.name + ": "
-		if !strings.Contains(light, property+fill.light+";") || !strings.Contains(dark, property+fill.dark+";") {
-			t.Errorf("unexpected light or dark fill for %s", fill.name)
+		property := "--gr-" + color.name + ": "
+		if !strings.Contains(light, property+color.light+";") || !strings.Contains(dark, property+color.dark+";") {
+			t.Errorf("unexpected light or dark color for %s", color.name)
 		}
 	}
 	normal, forced, _ := strings.Cut(css, "@media (forced-colors: active)")
@@ -108,8 +131,6 @@ func TestStyles(t *testing.T) {
 	if regexp.MustCompile(`\.gr-word[^{}]*\{[^}]*(text-decoration|text-underline|outline:)`).MatchString(normal) {
 		t.Error("ordinary word marks should use only their background")
 	}
-	// Split has a full-width overlay. No gap border or row stripe cuts
-	// through a change. Only the perimeter and its opposite line take strokes.
 	checkRule := func(sheet, selector string, properties ...string) {
 		t.Helper()
 		rule := regexp.QuoteMeta(".gr-viewer "+selector) + `(?:, [^{}]+)?\s*\{[^}]*`
@@ -119,6 +140,15 @@ func TestStyles(t *testing.T) {
 			}
 		}
 	}
+	for _, role := range []string{"keyword", "function", "string", "literal", "comment"} {
+		checkRule(normal, ".gr-syntax-"+role, "color: var(--gr-syntax-"+role+")")
+	}
+	if regexp.MustCompile(`\.gr-syntax[^{}]*\{[^}]*(font|display|white-space|overflow-wrap|user-select|padding|margin|letter-spacing|line-height)`).MatchString(css) {
+		t.Error("syntax colors must preserve source layout and selection")
+	}
+	checkRule(normal, ".gr-word", "color: var(--gr-fg)")
+	// Split has a full-width overlay. No gap border or row stripe cuts
+	// through a change. Only the perimeter and its opposite line take strokes.
 	checkRule(normal, ".gr-body", "position: relative", "isolation: isolate")
 	checkRule(normal, ".gr-gap", "background: var(--gr-gap)")
 	if regexp.MustCompile(`\.gr-gap\s*\{[^}]*(border|outline)`).MatchString(css) || strings.Contains(css, ".gr-line.gr-active") {

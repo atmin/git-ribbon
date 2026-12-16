@@ -170,6 +170,42 @@ test("an initial view option is honored", () => {
   });
 });
 
+test("line actions position rows before the first scroll measurement", () => {
+  const input = { oldName: "a", newName: "a", original: "a\n", edits: [[0, 1, "b\n"]] };
+  for (const view of ["split", "unified"]) {
+    withDom((env) => {
+      const c = env.container();
+      let annotated;
+      Object.defineProperty(env.win, "scrollY", {
+        get() {
+          annotated ??= c.children[0].hasClass("gr-annotated");
+          return 0;
+        },
+      });
+      const h = mount(c, input, { view, trackScroll: true, onLineAction() {} });
+      assert.equal(annotated, true, view);
+      h.dispose();
+    });
+  }
+});
+
+test("marker-only hosts position rows on demand and raw input has no actions", () => {
+  withDom((env) => {
+    const c = env.container();
+    const h = mount(c, { oldName: "a", newName: "a", original: "a\n", edits: [[0, 1, "b\n"]] });
+    const annotated = () => c.children[0].hasClass("gr-annotated");
+    assert.equal(annotated(), false);
+    h.setMarkers([{ side: "new", line: 1, element: env.doc.createElement("button") }]);
+    assert.equal(annotated(), true);
+    h.setMarkers([]);
+    assert.equal(annotated(), false);
+    h.dispose();
+    const raw = mount(c, cmp(), { onLineAction() {} });
+    assert.equal(annotated(), false);
+    raw.dispose();
+  });
+});
+
 test("two mounts keep separate state", () => {
   withDom((env) => {
     const c1 = env.container(1000);

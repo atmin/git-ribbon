@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { createReview } from "../../internal/report/comments.js";
+import { createReview, formatReview } from "../../internal/report/comments.js";
+import { reportPrism } from "../../internal/report/prism.js";
 import { startReport } from "../../internal/report/page.js";
 import { mount } from "../viewer.js";
 import { fakeDom } from "./fake-dom.js";
@@ -16,11 +17,11 @@ const reduced = {
   ],
 };
 
-async function setup(t, record = full) {
+async function setup(t, record = full, prism) {
   const env = fakeDom();
   const { doc, win } = env;
   const root = env.container();
-  const names = { oldName: "before", newName: "after" };
+  const names = { oldName: record.oldName ?? "before", newName: record.newName ?? "after" };
   const files = [0, 1].map((ordinal) => ({
     ...names, ordinal, kind: record.excerpts ? "excerpt" : "full", changes: record.excerpts ? 2 : 1, status: "R",
   }));
@@ -30,7 +31,7 @@ async function setup(t, record = full) {
   const review = createReview();
   const page = startReport(doc, (area, record, options) => {
     area.clientWidth = 1000;
-    return mount(area, record, options);
+    return mount(area, record, { ...options, prism });
   }, review);
   t.after(() => {
     page.dispose();
@@ -256,6 +257,51 @@ test("a range ending at the start of the next row excludes that untouched row", 
   env.doc.selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range };
   hover("new", 1).click();
   assert.equal(review.draft.last, 2);
+});
+
+test("token selections keep exact comment ranges", async (t) => {
+  const names = { oldName: "a.js", newName: "a.js" };
+  const changed = 'const msg = "keep green pear";\r\n';
+  const context = "let café = 2;\r\n";
+  const last = "const result = 3;";
+  const record = {
+    ...names, original: 'const msg = "keep red apple";\r\n' + context + last,
+    edits: [[0, 1, changed]],
+  };
+  const { viewer, hover, env, review, get, type } = await setup(t, record, reportPrism);
+  // A real range points at text inside a span. Supply the two browser
+  // links that the small fake DOM omits while walking up to the line.
+  function leaf(line, role) {
+    const span = viewer.lineAt("new", line).byClass("gr-syntax-" + role)[0];
+    assert.ok(span, role);
+    const text = span.children[0];
+    text.parentElement = span;
+    span.parentElement = span.parent;
+    span.previousSibling = span.parent.children[span.parent.children.indexOf(span) - 1];
+    return text;
+  }
+  for (const [view, endRole, end] of [["split", "keyword", 2], ["unified", "literal", 3]]) {
+    viewer.setView(view);
+    const range = { startContainer: leaf(1, "string"), endContainer: leaf(3, endRole), endOffset: 0 };
+    assert.deepEqual(viewer.locate(range.startContainer), { side: "new", line: 1 });
+    env.doc.selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range };
+    const action = hover("new", 1);
+    action.click();
+    assert.equal(review.draft.side, "new");
+    assert.equal(review.draft.first, 1);
+    assert.equal(review.draft.last, end);
+    const excerpt = changed + context + (end === 3 ? last : "");
+    assert.equal(viewer.rangeText("new", 1, end), excerpt);
+    assert.equal(review.draft.excerpt, excerpt);
+    type(view);
+    get("save").click();
+    assert.equal(action.focused, 1);
+    env.doc.selection = { isCollapsed: true };
+  }
+  const markdown = formatReview({ scope: { title: "Work", left: "a".repeat(40) }, files: [names] }, review.list());
+  assert.ok(markdown.includes("### New lines 1–2\n\n```\n" + changed + context + "```"));
+  assert.ok(markdown.includes("### New lines 1–3\n\n```\n" + changed + context + last + "\n```\n\n*No newline at end of file.*"));
+  assert.ok(!markdown.includes("gr-syntax"));
 });
 
 test("one omitted line still breaks an otherwise consecutive Unified range", async (t) => {
