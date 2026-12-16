@@ -18,6 +18,9 @@ var prismJS string
 //go:embed comments.js
 var commentsJS string
 
+//go:embed images.js
+var imagesJS string
+
 //go:embed page.js
 var pageJS string
 
@@ -60,8 +63,8 @@ func Write(w io.Writer, scope gitdiff.Scope, files Files) (int64, error) {
 		return 0, fmt.Errorf("read viewer module: %w", err)
 	}
 	style := string(css) + "\n" + pageCSS
-	script := string(js) + "\n" + prismJS + "\n" + commentsJS + "\n" + pageJS +
-		"\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }));\n"
+	script := string(js) + "\n" + prismJS + "\n" + commentsJS + "\n" + imagesJS + "\n" + pageJS +
+		"\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, reportImages);\n"
 	policy := "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
 		"style-src " + sourceHash(style) + "; script-src " + sourceHash(script)
 	d := documentWriter{w: w}

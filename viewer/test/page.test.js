@@ -8,10 +8,11 @@ import { fakeDom } from "./fake-dom.js";
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const { Index, Records } = JSON.parse(source("./packed.json"));
 const moduleText = [
-  "../viewer.js", "../../internal/report/prism.js", "../../internal/report/comments.js", "../../internal/report/page.js",
+  "../viewer.js", "../../internal/report/prism.js", "../../internal/report/comments.js", "../../internal/report/images.js",
+  "../../internal/report/page.js",
 ].map(source).join("\n");
 const loadModule = (text) => import("data:text/javascript;base64," + Buffer.from(text).toString("base64"));
-const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }));";
+const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, reportImages);";
 // Expose the result of the same entry point so tests can wait for file changes.
 const report = await loadModule(moduleText + "\nexport const openReport = document => " + entry);
 

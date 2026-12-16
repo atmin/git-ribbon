@@ -12,13 +12,42 @@ function reportJSON(bytes) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }
 
+const validCount = (n) => Number.isSafeInteger(n) && n >= 0;
+const validDimension = (n) => Number.isSafeInteger(n) && n > 0;
+
+// A side is null when absent. An image needs a size and valid pixels. Other
+// binary files may know no more than a size.
+function validSide(side, image) {
+  if (side === null) return true;
+  if (!side || typeof side !== "object" || Array.isArray(side)) return false;
+  const { size, format, width, height, frames } = side;
+  if (size === undefined ? image : !validCount(size) || image && (!size || size > 5242880)) return false;
+  if (format === undefined) return !image && width === undefined && height === undefined && frames === undefined;
+  return ["png", "jpeg", "gif", "webp"].includes(format) && validDimension(width) && validDimension(height) &&
+    width <= Math.floor(16000000 / height) && (format === "gif" ? validDimension(frames) : frames === undefined);
+}
+
+// Which sides, old and new, each status has. The modes must agree, as the Go packer requires.
+const statusSides = { A: [false, true], D: [true, false], M: [true, true], R: [true, true], C: [true, true] };
+
+function validBinary(file, image) {
+  const { old, new: added } = file.binary ?? {};
+  const want = Object.hasOwn(statusSides, file.status) ? statusSides[file.status] : null;
+  const modeFits = (side, mode) => side ? ["100644", "100755"].includes(mode) : mode === "000000";
+  return file.counts == null && !!want && [old, added].every((side, i) => side !== undefined && validSide(side, image) && (side !== null) === want[i]) &&
+    modeFits(old, file.oldMode) && modeFits(added, file.newMode);
+}
+
 export function decodeIndex(encoded) {
   try {
     const index = reportJSON(reportBytes(encoded));
     const { scope, files } = index;
     if (typeof scope.title !== "string" || !Array.isArray(files) || !files.length) throw new Error("Invalid scope or file list");
-    const validCount = (n) => Number.isSafeInteger(n) && n >= 0;
     for (const [i, file] of files.entries()) {
+      if (file.kind === "image" ? file.changes !== 1 || !validBinary(file, true)
+        : file.binary !== undefined && (file.kind !== "summary" || !validBinary(file, false))) {
+        throw new Error("Invalid binary metadata");
+      }
       if (file.kind === "summary" && (typeof file.reason !== "string" || !file.reason.trim())) {
         throw new Error("Missing summary reason");
       }
@@ -26,7 +55,7 @@ export function decodeIndex(encoded) {
         throw new Error("Invalid line counts");
       }
       if (file.ordinal !== i || typeof file.oldName !== "string" || typeof file.newName !== "string" ||
-          !["full", "excerpt", "summary"].includes(file.kind) || !validCount(file.changes) ||
+          !["full", "excerpt", "summary", "image"].includes(file.kind) || !validCount(file.changes) ||
           (file.kind === "summary") !== (file.changes === 0)) throw new Error("Invalid file entry");
     }
     return index;
@@ -48,9 +77,22 @@ export async function inflateRecord(encoded, signal) {
   return reportJSON(await new Response(stream).arrayBuffer());
 }
 
+// The known formats and sizes of a binary file, for when its preview fails.
+function binarySummary({ old, new: added }) {
+  const side = (label, s) => s && `${label}: ${[
+    s.format && `${s.format} ${s.width} × ${s.height}`,
+    s.size === undefined ? "size unknown" : `${s.size} ${s.size === 1 ? "byte" : "bytes"}`,
+  ].filter(Boolean).join(", ")}.`;
+  return [side("Old", old), side("New", added)].filter(Boolean).join(" ");
+}
+
 // A loader owns the comparison container alone. The picker remains usable after
 // a bad record. Each load releases the previous viewer and cancels pending work.
-export function createFileLoader(container, { mount, read, inflate = inflateRecord }) {
+// The optional images supply inflate(encoded, info, signal), which validates the
+// record, and mount(record, info, signal). Mount resolves to a prepared handle
+// with changes, attach(container) and dispose(). Nothing is attached after a
+// newer load, so a late result is disposed.
+export function createFileLoader(container, { mount, read, inflate = inflateRecord, images = null }) {
   let current = null;
   let pending = null;
   let disposed = false;
@@ -63,11 +105,15 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
     container.replaceChildren();
   }
 
-  function message(text, role) {
-    const note = container.ownerDocument.createElement("p");
-    note.setAttribute("role", role);
-    note.append(text);
-    container.replaceChildren(note);
+  function note(text, role) {
+    const node = container.ownerDocument.createElement("p");
+    node.setAttribute("role", role);
+    node.append(text);
+    return node;
+  }
+
+  function message(text, role, ...more) {
+    container.replaceChildren(note(text, role), ...more);
   }
 
   async function loadFile(info, options = {}) {
@@ -81,6 +127,21 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
     const task = new AbortController();
     pending = task;
     try {
+      if (info.kind === "image") {
+        if (!images?.mount) throw new Error("Image previews are unavailable.");
+        const record = await images.inflate(read(info.ordinal), info, task.signal);
+        if (task.signal.aborted) return null;
+        const prepared = await images.mount(record, info, task.signal);
+        if (task.signal.aborted) {
+          prepared?.dispose();
+          return null;
+        }
+        current = prepared;
+        if (current.changes !== info.changes) throw new Error("Unexpected number of changes.");
+        container.replaceChildren();
+        current.attach(container);
+        return current;
+      }
       const record = await inflate(read(info.ordinal), task.signal);
       if (task.signal.aborted) return null;
       if (record.oldName !== info.oldName || record.newName !== info.newName ||
@@ -94,7 +155,9 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
     } catch (error) {
       if (task.signal.aborted) return null;
       clear();
-      message(error instanceof GzipUnavailable ? error.message : "The comparison for this file is missing or damaged.", "alert");
+      const noGzip = error instanceof GzipUnavailable || error?.gzipUnavailable;
+      const known = info.kind === "image" && info.binary ? [note(binarySummary(info.binary), "status")] : [];
+      message(noGzip ? error.message : `The ${info.kind === "image" ? "preview" : "comparison"} for this file is missing or damaged.`, "alert", ...known);
       return null;
     } finally {
       if (pending === task) pending = null;
@@ -122,7 +185,7 @@ function modeLabel(info) {
 
 // Only the selected record needs a read. The surrounding page keeps its
 // controls when the comparison changes, including after a damaged record.
-export function startReport(doc, mount, review = createReview()) {
+export function startReport(doc, mount, review = createReview(), images = null) {
   const root = doc.getElementById("ribbon");
   function element(tag, name, text) {
     const node = doc.createElement(tag);
@@ -222,6 +285,7 @@ export function startReport(doc, mount, review = createReview()) {
   root.replaceChildren(header, area);
   const loader = createFileLoader(area, {
     mount,
+    images,
     read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
   });
 

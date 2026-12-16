@@ -54,7 +54,7 @@ func TestWrite(t *testing.T) {
 			t.Errorf("missing %s in %s", directive, csp[1])
 		}
 	}
-	const entry = "\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }));\n"
+	const entry = "\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, reportImages);\n"
 	for _, asset := range []struct{ tag, start, name, host, tail string }{
 		{"style", "<style>", "viewer.css", "page.css", ""},
 		{"script", `<script type="module">`, "viewer.js", "page.js", entry},
@@ -83,7 +83,14 @@ func TestWrite(t *testing.T) {
 				strings.Count(html, "Copyright (c) 2012 Lea Verou") != 1 {
 				t.Error("expected one copy of the Prism tokenizer and its notice")
 			}
-			host = bytes.Join([][]byte{prism, comments, host}, []byte("\n"))
+			images, err := os.ReadFile("images.js")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(html, string(images)) != 1 || strings.Count(html, "export const reportImages") != 1 {
+				t.Error("expected one copy of the image helpers")
+			}
+			host = bytes.Join([][]byte{prism, comments, images, host}, []byte("\n"))
 		}
 		_, after, found := strings.Cut(html, asset.start)
 		trusted, _, end := strings.Cut(after, "</"+asset.tag+">")
