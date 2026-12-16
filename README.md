@@ -90,8 +90,24 @@ Up and Down move between changes across files and skip files with only a summary
 The counter treats each uninterrupted run of added or removed lines as one change.
 At 720 pixels of comparison width or more, choose Split or Unified. Narrower views use Unified.
 
+One outline surrounds each change. The active change has a blue outline.
+In Split, yellow shading pairs each old line with its replacement. Green marks extra new lines and red marks extra old lines.
+A thin line in the same color marks their position in the opposite pane.
+Unified shows removed lines in red and added lines in green.
+Both views highlight whole changed phrases, including spaces and tabs between changed words.
+
+The report highlights syntax in the selected file without a network connection.
+Git Ribbon checks the final extension on each side, ignoring case.
+It recognizes `.sh .bash .zsh`, `.go .py .rs`, `.js .mjs .cjs .ts`, `.json .yaml .yml .toml`,
+`.html .xml .svg .css`, `.md`, `.sql` and `.diff .patch`.
+If it finds no match, it checks for a shell, Python or Node.js shebang.
+Changed phrases keep their red or green background and use the ordinary text color.
+
 Each side of a full comparison can contain up to 262,144 UTF-8 bytes and 10,000 lines. The line limit counts one plus the number of line feeds.
 If either side exceeds a limit, Unified shows numbered excerpts with up to three lines of context at each end of a Git hunk. Gaps mark omitted lines.
+
+Excerpts and unknown languages keep their change marks without syntax colors.
+In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code units disables syntax colors on that side.
 
 If the excerpts also exceed a limit, the file picker keeps the file and the page explains why it shows only a summary.
 Binary files, invalid UTF-8, symlinks, submodules, file type changes and changes to a name or mode alone also get summaries.
@@ -126,11 +142,17 @@ The browser can skip this warning. Copy the review again after changing it.
 ## Embed the viewer
 
 The [Go viewer package](viewer/doc.go) supplies JavaScript and CSS for a read-only comparison.
+For syntax colors, pass your own Prism tokenizer to `mount(container, input, { prism })`.
+Within the size limits, the viewer colors prepared edits in both views and raw text in Split.
+Raw Unified, excerpts and oversized inputs keep their change marks without syntax colors.
+The viewer bundles no grammars and reads no global Prism. Without a tokenizer, all comparison features still work.
 The [standalone host example](viewer/testdata/host/README.md) shows page and panel scrolling.
 
 ## License and development
 
 Git Ribbon is open source under the [Apache License 2.0](LICENSE).
+Each HTML report includes the Prism 1.30.0 tokenizer and its [MIT license notice](internal/report/prism.js#L2-L24).
+
 The project does not accept external contributions. Please don’t send patches or pull requests.
 
 The [development guide](DEVELOPMENT.md) explains how to test and review changes.
