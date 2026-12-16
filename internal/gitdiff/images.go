@@ -1,0 +1,244 @@
+package gitdiff
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+)
+
+// maxImagePixels is the most pixels of one side, inclusive.
+const maxImagePixels = 16_000_000
+
+// Reasons that a side is not a safe image.
+const (
+	ReasonImageFormat = "the file is not a supported image"
+	ReasonImageHeader = "the image header is invalid"
+	ReasonImageSize   = "the image has more pixels than the limit"
+)
+
+// imageInfo is what the headers say. Frames counts the images of a GIF and is
+// zero for other formats.
+type imageInfo struct {
+	Format        string
+	Width, Height int
+	Frames        int
+}
+
+// probeImage identifies PNG, JPEG, GIF and WebP by their bytes, never by a
+// name. It reads headers only and leaves the pixels to the browser. The info
+// is zero when the headers cannot be trusted.
+func probeImage(data []byte) (imageInfo, string) {
+	if len(data) > maxSourceBytes {
+		return imageInfo{}, ReasonPreviewSize
+	}
+	var info imageInfo
+	ok := true
+	switch r := bytes.NewReader(data); {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		c, err := png.DecodeConfig(r)
+		info, ok = imageInfo{Format: "png", Width: c.Width, Height: c.Height}, err == nil
+	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
+		c, err := jpeg.DecodeConfig(r)
+		info, ok = imageInfo{Format: "jpeg", Width: c.Width, Height: c.Height}, err == nil
+	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
+		info, ok = probeGIF(data)
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		info, ok = probeWebP(data)
+	default:
+		return imageInfo{}, ReasonImageFormat
+	}
+	if !ok || info.Width <= 0 || info.Height <= 0 {
+		return imageInfo{}, ReasonImageHeader
+	}
+	if int64(info.Width)*int64(info.Height) > maxImagePixels {
+		return info, ReasonImageSize
+	}
+	return info, ""
+}
+
+// probeSides checks every present side. If one cannot be previewed, it returns
+// the reason and drops both bodies, keeping the sizes.
+func probeSides(oldSide, newSide *binarySide) (infos [2]imageInfo, reason string) {
+	for i, s := range []*binarySide{oldSide, newSide} {
+		r := s.Reason
+		if s.Present && r == "" {
+			infos[i], r = probeImage(s.Data)
+		}
+		if reason == "" {
+			reason = r
+		}
+	}
+	if reason != "" {
+		oldSide.Data, newSide.Data = nil, nil
+	}
+	return infos, reason
+}
+
+// probeGIF walks the blocks of a GIF without decoding them. Every image must
+// lie inside the logical screen, and the stream must end with a trailer.
+func probeGIF(data []byte) (imageInfo, bool) {
+	c, err := gif.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return imageInfo{}, false
+	}
+	info := imageInfo{Format: "gif", Width: c.Width, Height: c.Height}
+	pos := 13 + gifTable(data[10])
+	for pos < len(data) {
+		switch data[pos] {
+		case 0x3b:
+			return info, info.Frames > 0 && info.Width > 0 && info.Height > 0
+		case 0x21: // extension: a label and sub-blocks
+			if pos+2 > len(data) {
+				return imageInfo{}, false
+			}
+			pos += 2
+		case 0x2c: // image descriptor, local color table, code size and sub-blocks
+			if pos+10 > len(data) {
+				return imageInfo{}, false
+			}
+			d := data[pos+1:]
+			x, y := int(binary.LittleEndian.Uint16(d)), int(binary.LittleEndian.Uint16(d[2:]))
+			w, h := int(binary.LittleEndian.Uint16(d[4:])), int(binary.LittleEndian.Uint16(d[6:]))
+			if w == 0 || h == 0 || x+w > info.Width || y+h > info.Height {
+				return imageInfo{}, false
+			}
+			pos += 10 + gifTable(data[pos+9]) + 1
+			info.Frames++
+		default:
+			return imageInfo{}, false
+		}
+		var ok bool
+		if pos, ok = skipSubBlocks(data, pos); !ok {
+			return imageInfo{}, false
+		}
+	}
+	return imageInfo{}, false
+}
+
+// gifTable is the size of the color table that a packed byte announces.
+func gifTable(packed byte) int {
+	if packed&0x80 == 0 {
+		return 0
+	}
+	return 3 << (packed&7 + 1)
+}
+
+// skipSubBlocks returns the position after the zero-length block that ends the
+// run of sub-blocks at pos.
+func skipSubBlocks(data []byte, pos int) (int, bool) {
+	for pos < len(data) {
+		n := int(data[pos])
+		pos += 1 + n
+		if n == 0 {
+			return pos, pos <= len(data)
+		}
+	}
+	return pos, false
+}
+
+// probeWebP reads the RIFF container and the size fields of the first image.
+// In an animation every frame must fit the canvas and match its own bitstream.
+func probeWebP(data []byte) (imageInfo, bool) {
+	end := uint64(binary.LittleEndian.Uint32(data[4:])) + 8
+	if end < 12 || end > uint64(len(data)) {
+		return imageInfo{}, false
+	}
+	info := imageInfo{Format: "webp"}
+	var first, animated, image, seenAnim bool
+	frames := 0
+	ok := riffChunks(data[12:end], func(id string, p []byte) bool {
+		if !first {
+			first = true
+			switch id {
+			case "VP8X":
+				if len(p) < 10 {
+					return false
+				}
+				animated = p[0]&2 != 0
+				info.Width, info.Height = u24(p[4:])+1, u24(p[7:])+1
+				return true
+			case "VP8 ", "VP8L":
+				var ok bool
+				info.Width, info.Height, ok = webpSize(id, p)
+				image = true
+				return ok
+			}
+			return false
+		}
+		switch id {
+		case "VP8X":
+			return false
+		case "ANIM": // one, before the frames, and only in an animation
+			ok := animated && !seenAnim && frames == 0 && len(p) == 6
+			seenAnim = true
+			return ok
+		case "ANMF":
+			frames++
+			return seenAnim && webpFrame(p, info.Width, info.Height)
+		case "VP8 ", "VP8L":
+			if animated || image { // the frames hold the bitstreams of an animation
+				return false
+			}
+			image = true
+			w, h, ok := webpSize(id, p)
+			return ok && w == info.Width && h == info.Height
+		}
+		return true
+	})
+	return info, ok && (image || frames > 0)
+}
+
+// webpFrame checks one ANMF chunk: its rectangle against the canvas and its
+// bitstream against its rectangle.
+func webpFrame(p []byte, canvasW, canvasH int) bool {
+	if len(p) < 16 {
+		return false
+	}
+	x, y, w, h := 2*u24(p), 2*u24(p[3:]), u24(p[6:])+1, u24(p[9:])+1
+	if x+w > canvasW || y+h > canvasH {
+		return false
+	}
+	found := false
+	ok := riffChunks(p[16:], func(id string, q []byte) bool {
+		if id != "VP8 " && id != "VP8L" {
+			return true
+		}
+		fw, fh, ok := webpSize(id, q)
+		valid := !found && ok && fw == w && fh == h
+		found = true
+		return valid
+	})
+	return ok && found
+}
+
+// webpSize reads the size from a VP8 key frame or a VP8L header.
+func webpSize(id string, p []byte) (w, h int, ok bool) {
+	switch {
+	case id == "VP8 " && len(p) >= 10 && p[0]&1 == 0 && p[3] == 0x9d && p[4] == 0x01 && p[5] == 0x2a:
+		return int(binary.LittleEndian.Uint16(p[6:]) & 0x3fff), int(binary.LittleEndian.Uint16(p[8:]) & 0x3fff), true
+	case id == "VP8L" && len(p) >= 5 && p[0] == 0x2f && p[4]>>5 == 0:
+		bits := binary.LittleEndian.Uint32(p[1:])
+		return int(bits&0x3fff) + 1, int(bits>>14&0x3fff) + 1, true
+	}
+	return 0, 0, false
+}
+
+func u24(b []byte) int { return int(b[0]) | int(b[1])<<8 | int(b[2])<<16 }
+
+// riffChunks calls fn for each chunk of b, which must hold whole chunks with
+// their padding. It reports false when a chunk does not fit or fn does.
+func riffChunks(b []byte, fn func(id string, payload []byte) bool) bool {
+	for len(b) > 0 {
+		if len(b) < 8 {
+			return false
+		}
+		n := uint64(binary.LittleEndian.Uint32(b[4:]))
+		if n+n&1 > uint64(len(b)-8) || n&1 == 1 && b[8+n] != 0 || !fn(string(b[:4]), b[8:8+n]) {
+			return false
+		}
+		b = b[8+n+n&1:]
+	}
+	return true
+}
