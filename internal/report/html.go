@@ -12,6 +12,9 @@ import (
 	"github.com/atmin/git-ribbon/viewer"
 )
 
+//go:embed prism.js
+var prismJS string
+
 //go:embed comments.js
 var commentsJS string
 
@@ -57,7 +60,8 @@ func Write(w io.Writer, scope gitdiff.Scope, files Files) (int64, error) {
 		return 0, fmt.Errorf("read viewer module: %w", err)
 	}
 	style := string(css) + "\n" + pageCSS
-	script := string(js) + "\n" + commentsJS + "\n" + pageJS + "\nstartReport(document, mount);\n"
+	script := string(js) + "\n" + prismJS + "\n" + commentsJS + "\n" + pageJS +
+		"\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }));\n"
 	policy := "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
 		"style-src " + sourceHash(style) + "; script-src " + sourceHash(script)
 	d := documentWriter{w: w}

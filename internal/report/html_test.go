@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -53,9 +54,10 @@ func TestWrite(t *testing.T) {
 			t.Errorf("missing %s in %s", directive, csp[1])
 		}
 	}
+	const entry = "\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }));\n"
 	for _, asset := range []struct{ tag, start, name, host, tail string }{
 		{"style", "<style>", "viewer.css", "page.css", ""},
-		{"script", `<script type="module">`, "viewer.js", "page.js", "\nstartReport(document, mount);\n"},
+		{"script", `<script type="module">`, "viewer.js", "page.js", entry},
 	} {
 		source, err := viewer.Assets.ReadFile(asset.name)
 		if err != nil {
@@ -70,7 +72,18 @@ func TestWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			host = append(append(comments, '\n'), host...)
+			prism, err := os.ReadFile("prism.js")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("%x", sha256.Sum256(prism)); got != "841bc83e972ea9037ce1a76e1dbf5046f19019db0241c36845d9b565ed730bd1" {
+				t.Errorf("unexpected Prism tokenizer hash %s", got)
+			}
+			if strings.Count(html, string(prism)) != 1 || strings.Count(html, "export const reportPrism") != 1 ||
+				strings.Count(html, "Copyright (c) 2012 Lea Verou") != 1 {
+				t.Error("expected one copy of the Prism tokenizer and its notice")
+			}
+			host = bytes.Join([][]byte{prism, comments, host}, []byte("\n"))
 		}
 		_, after, found := strings.Cut(html, asset.start)
 		trusted, _, end := strings.Cut(after, "</"+asset.tag+">")
@@ -83,7 +96,7 @@ func TestWrite(t *testing.T) {
 			t.Errorf("expected a single source hash for %s in %s", asset.tag, csp[1])
 		}
 	}
-	for _, bad := range []string{"unsafe-inline", "unsafe-eval", " src=", " href=", "@import", "url(", "\nimport ", "import(", "innerHTML", "eval("} {
+	for _, bad := range []string{"unsafe-inline", "unsafe-eval", " src=", " href=", "@import", "url(", "\nimport ", "import(", "innerHTML", "eval(", "<!--"} {
 		if strings.Contains(html, bad) {
 			t.Errorf("unexpected %q", bad)
 		}

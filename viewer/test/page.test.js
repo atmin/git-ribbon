@@ -7,11 +7,15 @@ import { fakeDom } from "./fake-dom.js";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const { Index, Records } = JSON.parse(source("./packed.json"));
-const moduleText = ["../viewer.js", "../../internal/report/comments.js", "../../internal/report/page.js"].map(source).join("\n");
+const moduleText = [
+  "../viewer.js", "../../internal/report/prism.js", "../../internal/report/comments.js", "../../internal/report/page.js",
+].map(source).join("\n");
 const loadModule = (text) => import("data:text/javascript;base64," + Buffer.from(text).toString("base64"));
-const report = await loadModule(moduleText);
+const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }));";
+// Expose the result of the same entry point so tests can wait for file changes.
+const report = await loadModule(moduleText + "\nexport const openReport = document => " + entry);
 
-function setup(t, index = Index, records = Records) {
+function setup(t, index = Index, records = Records, start = report.startReport) {
   const env = fakeDom();
   const root = env.container();
   const read = [];
@@ -21,7 +25,7 @@ function setup(t, index = Index, records = Records) {
     read.push(id);
     return { textContent: records[id.slice("ribbon-file-".length)] };
   };
-  const page = report.startReport(env.doc, report.mount);
+  const page = start(env.doc, report.mount);
   t.after(() => {
     page?.dispose();
     env.restore();
@@ -41,12 +45,66 @@ test("the complete inline module starts the report", async (t) => {
   Object.defineProperty(globalThis, "document", { value: env.doc, configurable: true });
   try {
     // TestWrite checks that the generated module is exactly this source, including the entry point.
-    await loadModule(moduleText + "\nstartReport(document, mount);\n");
+    await loadModule(moduleText + "\n" + entry + "\n");
     assert.equal(root.byClass("ribbon-comparison")[0].textContent, "binary content");
   } finally {
     if (saved) Object.defineProperty(globalThis, "document", saved);
     else delete globalThis.document;
   }
+});
+
+test("the inline report colors only the selected source", async (t) => {
+  const files = [];
+  const records = {};
+  function add(name, kind, record) {
+    const ordinal = files.length;
+    const names = { oldName: name, newName: name };
+    files.push({ ...names, ordinal, kind, status: "M", changes: record ? 1 : 0, reason: record ? record.reason : "binary content" });
+    if (record) records[ordinal] = gzipSync(JSON.stringify({ ...names, ...record })).toString("base64");
+  }
+  const js = { original: "const x = 1;\n", edits: [[0, 1, "const x = 2;\n"]] };
+  add("app.js", "full", js);
+  add("other.go", "full", { original: "package main\n", edits: [[0, 1, "package other\n"]] });
+  add("unknown.xyz", "full", js);
+  add("large.js", "excerpt", {
+    reason: "large file",
+    excerpts: [{ oldStart: 7, newStart: 7, oldCount: 1, newCount: 1, ...js }],
+  });
+  add("binary.js", "summary");
+  const index = Buffer.from(JSON.stringify({ scope: { title: "Work" }, files })).toString("base64");
+  const parsed = [];
+  const { tokenize } = report.reportPrism;
+  report.reportPrism.tokenize = (text, grammar) => {
+    parsed.push(text);
+    return tokenize(text, grammar);
+  };
+  t.after(() => { report.reportPrism.tokenize = tokenize; });
+  const { page, root, read } = setup(t, index, records, report.openReport);
+  const [picker] = root.byTag("select");
+  async function select(ordinal) {
+    picker.value = String(ordinal);
+    picker.fire("change");
+    return page.ready;
+  }
+  const keywords = () => root.byClass("gr-syntax-keyword").map((el) => el.textContent);
+  await page.ready;
+  assert.deepEqual(read, ["ribbon-file-0"]);
+  assert.deepEqual(keywords(), ["const", "const"]);
+  assert.deepEqual(parsed, ["const x = 1;\n", "const x = 2;\n"]);
+  await select(1);
+  assert.deepEqual(read, ["ribbon-file-0", "ribbon-file-1"]);
+  assert.deepEqual(keywords(), ["package", "package"]);
+  assert.deepEqual(parsed, ["const x = 1;\n", "const x = 2;\n", "package main\n", "package other\n"]);
+  for (const [ordinal, line] of [[2, 1], [3, 7]]) {
+    const viewer = await select(ordinal);
+    assert.equal(viewer.rangeText("new", line, line), "const x = 2;\n");
+    assert.equal(root.byClass("gr-syntax").length, 0);
+    assert.equal(parsed.length, 4);
+  }
+  assert.equal(await select(4), null);
+  assert.equal(parsed.length, 4);
+  assert.equal(root.byClass("ribbon-comparison")[0].textContent, "binary content");
+  assert.deepEqual(read, ["ribbon-file-0", "ribbon-file-1", "ribbon-file-2", "ribbon-file-3"]);
 });
 
 test("the first file opens and one picker can visit every file", async (t) => {
