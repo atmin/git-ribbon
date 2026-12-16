@@ -8,9 +8,7 @@ export function createReview() {
   let unexported = false;
 
   function list() {
-    return [...saved.values()].sort((a, b) =>
-      a.ordinal - b.ordinal || a.order - b.order ||
-      (a.side === b.side ? a.id - b.id : a.side === "old" ? -1 : 1));
+    return [...saved.values()].sort(commentOrder);
   }
 
   function begin(from, to, rangeText) {
@@ -99,4 +97,57 @@ export function createReview() {
       return unexported || (draft !== null && draft.text !== (saved.get(draft.id)?.text ?? ""));
     },
   };
+}
+
+function commentOrder(a, b) {
+  return a.ordinal - b.ordinal || a.order - b.order ||
+    (a.side === b.side ? a.id - b.id : a.side === "old" ? -1 : 1);
+}
+
+function backticks(text, minimum) {
+  let size = minimum;
+  for (const run of text.matchAll(/`+/g)) size = Math.max(size, run[0].length + 1);
+  return "`".repeat(size);
+}
+
+// JSON quoting distinguishes literal backslashes, tabs, line breaks and edge
+// spaces. Escape invisible direction controls, too. The span can contain ticks.
+function reviewName(text) {
+  if (!/^[\p{L}\p{M}\p{N}._/-]+$/u.test(text)) {
+    text = JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (char) =>
+      char.split("").map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+  }
+  const ticks = backticks(text, 1);
+  return ticks + text + ticks;
+}
+
+// Only the index and retained excerpts are needed. Never reopen a file to copy.
+export function formatReview({ scope, files }, comments) {
+  const { title, left, right, leftEmpty, unborn } = scope;
+  const commit = right && title === "Commit " + right.slice(0, 7);
+  const name = commit ? right.slice(0, 7) : right ? reviewName(title) : title;
+  const sections = ["# Review of " + name];
+  if (right) {
+    const base = leftEmpty ? "empty tree " : commit ? "" : "merge base ";
+    sections.push("From " + base + reviewName(left) + " to " + reviewName(right) + ".");
+  } else {
+    sections.push(unborn ? "Empty tree " + reviewName(left) + " (unborn HEAD)." : "HEAD " + reviewName(left) + ".");
+  }
+  let ordinal;
+  for (const comment of [...comments].sort(commentOrder)) {
+    if (ordinal !== comment.ordinal) {
+      ordinal = comment.ordinal;
+      const { oldName, newName } = files[ordinal];
+      sections.push("## " + (oldName === newName ? reviewName(newName) : reviewName(oldName) + " → " + reviewName(newName)));
+    }
+    const { side, first, last, excerpt, text } = comment;
+    const label = side === "old" ? "Old" : "New";
+    sections.push("### " + label + (first === last ? " line " + first : " lines " + first + "–" + last));
+    const fence = backticks(excerpt, 3);
+    const newline = excerpt.endsWith("\n");
+    sections.push(fence + "\n" + excerpt + (newline ? "" : "\n") + fence);
+    if (!newline) sections.push("*No newline at end of file.*");
+    sections.push(text);
+  }
+  return sections.join("\n\n") + "\n";
 }

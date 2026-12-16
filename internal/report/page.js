@@ -208,7 +208,11 @@ export function startReport(doc, mount, review = createReview()) {
   comments.append(element("span", "caption", "Comments"), count);
   comments.setAttribute("aria-expanded", "false");
   comments.setAttribute("aria-haspopup", "dialog");
-  tools.append(comments);
+  const copy = button("Copy review", "copy", "M7 7h10v10H7zM4 13H3V3h10v1");
+  const copyLabel = element("span", "copy-label", "Copy review");
+  copyLabel.setAttribute("role", "status");
+  copy.append(copyLabel);
+  tools.append(comments, copy);
   heading.append(title, tools);
   header.append(heading, bar);
   const area = element("section", "comparison");
@@ -336,6 +340,13 @@ export function startReport(doc, mount, review = createReview()) {
 
   function keydown(event) {
     if (event.defaultPrevented || event.isComposing) return;
+    if (manualCopy) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        doc.getSelection().selectAllChildren(markdown);
+      }
+      return;
+    }
     if (root.contains(list)) {
       if (event.key === "Escape") {
         closeList();
@@ -415,6 +426,7 @@ export function startReport(doc, mount, review = createReview()) {
   }
 
   function syncReview() {
+    updateCopy();
     if (review.dirty) win.addEventListener("beforeunload", warn);
     else win.removeEventListener("beforeunload", warn);
     comments.disabled = !!review.draft;
@@ -643,6 +655,99 @@ export function startReport(doc, mount, review = createReview()) {
     else selectFile(saved[i].ordinal, false, visit);
   });
 
+  // Keep the original text node for manual copying. A textarea would
+  // normalize CRLF before the reader could select the Markdown.
+  const manual = element("dialog", "manual");
+  manual.setAttribute("aria-label", "Copy review manually");
+  const instructions = element("p", "instructions",
+    "The browser hasn’t confirmed the copy. Copy the selected Markdown with Command+C or Ctrl+C, then confirm below.");
+  const markdown = element("pre", "markdown");
+  markdown.setAttribute("tabindex", "0");
+  markdown.setAttribute("aria-label", "Review Markdown");
+  const manualActions = element("div", "actions");
+  const dismiss = element("button", "close-copy", "Close");
+  const confirm = element("button", "confirm-copy", "I copied it");
+  manualActions.append(dismiss, confirm);
+  manual.append(element("strong", "manual-title", "Copy review manually"), instructions, markdown, manualActions);
+  let manualCopy = null;
+  let writing = false;
+  let copyTimer;
+  let disposed = false;
+
+  function clearCopyTimer() {
+    if (copyTimer !== undefined) win.clearTimeout(copyTimer);
+    copyTimer = undefined;
+  }
+
+  function updateCopy() {
+    copy.disabled = writing || !!manualCopy || !review.canCopy;
+    const copied = !writing && review.canCopy && !review.dirty;
+    const label = writing ? "Copying…" : copied ? "Copied" : "Copy review";
+    if (label !== copyLabel.textContent) copyLabel.replaceChildren(label);
+    copy.classList.toggle("ribbon-copied", copied);
+  }
+
+  function showManual(snapshot, text) {
+    closeList(false);
+    pendingVisit = null;
+    manualCopy = snapshot;
+    markdown.replaceChildren(text);
+    root.append(manual);
+    manual.showModal();
+    markdown.focus({ preventScroll: true });
+    doc.getSelection().selectAllChildren(markdown);
+    markdown.scrollTop = 0;
+  }
+
+  function closeManual(success) {
+    if (!manualCopy) return;
+    if (success) review.acknowledge(manualCopy);
+    manualCopy = null;
+    manual.close();
+    manual.remove();
+    markdown.replaceChildren();
+    syncReview();
+    copy.focus({ preventScroll: true });
+  }
+
+  async function copyReview() {
+    if (writing || manualCopy) return;
+    const snapshot = review.snapshot();
+    if (!snapshot) return;
+    closeList(false);
+    const text = formatReview(index, snapshot.comments);
+    writing = true;
+    updateCopy();
+    try {
+      if (win.isSecureContext === false || !win.navigator?.clipboard?.writeText) {
+        showManual(snapshot, text);
+        return;
+      }
+      // A browser permission prompt can stay open indefinitely. Settle this
+      // attempt once so a late clipboard result cannot dismiss the warning.
+      const timeout = new Promise((_, reject) => {
+        copyTimer = win.setTimeout(() => reject(new Error("Clipboard timeout")), 3000);
+      });
+      await Promise.race([win.navigator.clipboard.writeText(text), timeout]);
+      if (!disposed) review.acknowledge(snapshot);
+    } catch {
+      // A late failure must not interrupt a new draft or present stale text.
+      if (!disposed && review.snapshot() === snapshot) showManual(snapshot, text);
+    } finally {
+      clearCopyTimer();
+      writing = false;
+      if (!disposed) syncReview();
+    }
+  }
+
+  listen(copy, "click", copyReview);
+  listen(dismiss, "click", () => closeManual(false));
+  listen(confirm, "click", () => closeManual(true));
+  listen(manual, "cancel", (event) => {
+    event.preventDefault();
+    closeManual(false);
+  });
+
   let pointer = false;
   listen(picker, "pointerdown", () => { pointer = true; });
   listen(picker, "keydown", () => { pointer = false; });
@@ -660,6 +765,7 @@ export function startReport(doc, mount, review = createReview()) {
       handle?.setView(view);
     });
   }
+  updateCopy();
   selectFile(0);
   return {
     get ready() {
@@ -667,6 +773,13 @@ export function startReport(doc, mount, review = createReview()) {
     },
     dispose() {
       request++;
+      disposed = true;
+      clearCopyTimer();
+      if (manualCopy) {
+        manual.close();
+        manualCopy = null;
+        markdown.replaceChildren();
+      }
       win.removeEventListener("beforeunload", warn);
       for (const remove of listeners) remove();
       loader.dispose();

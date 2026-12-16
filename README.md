@@ -56,8 +56,22 @@ With the keyboard, Tab to the **+** button in either pane. Move it with Up and D
 Choose Save or press Command+Enter on macOS or Ctrl+Enter on Linux. Escape cancels the draft.
 Save or cancel before changing files.
 
-Comments stay in this tab. The HTML file stays unchanged.
-Closing or reloading the tab loses your work. The page asks the browser to warn you, but the browser can skip the warning.
+Choose **Comments** to revisit, edit or delete a comment. A marker beside a line opens the list at that line.
+Comments stay in this tab. Closing or reloading the tab loses them. The HTML file stays unchanged.
+
+## Copy the review
+
+Choose **Copy review** to copy one Markdown document. Save or cancel any draft first.
+The document identifies the comparison and its resolved Git IDs. It groups comments by file and source order.
+Each comment includes the path, side, line range and selected source. A rename includes both paths.
+Check the excerpts for secrets before sharing.
+
+If the browser blocks clipboard access or takes longer than three seconds to confirm, Git Ribbon selects the same Markdown for you.
+Copy it with Command+C on macOS or Ctrl+C on Linux, then choose **I copied it**.
+Closing the dialog without confirming leaves the review marked as uncopied.
+
+The page asks the browser to warn you before leaving with unsaved edits or comments you have yet to copy.
+The browser can skip this warning. Copy the review again after changing it.
 
 The [viewer package](viewer/doc.go) also supplies the JavaScript and CSS for embedding in another page.
 Read [the project conventions](AGENTS.md) before contributing.

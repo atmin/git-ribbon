@@ -33,7 +33,7 @@ body { margin: 0; }
 .ribbon-header { position: sticky; top: 0; z-index: 1; background: var(--paper); max-height: 45vh; overflow: auto; }
 .ribbon-header svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .ribbon-heading, .ribbon-tools { display: flex; align-items: center; }
-.ribbon-tools { gap: 8px; padding-right: 12px; }
+.ribbon-tools { flex: none; gap: 8px; padding-right: 12px; }
 .ribbon-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; margin: 0; padding: 11px 16px; font: inherit; overflow-wrap: anywhere; }
 .ribbon-title svg, .ribbon-scope, .ribbon-directory { color: var(--muted); }
 .ribbon-scope { font: 13px/1.5 var(--mono); }
@@ -55,6 +55,10 @@ body { margin: 0; }
 .ribbon-removed { color: var(--removed); }
 .ribbon-header button { display: flex; justify-content: center; align-items: center; gap: 5px; min-width: 30px; min-height: 30px; background: transparent; padding: 0 6px; border: 0; border-radius: 5px; font: 500 12px system-ui, sans-serif; color: inherit; cursor: pointer; }
 .ribbon-header button:disabled { opacity: .4; cursor: default; }
+.ribbon-header .ribbon-copy { min-width: 112px; padding-inline: 10px; white-space: nowrap; color: var(--paper); background: var(--focus); }
+.ribbon-header .ribbon-copy:enabled:hover { background: var(--ink); }
+.ribbon-header .ribbon-copy:disabled { opacity: 1; background: var(--bar); color: var(--muted); }
+.ribbon-header .ribbon-copy.ribbon-copied { background: var(--added); }
 .ribbon-count { font-variant-numeric: tabular-nums; min-width: 1.6em; padding: 2px 3px; border-radius: 6px; background: var(--bar); }
 .ribbon-comments[aria-expanded="true"] { color: var(--comment); background: var(--bar); }
 .ribbon-views { margin-left: auto; padding: 2px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); }
@@ -75,6 +79,9 @@ body { margin: 0; }
 }
 
 @media (max-width: 600px) {
+  .ribbon-header .ribbon-copy { min-width: 88px; padding-inline: 7px; }
+  .ribbon-copy svg { display: none; }
+  .ribbon-tools { gap: 3px; padding-right: 8px; }
   .ribbon-title { padding: 8px 12px; flex-wrap: wrap; gap: 4px 8px; }
   .ribbon-subject { width: 100%; font-size: 13px; }
   .ribbon-bar { padding-inline: 10px; }
@@ -111,17 +118,17 @@ body { margin: 0; }
 .ribbon-location, .ribbon-actions { display: flex; align-items: center; gap: 6px; }
 .ribbon-location { font: 500 13px/1.6 var(--mono); }
 .ribbon-actions { justify-content: flex-end; }
-.ribbon-editor button { cursor: pointer; color: inherit; background: var(--bar); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font: 500 13px/1.4 system-ui, sans-serif; }
-.ribbon-editor .ribbon-save { background: var(--focus); color: var(--paper); border-color: transparent; }
+.ribbon-manual button, .ribbon-editor button { cursor: pointer; color: inherit; background: var(--bar); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font: 500 13px/1.4 system-ui, sans-serif; }
+.ribbon-manual .ribbon-confirm-copy, .ribbon-editor .ribbon-save { background: var(--focus); color: var(--paper); border-color: transparent; }
 .ribbon-editor .ribbon-save:disabled { opacity: .5; cursor: default; }
-.ribbon-editor button:focus-visible, .ribbon-draft:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ribbon-manual button:focus-visible, .ribbon-markdown:focus-visible, .ribbon-editor button:focus-visible, .ribbon-draft:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .ribbon-location button { font: inherit; padding: 3px 7px; }
 .ribbon-location button[aria-pressed="true"] { border-color: var(--focus); color: var(--focus); background: var(--paper); }
 .ribbon-draft { display: block; width: 100%; box-sizing: border-box; height: 7em; resize: vertical; margin: 10px 0; border: 1px solid var(--border); border-radius: 6px; color: inherit; background: var(--paper); font: inherit; padding: 8px; }
 .ribbon-lifetime { font-size: 12px; color: var(--muted); margin: 8px 0; }
 @media (pointer: coarse) {
   .ribbon-draft { font-size: 16px; }
-  .ribbon-editor button { min-height: 44px; }
+  .ribbon-manual button, .ribbon-editor button { min-height: 44px; }
 }
 
 .ribbon-list { top: 50px; bottom: auto; display: flex; flex-direction: column; padding: 0; max-height: min(65dvh, 610px); }
@@ -150,3 +157,20 @@ body { margin: 0; }
 @media (pointer: coarse) {
   .ribbon-list button { min-height: 44px; }
 }
+
+.ribbon-manual {
+  box-sizing: border-box;
+  width: min(660px, 100% - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: clamp(14px, 3vw, 22px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 12px 50px #0003;
+}
+.ribbon-manual::backdrop { background: #0005; }
+.ribbon-manual[open] { display: flex; flex-direction: column; gap: 14px; }
+.ribbon-manual-title { font-size: 16px; }
+.ribbon-instructions { margin: 0; color: var(--muted); }
+.ribbon-markdown { min-height: 3em; max-height: 48dvh; overflow: auto; overscroll-behavior: contain; margin: 0; padding: 12px; background: var(--bar); border: 1px solid var(--border); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); user-select: all; -webkit-user-select: all; }
