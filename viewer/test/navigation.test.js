@@ -1,0 +1,318 @@
+// The report owns navigation. The viewer reports changes without knowing about other files.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { gzipSync } from "node:zlib";
+import { startReport } from "../../internal/report/page.js";
+import { mount } from "../viewer.js";
+import { fakeDom } from "./fake-dom.js";
+
+function setup(t, counts = [2, 0, 1, 0, 2], missing = -1) {
+  const env = fakeDom();
+  const { doc } = env;
+  const root = env.container();
+  const records = {};
+  const reads = [];
+  const files = counts.map((changes, ordinal) => {
+    const name = "lib/file-" + ordinal + ".txt";
+    const names = { oldName: name, newName: name };
+    if (changes) {
+      const original = "line\n".repeat(changes * 4);
+      const edits = Array.from({ length: changes }, (_, i) => [i ? 3 : 1, 1, "new\n"]);
+      records[ordinal] = gzipSync(JSON.stringify({ ...names, original, edits })).toString("base64");
+    }
+    return {
+      ...names, ordinal, changes, kind: changes ? "full" : "summary",
+      status: "M", oldMode: "100644", newMode: "100644",
+      counts: changes ? { additions: changes, removals: changes } : null,
+      reason: changes ? undefined : "binary content",
+    };
+  });
+  delete records[missing];
+  const scope = { title: "Commit abc1234", subject: "Update lines", right: "abc1234" + "0".repeat(33) };
+  const index = Buffer.from(JSON.stringify({ scope, files })).toString("base64");
+  doc.getElementById = (id) => {
+    if (id === "ribbon") return root;
+    if (id === "ribbon-index") return { textContent: index };
+    reads.push(id);
+    return { textContent: records[id.slice("ribbon-file-".length)] };
+  };
+  const page = startReport(doc, (area, record, options) => {
+    area.clientWidth = 1000;
+    assert.equal(options.controls, false);
+    assert.equal(options.keys, false);
+    return mount(area, record, options);
+  });
+  t.after(() => {
+    page.dispose();
+    env.restore();
+  });
+  const get = (name) => root.byClass("ribbon-" + name)[0];
+  const button = (label) => root.byTag("button").find((b) => b.getAttribute("aria-label") === label);
+  const key = (key, extra = {}) => doc.fire("keydown", { key, ...extra }).defaultPrevented;
+  const state = () => [get("picker").value, get("counter").textContent];
+  return { env, page, root, get, button, key, state, reads };
+}
+
+test("the header, arrows and picker agree across files and skip summaries only for changes", async (t) => {
+  const { page, get, button, key, state, root } = setup(t);
+  await page.ready;
+  const previous = button("Previous change");
+  const next = button("Next change");
+  assert.deepEqual(state(), ["0", "1 / 5"]);
+  assert.equal(get("scope").textContent, "abc1234");
+  assert.equal(get("subject").textContent, "Update lines");
+  assert.equal(get("ordinal").textContent, "1 / 5");
+  assert.equal(get("status").textContent, "Modified");
+  assert.equal(get("added").textContent, "+2");
+  assert.equal(get("removed").textContent, "−2");
+  assert.match(get("picker").byTag("option")[0].textContent, /1.*lib\/file-0\.txt.*Modified.*\+2.*−2/);
+  assert.equal(root.byClass("gr-controls").length, 0);
+  assert.equal(root.byClass("gr-focus").length, 0);
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, false);
+  key("ArrowUp");
+  key("ArrowLeft");
+  assert.deepEqual(state(), ["0", "1 / 5"]);
+  next.click();
+  assert.deepEqual(state(), ["0", "2 / 5"]);
+  assert.ok(key("ArrowDown"));
+  await page.ready;
+  assert.deepEqual(state(), ["2", "3 / 5"]);
+  previous.click();
+  await page.ready;
+  assert.deepEqual(state(), ["0", "2 / 5"]);
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual(state(), ["1", "5 changes"]);
+  assert.match(get("bar").textContent, /counts unavailable/i);
+  assert.equal(previous.disabled || next.disabled, false);
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual(state(), ["2", "3 / 5"]);
+  next.click();
+  await page.ready;
+  assert.deepEqual(state(), ["4", "4 / 5"]);
+  key("ArrowDown");
+  assert.equal(next.disabled, true);
+  key("ArrowDown");
+  key("ArrowRight");
+  assert.deepEqual(state(), ["4", "5 / 5"]);
+  key("ArrowLeft");
+  await page.ready;
+  assert.deepEqual(state(), ["3", "5 changes"]);
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual(state(), ["2", "3 / 5"]);
+});
+
+test("a run of keys during loading uses the latest target, even within a pending file", async (t) => {
+  const { page, key, state, reads, root } = setup(t);
+  for (let i = 0; i < 4; i++) key("ArrowDown");
+  await page.ready;
+  assert.deepEqual(state(), ["4", "5 / 5"]);
+  assert.equal(root.byClass("gr-viewer").length, 1);
+  assert.equal(root.byClass("gr-active")[0].getAttribute("data-block"), "1");
+  assert.deepEqual(reads, ["ribbon-file-0", "ribbon-file-2", "ribbon-file-4"]);
+  key("ArrowUp");
+  key("ArrowUp");
+  key("ArrowUp");
+  key("ArrowDown");
+  await page.ready;
+  assert.deepEqual(state(), ["2", "3 / 5"]);
+});
+
+test("summaries at the ends have no current change and never wrap", async (t) => {
+  const { page, key, button, state } = setup(t, [0, 1, 0]);
+  await page.ready;
+  assert.deepEqual(state(), ["0", "1 change"]);
+  assert.ok(button("Previous change").disabled);
+  assert.ok(button("Side by side").disabled);
+  key("ArrowDown");
+  await page.ready;
+  assert.deepEqual(state(), ["1", "1 / 1"]);
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual(state(), ["2", "1 change"]);
+  assert.ok(button("Next change").disabled);
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual(state(), ["1", "1 / 1"]);
+});
+
+test("a report of summaries alone keeps file navigation", async (t) => {
+  const { page, key, button, state } = setup(t, [0, 0]);
+  await page.ready;
+  assert.ok(button("Previous change").disabled && button("Next change").disabled);
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual(state(), ["1", "0 changes"]);
+});
+
+test("plain arrows work after a pointer choice, but controls and selections keep their own keys", async (t) => {
+  const { page, env, key, state, get, button } = setup(t);
+  await page.ready;
+  for (const extra of [
+    { shiftKey: true }, { altKey: true }, { metaKey: true }, { ctrlKey: true }, { isComposing: true },
+    { target: get("picker") }, { target: button("Next change") }, { target: env.doc.createElement("textarea") },
+    { target: { isContentEditable: true } },
+  ]) assert.equal(key("ArrowDown", extra), false);
+  key("ArrowDown", { defaultPrevented: true });
+  assert.equal(key("Enter"), false);
+  env.doc.selection = { isCollapsed: false };
+  assert.equal(key("ArrowDown"), false);
+  assert.deepEqual(state(), ["0", "1 / 5"]);
+  env.doc.selection = { isCollapsed: true };
+  const picker = get("picker");
+  picker.fire("pointerdown");
+  picker.value = "2";
+  picker.fire("change");
+  await page.ready;
+  assert.equal(get("comparison").focused, 1);
+  assert.equal(key("ArrowUp", { target: get("comparison") }), true);
+  await page.ready;
+  assert.deepEqual(state(), ["0", "2 / 5"]);
+  button("Next change").fire("click", { detail: 1 });
+  assert.equal(get("comparison").focused, 2);
+  page.dispose();
+  assert.equal(env.doc.listenerCount(), 0);
+  assert.equal(env.win.listenerCount(), 0);
+  assert.equal(env.frames.size, 0);
+});
+
+test("the host reflects view changes from its controls and available width", async (t) => {
+  const { page, env, get, button, key, state } = setup(t);
+  await page.ready;
+  const split = button("Side by side");
+  const unified = button("Unified");
+  assert.equal(split.getAttribute("aria-pressed"), "true");
+  key("ArrowDown");
+  unified.click();
+  assert.equal(unified.getAttribute("aria-pressed"), "true");
+  assert.equal(get("comparison").byClass("gr-unified").length, 1);
+  assert.deepEqual(state(), ["0", "2 / 5"]);
+  key("ArrowDown");
+  await page.ready;
+  assert.equal(get("comparison").byClass("gr-unified").length, 1);
+  split.click();
+  env.resize(get("comparison"), 719);
+  assert.ok(split.disabled);
+  assert.equal(unified.getAttribute("aria-pressed"), "true");
+  env.resize(get("comparison"), 720);
+  assert.equal(split.disabled, false);
+  assert.equal(split.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(state(), ["2", "3 / 5"]);
+});
+
+test("scroll changes the counter in both views without feeding back a jump or measuring every row", async (t) => {
+  const { page, env, get, button, state, key } = setup(t, [100]);
+  env.win.innerHeight = 200;
+  let reads = 0;
+  env.doc.rectOf = (e) => {
+    const top = 40 - env.win.scrollY;
+    const rect = (y, height, width = 300) => ({ top: y, bottom: y + height, height, width });
+    if (e.hasClass("ribbon-header")) return rect(0, 40);
+    if (e.hasClass("gr-line") || e.hasClass("gr-end")) {
+      reads++;
+      return rect(top + Number(e.getAttribute("data-index")) * 20, 20);
+    }
+    if (e.hasClass("gr-urow")) {
+      reads++;
+      return rect(top + e.parent.children.indexOf(e) * 20, 20);
+    }
+    if (e.hasClass("gr-unified")) return rect(top, 10000);
+    if (e.hasClass("gr-body") || e.hasClass("gr-side") || e.hasClass("gr-bands")) return rect(top, 8000);
+    return rect(0, 0);
+  };
+  await page.ready;
+  env.flush();
+  assert.deepEqual(state(), ["0", "1 / 100"]);
+  key("ArrowDown");
+  env.flush();
+  assert.deepEqual(state(), ["0", "2 / 100"]);
+  reads = 0;
+  env.win.scrollY = 3950; // the center is line 202, the 51st change.
+  for (let i = 0; i < 20; i++) env.win.fire("scroll");
+  env.flush();
+  assert.equal(reads, 0);
+  assert.deepEqual(state(), ["0", "51 / 100"]);
+  assert.equal(env.win.scrollY, 3950);
+  button("Unified").click();
+  env.flush();
+  assert.deepEqual(state(), ["0", "51 / 100"]);
+  assert.ok(Math.abs(env.win.scrollY - 4950) <= 20, "the same line stays in place in Unified");
+  reads = 0;
+  env.win.scrollY = 5950;
+  for (let i = 0; i < 20; i++) env.win.fire("scroll");
+  env.flush();
+  assert.ok(reads < 25, "only a binary search of the changed rows is needed");
+  assert.equal(env.win.scrollY, 5950);
+  assert.deepEqual(state(), ["0", "61 / 100"]);
+  button("Side by side").click();
+  env.flush();
+  assert.ok(Math.abs(env.win.scrollY - 4750) <= 20, "the same line stays in place in split");
+  assert.deepEqual(state(), ["0", "61 / 100"]);
+  assert.equal(get("comparison").byClass("gr-active")[0].getAttribute("data-block"), "60");
+});
+
+test("keyboard activation returns focus before a change button becomes disabled", async (t) => {
+  const { page, env, get, button, state } = setup(t, [2]);
+  await page.ready;
+  const area = get("comparison");
+  for (const [label, expected] of [["Next change", "2 / 2"], ["Previous change", "1 / 2"]]) {
+    const control = button(label);
+    env.doc.activeElement = control;
+    const before = area.focused;
+    control.fire("click", { detail: 0 }); // Native Enter activation.
+    assert.equal(state()[1], expected);
+    assert.ok(control.disabled);
+    assert.equal(area.focused, before + 1);
+    assert.deepEqual(area.focusOptions, { preventScroll: true });
+  }
+});
+
+test("the counter has a quiet accessible name and the comparison owns the arrow shortcuts", async (t) => {
+  const { page, get } = setup(t, [2]);
+  await page.ready;
+  const counter = get("counter");
+  assert.equal(counter.getAttribute("aria-live"), null);
+  assert.match(counter.getAttribute("aria-label"), /Change 1 of 2/);
+  assert.equal(get("picker").getAttribute("aria-keyshortcuts"), null);
+  const keys = get("comparison").getAttribute("aria-keyshortcuts").split(" ");
+  assert.deepEqual(keys.sort(), ["ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp"]);
+});
+
+test("a failed pending file has no current change and can be passed in either direction", async (t) => {
+  const { page, key, button, state, get } = setup(t, [2, 3, 2], 1);
+  await page.ready;
+  for (let i = 0; i < 3; i++) key("ArrowDown");
+  assert.equal(await page.ready, null);
+  assert.deepEqual(state(), ["1", "7 changes"]);
+  assert.match(get("comparison").textContent, /damaged/);
+  assert.equal(button("Previous change").disabled || button("Next change").disabled, false);
+  key("ArrowDown");
+  await page.ready;
+  assert.deepEqual(state(), ["2", "6 / 7"]);
+  key("ArrowUp");
+  key("ArrowUp");
+  key("ArrowUp");
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual(state(), ["0", "2 / 7"]);
+  assert.doesNotMatch(get("comparison").textContent, /damaged/);
+});
+
+test("moving back into a Unified file selects and scrolls to the last change", async (t) => {
+  const { page, key, button, state, get } = setup(t, [3, 0, 1]);
+  await page.ready;
+  button("Unified").click();
+  key("ArrowRight");
+  key("ArrowRight");
+  await page.ready;
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual(state(), ["0", "3 / 4"]);
+  const [row] = get("comparison").byClass("gr-active");
+  assert.ok(row.hasClass("gr-urow"));
+  assert.equal(row.getAttribute("data-block"), "2");
+  assert.equal(row.scrolled.length, 1);
+});

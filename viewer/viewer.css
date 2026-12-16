@@ -71,14 +71,13 @@
 .gr-viewer .gr-band-del { fill: var(--gr-del); stroke: var(--gr-del-stroke); stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .gr-viewer .gr-band-change { fill: var(--gr-chg); stroke: var(--gr-chg-stroke); stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .gr-viewer .gr-band.gr-active { stroke: var(--gr-active); stroke-width: 2px; }
-.gr-viewer .gr-line.gr-active { outline: 1px solid var(--gr-active); outline-offset: -1px; }
+.gr-viewer .gr-line.gr-active, .gr-viewer .gr-urow.gr-active { box-shadow: inset 3px 0 0 var(--gr-active); }
 .gr-viewer .gr-end { height: 0; }
 .gr-viewer .gr-line, .gr-viewer .gr-urow { display: flex; align-items: flex-start; min-height: 1.5em; }
 .gr-viewer .gr-unified { padding: 8px 0; overflow-x: auto; background: var(--gr-surface); border-radius: 8px; }
 .gr-viewer .gr-reduced, .gr-viewer .gr-omitted { padding: 6px 12px; overflow-wrap: anywhere; font: 13px/1.5 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
 .gr-viewer .gr-reduced { color: var(--gr-fg); font-weight: 600; }
 .gr-viewer .gr-omitted { color: var(--gr-hunk); background: var(--gr-bg); border-block: 1px solid var(--gr-border); }
-.gr-viewer .gr-urow.gr-active { outline: 1px solid var(--gr-active); outline-offset: -1px; }
 .gr-viewer .gr-line.gr-add { background: var(--gr-add); }
 .gr-viewer .gr-line.gr-del { background: var(--gr-del); }
 .gr-viewer .gr-line.gr-chg { background: var(--gr-chg); }
@@ -93,6 +92,17 @@
 .gr-viewer .gr-word-add { background: var(--gr-add-word); border-radius: 2px; text-decoration: underline solid; text-underline-offset: 2px; }
 
 @media (forced-colors: active) {
+  .gr-viewer .gr-line.gr-active, .gr-viewer .gr-urow.gr-active { position: relative; }
+  .gr-viewer .gr-line.gr-active::before, .gr-viewer .gr-urow.gr-active::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 3px;
+    background: Highlight;
+    forced-color-adjust: none;
+    pointer-events: none;
+  }
   .gr-viewer .gr-word-del { outline: 1px dotted; }
   .gr-viewer .gr-word-add { outline: 1px solid; }
 }

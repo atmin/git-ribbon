@@ -114,8 +114,8 @@ function fileLabel(info) {
 }
 
 function modeLabel(info) {
-  if (info.status === "A") return `Added · Mode ${info.newMode}`;
-  if (info.status === "D") return `Deleted · Mode ${info.oldMode}`;
+  if (info.status === "A") return `Mode ${info.newMode}`;
+  if (info.status === "D") return `Mode ${info.oldMode}`;
   if (info.oldMode !== info.newMode) return `Mode ${info.oldMode} to ${info.newMode}`;
   return info.kind === "summary" ? `Mode ${info.newMode}` : "";
 }
@@ -141,55 +141,225 @@ export function startReport(doc, mount) {
     return null;
   }
   const { scope, files } = index;
+  const statusNames = { A: "Added", C: "Copied", D: "Deleted", R: "Renamed", M: "Modified", T: "Type changed" };
+  let total = 0;
+  const starts = files.map((info) => {
+    const start = total;
+    total += info.changes;
+    return start;
+  });
+
+  function icon(d) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = doc.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("aria-hidden", "true");
+    const shape = doc.createElementNS(ns, "path");
+    shape.setAttribute("d", d);
+    svg.append(shape);
+    return svg;
+  }
+
   const header = element("header", "header");
   const title = element("h1", "title");
-  title.append(element("span", "scope", scope.title));
+  const hash = scope.right?.slice(0, 7);
+  const scopeText = hash && scope.title === "Commit " + hash ? hash : scope.title;
+  title.append(icon("M1 10h4.5a4.5 4.5 0 1 1 9 0a4.5 4.5 0 1 1-9 0M14.5 10H19"), element("span", "scope", scopeText));
   if (scope.subject) title.append(element("span", "subject", scope.subject));
   const bar = element("div", "bar");
+  const file = element("div", "file");
   const choice = element("label", "choice");
+  const ordinal = element("span", "ordinal");
   const path = element("span", "path");
   const picker = element("select", "picker");
-  picker.setAttribute("aria-label", "File");
+  picker.setAttribute("aria-label", "Choose a changed file");
   for (const info of files) {
-    const option = element("option", "option", `${info.ordinal + 1}. ${fileLabel(info)}`);
+    const counts = info.counts ? `+${info.counts.additions} −${info.counts.removals}` : "Line counts unavailable";
+    const label = `${info.ordinal + 1}. ${fileLabel(info)} · ${statusNames[info.status]} · ${counts}`;
+    const option = element("option", "option", label);
     option.setAttribute("value", String(info.ordinal));
     picker.append(option);
   }
-  choice.append(path, picker);
+  choice.append(ordinal, path, icon("m5 8 5 5 5-5"), picker);
+  const status = element("span", "status");
   const mode = element("span", "mode");
-  bar.append(choice, mode);
+  const delta = element("span", "delta");
+  file.append(choice, status, mode, delta);
+
+  const views = element("div", "views");
+  const split = button("Side by side", "split", "M3 3h14v14H3zM10 3v14");
+  const unified = button("Unified", "unified", "M3 3h14v14H3zM3 10h14");
+  split.append(element("span", "caption", "Split"));
+  unified.append(element("span", "caption", "Unified"));
+  views.append(split, unified);
+  const steps = element("div", "steps");
+  const counter = element("span", "counter");
+  counter.setAttribute("role", "group");
+  const previous = button("Previous change", "previous", "M10 16V4m-5.5 5.5L10 4l5.5 5.5");
+  const next = button("Next change", "next", "M10 4v12m-5.5-5.5L10 16l5.5-5.5");
+  previous.setAttribute("aria-keyshortcuts", "ArrowUp");
+  next.setAttribute("aria-keyshortcuts", "ArrowDown");
+  steps.append(counter, previous, next);
+  bar.append(file, views, steps);
   header.append(title, bar);
   const area = element("section", "comparison");
+  area.setAttribute("tabindex", "-1");
   area.setAttribute("aria-label", "File comparison");
+  area.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
   root.replaceChildren(header, area);
   const loader = createFileLoader(area, {
     mount,
     read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
   });
 
-  function selectFile(info) {
+  function button(label, name, d) {
+    const node = element("button", name);
+    node.setAttribute("type", "button");
+    node.setAttribute("aria-label", label);
+    node.setAttribute("title", label);
+    node.append(icon(d));
+    return node;
+  }
+
+  function showFile(info) {
     picker.value = String(info.ordinal);
-    path.replaceChildren(fileLabel(info));
+    ordinal.replaceChildren(`${info.ordinal + 1} / ${files.length}`);
+    const slash = info.newName.lastIndexOf("/") + 1;
+    path.replaceChildren(element("span", "directory", info.newName.slice(0, slash)), element("strong", "name", info.newName.slice(slash)));
+    if (info.oldName !== info.newName) path.append(` (was ${info.oldName})`);
+    status.replaceChildren(statusNames[info.status]);
     const label = modeLabel(info);
     mode.hidden = !label;
     mode.replaceChildren(label);
-    root.scrollIntoView({ block: "start" });
-    return loader.loadFile(info, { stickyInset: () => header.getBoundingClientRect().height });
+    if (info.counts) {
+      delta.replaceChildren(element("span", "added", "+" + info.counts.additions), element("span", "removed", "−" + info.counts.removals));
+    } else {
+      delta.replaceChildren("Line counts unavailable");
+    }
   }
 
-  let ready = selectFile(files[0]);
-  function pick() {
-    const info = files[picker.value];
-    if (info) ready = selectFile(info);
+  function showView(view, canSplit) {
+    split.disabled = !canSplit;
+    unified.disabled = !view;
+    split.setAttribute("aria-pressed", String(view === "split"));
+    unified.setAttribute("aria-pressed", String(view === "unified"));
   }
-  picker.addEventListener("change", pick);
+
+  let selected = 0;
+  let active = -1;
+  let handle = null;
+  let wantedView = "split";
+  let request = 0;
+  let ready;
+
+  function setDisabled(button, disabled) {
+    if (disabled && !button.disabled && doc.activeElement === button) area.focus({ preventScroll: true });
+    button.disabled = disabled;
+  }
+
+  function showChange(index) {
+    active = index;
+    const before = starts[selected];
+    const label = active < 0 ? `${total} ${total === 1 ? "change" : "changes"}` : `${before + active + 1} / ${total}`;
+    counter.replaceChildren(label);
+    counter.setAttribute("aria-label", active < 0 ? label : `Change ${before + active + 1} of ${total}`);
+    setDisabled(previous, before + Math.max(active, 0) === 0);
+    setDisabled(next, before + (active < 0 ? files[selected].changes : active + 1) === total);
+  }
+
+  // Keep the requested file and change current even while the next file inflates.
+  function selectFile(index, backwards = false) {
+    const info = files[index];
+    if (!info) return;
+    const id = ++request;
+    selected = index;
+    handle = null;
+    showFile(info);
+    showView(null, false);
+    showChange(backwards || !info.changes ? info.changes - 1 : 0);
+    root.scrollIntoView({ block: "start" });
+    ready = loader.loadFile(info, {
+      view: wantedView, controls: false, keys: false, trackScroll: true,
+      stickyInset: () => header.getBoundingClientRect().height,
+      onViewChange: showView, onActiveChange: showChange,
+    }).then((viewer) => {
+      if (id !== request) return null;
+      handle = viewer;
+      if (handle) handle.goTo(active);
+      else {
+        showView(null, false);
+        showChange(-1);
+      }
+      return handle;
+    });
+  }
+
+  function step(direction) {
+    const target = active + direction;
+    if (active >= 0 && target >= 0 && target < files[selected].changes) {
+      if (handle) handle.goTo(target);
+      else showChange(target);
+      return;
+    }
+    let index = selected + direction;
+    while (files[index] && !files[index].changes) index += direction;
+    selectFile(index, direction < 0);
+  }
+
+  function keydown(event) {
+    if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const target = event.target;
+    if (target !== doc && target !== doc.body && target !== doc.documentElement && target !== area) return;
+    const selection = doc.getSelection();
+    if (target?.isContentEditable || (selection && !selection.isCollapsed)) return;
+    switch (event.key) {
+      case "ArrowUp": step(-1); break;
+      case "ArrowDown": step(1); break;
+      case "ArrowLeft": selectFile(selected - 1, true); break;
+      case "ArrowRight": selectFile(selected + 1); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  const listeners = [];
+  function listen(node, type, fn) {
+    node.addEventListener(type, fn);
+    listeners.push(() => node.removeEventListener(type, fn));
+  }
+  function click(node, fn) {
+    listen(node, "click", (event) => {
+      fn();
+      if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
+    });
+  }
+  let pointer = false;
+  listen(picker, "pointerdown", () => { pointer = true; });
+  listen(picker, "keydown", () => { pointer = false; });
+  listen(picker, "change", () => {
+    selectFile(Number(picker.value));
+    if (pointer) area.focus({ preventScroll: true });
+    pointer = false;
+  });
+  listen(doc, "keydown", keydown);
+  click(previous, () => step(-1));
+  click(next, () => step(1));
+  for (const [node, view] of [[split, "split"], [unified, "unified"]]) {
+    click(node, () => {
+      wantedView = view;
+      handle?.setView(view);
+    });
+  }
+  selectFile(0);
   return {
     get ready() {
       return ready;
     },
     dispose() {
-      picker.removeEventListener("change", pick);
+      request++;
+      for (const remove of listeners) remove();
       loader.dispose();
+      handle = null;
       root.replaceChildren();
     },
   };

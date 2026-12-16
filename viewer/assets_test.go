@@ -94,6 +94,22 @@ func TestStyles(t *testing.T) {
 			t.Errorf("viewer.css lacks %q", want)
 		}
 	}
+	// A long change has a continuous gutter mark, even when a row wraps.
+	_, forced, _ := strings.Cut(css, "@media (forced-colors: active)")
+	for _, row := range []string{".gr-line.gr-active", ".gr-urow.gr-active"} {
+		rule := regexp.QuoteMeta(row) + `[^{}]*\{[^}]*`
+		if !regexp.MustCompile(rule + `box-shadow: inset [23]px 0 0 var\(--gr-active\)`).MatchString(css) {
+			t.Errorf("%s lacks a themed gutter mark", row)
+		}
+		if regexp.MustCompile(rule + `(outline|border):`).MatchString(css) {
+			t.Errorf("%s draws horizontal lines between active rows", row)
+		}
+		// Forced colors suppress box shadows. Keep the system highlight outside the row layout.
+		mark := regexp.QuoteMeta(row+"::before") + `[^{}]*\{[^}]*position: absolute;[^}]*background: Highlight;`
+		if !regexp.MustCompile(mark).MatchString(forced) {
+			t.Errorf("%s lacks a gutter mark in forced colors", row)
+		}
+	}
 	// Signs and numbers come from data attributes and stay out of selection.
 	for _, want := range []string{"content: attr(data-n)", "content: attr(data-sign)"} {
 		if !strings.Contains(css, want) {

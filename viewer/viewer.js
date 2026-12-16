@@ -516,7 +516,7 @@ function preparedUnified(doc, model) {
   });
   if (model.reason) rows.unshift(build(doc, "div", { class: "gr-reduced" }, ["Reduced context · ", model.reason]));
   const element = build(doc, "div", { class: "gr-unified" }, rows);
-  return { element, blocks, oldRows, newRows, changed };
+  return { element, blocks, oldRows, newRows, changed, rows };
 }
 
 // edge returns the measure at index i of a side, or null when it is missing or not finite. A side is an array or a
@@ -660,6 +660,28 @@ function measureAt(rows, offset) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+// Each interval is a visible change or a row. A binary search avoids walking
+// the whole file to find the interval nearest the center of the viewport.
+function nearestInterval(count, interval, center) {
+  if (!count) return -1;
+  let lo = 0;
+  let hi = count - 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (interval(mid).end < center) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo && center - interval(lo - 1).end < interval(lo).start - center) return lo - 1;
+  return lo;
+}
+
+function visibleBounds(win, scroller, inset) {
+  const first = Math.max(0, inset());
+  if (!scroller) return [first, win.innerHeight];
+  const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+  return [Math.max(first, top), Math.min(win.innerHeight, top + scroller.clientHeight)];
+}
+
 // mountSplit draws the bands of a split view and keeps both columns linked while the host scrolls. ctx has the window
 // (win), the scroller (an element, or null for the page), inset() (the viewport distance that a sticky host header
 // covers), keys (whether the viewer owns focus and Up/Down), active (the active change on entry) and changed(index),
@@ -692,13 +714,7 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
   let pointerRange;
   let selection;
 
-  // viewport returns the top and bottom of the area that the reader sees, in page coordinates.
-  function viewport() {
-    const first = Math.max(0, ctx.inset());
-    if (!scroller) return [first, win.innerHeight];
-    const top = scroller.getBoundingClientRect().top + scroller.clientTop;
-    return [Math.max(first, top), Math.min(win.innerHeight, top + scroller.clientHeight)];
-  }
+  const viewport = () => visibleBounds(win, scroller, ctx.inset);
 
   function measure(visible) {
     const box = svg.getBoundingClientRect();
@@ -752,6 +768,14 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
       const end = Math.max(start, Math.min(layout.height, last - top));
       if (!changed && start === end) return;
       offsets = splitOffsets(layout, start, end);
+      if (ctx.scrolled && ctx.scrolled() && start < end && blocks.length) {
+        const center = start === 0 ? 0 : end === layout.height ? end : (start + end) / 2;
+        const index = nearestInterval(blocks.length, (i) => layout.blocks[i], center);
+        if (index !== active) {
+          markActive(index);
+          ctx.changed(index);
+        }
+      }
     }
     if (!changed && offsets.every((offset, side) => offset === shifts[side])) return;
     shifts = offsets;
@@ -828,19 +852,29 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
     if (path) path.classList.toggle("gr-active", selected);
   }
 
-  // activate makes a change the active one and brings it to the center of the visible area.
-  function activate(next) {
+  function markActive(next) {
     markBlock(active, false);
     active = next;
     markBlock(active, true);
+  }
+
+  function measureNow() {
     if (frame !== undefined && dirty) {
       cancel();
       paint();
     }
+  }
+
+  // Explicit jumps own the active change even when the scroll is clamped.
+  function activate(next) {
+    ctx.remember();
+    measureNow();
+    markActive(next);
     const [first, last] = viewport();
     const destination = aligned && layout ? splitDestination(layout, active, last - first) : null;
     if (destination === null) changedRows[active][0].scrollIntoView({ block: "nearest", inline: "nearest" });
     else (scroller || win).scrollBy(0, body.getBoundingClientRect().top + destination - first);
+    ctx.remember();
     ctx.changed(active);
   }
 
@@ -882,6 +916,15 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
       activate(index);
       return true;
     },
+    restore({ side, line, offset }) {
+      measureNow();
+      if (!layout || !aligned) return;
+      const rect = sides[side][line - 1].getBoundingClientRect();
+      const position = (rect.top + rect.bottom) / 2 - columns[side].getBoundingClientRect().top;
+      const [first, last] = viewport();
+      const dest = splitSelection(layout, side, position, last - first);
+      if (dest !== null) (scroller || win).scrollBy(0, body.getBoundingClientRect().top + dest - first - offset);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -920,8 +963,9 @@ function contentWidth(el) {
 // (false lets the host own focus and Up/Down; the default viewer handles them in the split view only, and a report that
 // wants them in both views owns them), scroller (the element that scrolls the comparison, or none for the
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
-// onActiveChange(index, count), called when a change becomes the active one, from goTo or a key, in either view. A view
-// change does not call it.
+// onActiveChange(index, count), called for goTo or a key. For prepared input, trackScroll also follows the change
+// nearest the visible center and keeps the current line across view switches. onViewChange(view, canSplit) reports
+// the effective view and whether the host can offer split.
 // It returns { view, setView, goTo, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
 // limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
 // prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
@@ -964,20 +1008,89 @@ export function mount(container, comparison, options = {}) {
   let active = -1;
   const root = build(doc, "div", { class: "gr-viewer" });
 
+  const win = doc.defaultView || globalThis;
+  const scroller = options.scroller || null;
+  const inset = () => typeof options.stickyInset === "function" ? options.stickyInset() : Number(options.stickyInset) || 0;
+  const track = model && options.trackScroll;
+  let scrollFrame;
+  let lastY;
+  let lastTop;
+
+  // Native scroll events can arrive after a jump. Record the actual position,
+  // including any clamping at the start or end, to ignore those events.
+  function remember() {
+    if (!track) return;
+    lastY = win.scrollY;
+    lastTop = scroller?.scrollTop;
+  }
+
+  function scrolled() {
+    const moved = lastY !== win.scrollY || lastTop !== scroller?.scrollTop;
+    remember();
+    return moved;
+  }
+
   // announce records a new active change and tells the host, whichever view moved it.
   function announce(index, count) {
     active = index;
     if (typeof options.onActiveChange === "function") options.onActiveChange(index, count);
   }
 
-  // goToUnified makes a change of the prepared Unified view active and scrolls its first row into view.
-  function goToUnified(index) {
-    if (!Number.isInteger(index) || index < 0 || index >= uni.changed.length) return false;
+  function markUnified(index) {
     for (const row of uni.changed[active] || []) row.classList.remove("gr-active");
     for (const row of uni.changed[index]) row.classList.add("gr-active");
-    uni.changed[index][0].scrollIntoView({ block: "center", inline: "nearest" });
     announce(index, uni.changed.length);
+  }
+
+  function goToUnified(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= uni.changed.length) return false;
+    uni.changed[index][0].scrollIntoView({ block: "center", inline: "nearest" });
+    remember();
+    markUnified(index);
     return true;
+  }
+
+  function unifiedScroll() {
+    if (!uni || scrollFrame !== undefined) return;
+    scrollFrame = win.requestAnimationFrame(() => {
+      scrollFrame = undefined;
+      if (!uni || !uni.changed.length || !scrolled()) return;
+      const [first, last] = visibleBounds(win, scroller, inset);
+      const box = uni.element.getBoundingClientRect();
+      if (box.bottom <= first || box.top >= last) return;
+      const center = box.top >= first ? box.top : box.bottom <= last ? box.bottom : (first + last) / 2;
+      const index = nearestInterval(uni.changed.length, (i) => {
+        const rows = uni.changed[i];
+        return { start: rows[0].getBoundingClientRect().top, end: rows.at(-1).getBoundingClientRect().bottom };
+      }, center);
+      if (index !== active) markUnified(index);
+    });
+  }
+
+  // Capture the source line at the visible center before replacing a layout.
+  // Choose the longer side so the middle of a long insertion or removal survives.
+  function readingPosition() {
+    if (!track || (!split && !uni)) return null;
+    const block = model.blocks[active];
+    let side = block && block.old.to - block.old.from > block.new.to - block.new.from ? 0 : 1;
+    const rows = uni ? uni.rows : split.built.sides[side];
+    const count = uni ? rows.length : rows.length - 1;
+    if (!count) return null;
+    const [first, last] = visibleBounds(win, scroller, inset);
+    const center = (first + last) / 2;
+    const index = nearestInterval(count, (i) => {
+      const row = rows[i].getBoundingClientRect();
+      return { start: row.top, end: row.bottom };
+    }, center);
+    const row = rows[index];
+    const rect = row.getBoundingClientRect();
+    if (rect.height <= 0 || rect.top >= last || rect.bottom <= first) return null;
+    let line = index + 1;
+    if (uni) {
+      side = row.getAttribute("data-new") === null ? 0 : 1;
+      line = Number(row.getAttribute(side ? "data-new" : "data-old"));
+    }
+    return { side, line, offset: (rect.top + rect.bottom) / 2 - center };
   }
   const content = build(doc, "div", { class: "gr-content" });
   let splitButton = null;
@@ -989,7 +1102,11 @@ export function mount(container, comparison, options = {}) {
       if (state.fits && state.width >= splitMinWidth) splitButton.removeAttribute("disabled");
       else splitButton.setAttribute("disabled", "");
     }
+    const available = state.fits && state.width >= splitMinWidth;
+    if (next !== view || state.available !== available) options.onViewChange?.(next, available);
+    state.available = available;
     if (next === view) return;
+    const anchor = readingPosition();
     view = next;
     if (splitButton) {
       splitButton.setAttribute("aria-pressed", String(view === "split"));
@@ -1007,20 +1124,29 @@ export function mount(container, comparison, options = {}) {
       content.replaceChildren(built.element);
       uni = built;
       for (const row of built.changed[active] || []) row.classList.add("gr-active");
+      if (anchor) {
+        const row = (anchor.side ? built.newRows : built.oldRows).get(anchor.line).row;
+        const rect = row.getBoundingClientRect();
+        const [first, last] = visibleBounds(win, scroller, inset);
+        (scroller || win).scrollBy(0, (rect.top + rect.bottom - first - last) / 2 - anchor.offset);
+      }
+      remember();
       return;
     }
     const built = splitView(doc, c, model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText));
     content.replaceChildren(built.element);
-    const inset = options.stickyInset;
     const ctx = {
-      win: doc.defaultView || globalThis,
-      scroller: options.scroller || null,
-      inset: () => (typeof inset === "function" ? inset() : Number.isFinite(inset) ? inset : 0),
+      win, scroller, inset, remember, scrolled: track ? scrolled : null,
       keys: options.keys !== false,
       active,
       changed: (index) => announce(index, built.blocks.length),
     };
     split = { built, ctrl: mountSplit(doc, built, ctx) };
+    remember();
+    if (anchor) {
+      split.ctrl.restore(anchor);
+      remember();
+    }
   }
 
   function choose(choice) {
@@ -1043,6 +1169,10 @@ export function mount(container, comparison, options = {}) {
   container.append(root);
   update();
 
+  if (track) {
+    win.addEventListener("scroll", unifiedScroll, { passive: true });
+    scroller?.addEventListener("scroll", unifiedScroll, { passive: true });
+  }
   if (state.fits && typeof ResizeObserver === "function") {
     observer = new ResizeObserver((entries) => {
       if (disposed || !entries.length) return;
@@ -1111,6 +1241,11 @@ export function mount(container, comparison, options = {}) {
       if (disposed) return;
       disposed = true;
       if (observer) observer.disconnect();
+      if (track) {
+        win.removeEventListener("scroll", unifiedScroll);
+        scroller?.removeEventListener("scroll", unifiedScroll);
+        if (scrollFrame !== undefined) win.cancelAnimationFrame(scrollFrame);
+      }
       if (split) split.ctrl.dispose();
       split = null;
       uni = null;
