@@ -3,6 +3,7 @@ package viewer
 import (
 	"io/fs"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"viewer.js"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("assets = %v, want %v", names, want)
 	}
 	data, err := Assets.ReadFile("viewer.js")
@@ -29,14 +30,70 @@ func TestAssets(t *testing.T) {
 	if strings.Contains(src, "\r") {
 		t.Error("viewer.js has CR characters; trusted assets use LF")
 	}
-	for _, want := range []string{"export function diffOps", "export function wordRuns", "export function diffRows", "export function changeBlocks"} {
+	for _, want := range []string{"export function diffOps", "export function wordRuns", "export function diffRows", "export function changeBlocks", "export function mount"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("viewer.js lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"\nimport ", "require(", "document.", "window."} {
+	for _, bad := range []string{"\nimport ", "require(", "document.", "window.", "innerHTML", "eval(", `setAttribute("style"`} {
 		if strings.Contains(src, bad) {
-			t.Errorf("viewer.js holds %q, which the algorithms must not need", bad)
+			t.Errorf("viewer.js holds %q, which the viewer must not need", bad)
 		}
+	}
+}
+
+func TestStyles(t *testing.T) {
+	data, err := Assets.ReadFile("viewer.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(data), "")
+	if strings.Contains(css, "\r") {
+		t.Error("viewer.css has CR characters; trusted assets use LF")
+	}
+	for _, bad := range []string{"@import", "url(", "@font-face"} {
+		if strings.Contains(css, bad) {
+			t.Errorf("viewer.css holds %q; the viewer loads nothing", bad)
+		}
+	}
+	// Every selector sits under the viewer's own class. At-rule preludes are not selectors.
+	prelude := regexp.MustCompile(`([^{}]+)\{`)
+	count := 0
+	for _, m := range prelude.FindAllStringSubmatch(css, -1) {
+		head := strings.TrimSpace(m[1])
+		if strings.HasPrefix(head, "@") {
+			continue
+		}
+		for _, sel := range strings.Split(head, ",") {
+			count++
+			if sel = strings.TrimSpace(sel); !strings.HasPrefix(sel, ".gr-viewer") {
+				t.Errorf("selector %q is not scoped to .gr-viewer", sel)
+			}
+		}
+	}
+	if count == 0 {
+		t.Fatal("viewer.css has no rules")
+	}
+	if !strings.Contains(css, "@media (prefers-color-scheme: dark)") {
+		t.Error("viewer.css lacks a dark theme")
+	}
+	for _, name := range []string{"--gr-add", "--gr-del", "--gr-chg", "--gr-fg", "--gr-bg"} {
+		if strings.Count(css, name+":") < 2 {
+			t.Errorf("%s needs a light and a dark value", name)
+		}
+	}
+	// Signs and numbers come from data attributes and stay out of selection.
+	for _, want := range []string{"content: attr(data-n)", "content: attr(data-sign)"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("viewer.css lacks %q", want)
+		}
+	}
+	for _, class := range []string{".gr-num", ".gr-sign"} {
+		if !regexp.MustCompile(regexp.QuoteMeta(class) + `[^{}]*\{[^}]*user-select: none`).MatchString(css) {
+			t.Errorf("%s is selectable", class)
+		}
+	}
+	if regexp.MustCompile(`\.gr-text[^{}]*\{[^}]*user-select: none`).MatchString(css) {
+		t.Error("source text must stay selectable")
 	}
 }

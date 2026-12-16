@@ -1,0 +1,77 @@
+/* Styles of the Git Ribbon viewer. Every selector sits under .gr-viewer. The colors come from the viewer's own
+   variables, so the text stays legible in the light and the dark theme, whatever the host sets. */
+.gr-viewer {
+  --gr-fg: #1d1d1b;
+  --gr-bg: #ffffff;
+  --gr-surface: #f6f6f4;
+  --gr-muted: #66655f;
+  --gr-border: #dddcd6;
+  --gr-add: #e3f6e8;
+  --gr-del: #fbe4e4;
+  --gr-chg: #fdf3d8;
+  --gr-add-word: #b4e8c1;
+  --gr-del-word: #f6b8b8;
+  --gr-hunk: #2f5f9e;
+  --gr-gap: #ecebe6;
+  --gr-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--gr-fg);
+  background: var(--gr-bg);
+  font: 13px/1.5 var(--gr-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  .gr-viewer {
+    --gr-fg: #e8e8e4;
+    --gr-bg: #121211;
+    --gr-surface: #181817;
+    --gr-muted: #a3a29b;
+    --gr-border: #2e2e2c;
+    --gr-add: #12301c;
+    --gr-del: #3a1616;
+    --gr-chg: #302a12;
+    --gr-add-word: #1f5c33;
+    --gr-del-word: #7a2626;
+    --gr-hunk: #8fb4e8;
+    --gr-gap: #232321;
+  }
+}
+
+.gr-viewer .gr-controls { display: flex; gap: 6px; padding: 4px 0; }
+.gr-viewer .gr-button { padding: 2px 10px; border: 1px solid var(--gr-border); border-radius: 4px; background: var(--gr-bg); color: var(--gr-muted); font: 13px sans-serif; cursor: pointer; }
+.gr-viewer .gr-button[aria-pressed="true"] { background: var(--gr-surface); color: var(--gr-fg); }
+.gr-viewer .gr-button:disabled { opacity: 0.6; cursor: default; }
+
+.gr-viewer .gr-diff { margin: 0; padding: 8px 0; overflow-x: auto; background: var(--gr-surface); border-radius: 8px; font: inherit; }
+.gr-viewer .gr-row { display: block; padding: 0 10px; white-space: pre; }
+.gr-viewer .gr-add { background: var(--gr-add); }
+.gr-viewer .gr-del { background: var(--gr-del); }
+.gr-viewer .gr-hunk { color: var(--gr-hunk); }
+.gr-viewer .gr-file, .gr-viewer .gr-note { color: var(--gr-muted); }
+.gr-viewer .gr-empty { margin: 4px 0; color: var(--gr-muted); }
+
+.gr-viewer .gr-head, .gr-viewer .gr-body { display: grid; grid-template-columns: minmax(0, 1fr) 9% minmax(0, 1fr); }
+.gr-viewer .gr-head { border-bottom: 1px solid var(--gr-border); color: var(--gr-muted); }
+.gr-viewer .gr-body { overflow: clip; background: var(--gr-surface); }
+.gr-viewer .gr-name { padding: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
+.gr-viewer .gr-name:first-child { grid-column: 1; }
+.gr-viewer .gr-name:last-child { grid-column: 3; }
+.gr-viewer .gr-side { min-width: 0; align-self: start; }
+.gr-viewer .gr-gap { background: var(--gr-gap); border-left: 1px solid var(--gr-border); border-right: 1px solid var(--gr-border); }
+.gr-viewer .gr-line { display: flex; align-items: flex-start; min-height: 1.5em; }
+.gr-viewer .gr-line.gr-add { background: var(--gr-add); }
+.gr-viewer .gr-line.gr-del { background: var(--gr-del); }
+.gr-viewer .gr-line.gr-chg { background: var(--gr-chg); }
+.gr-viewer .gr-num, .gr-viewer .gr-sign, .gr-viewer .gr-eof { user-select: none; -webkit-user-select: none; flex: none; }
+.gr-viewer .gr-num { width: 5ch; padding-right: 8px; text-align: right; color: var(--gr-muted); }
+.gr-viewer .gr-num::before { content: attr(data-n); }
+.gr-viewer .gr-sign { width: 2ch; color: var(--gr-muted); }
+.gr-viewer .gr-sign::before { content: attr(data-sign); white-space: pre; }
+.gr-viewer .gr-text { flex: 1; min-width: 0; padding-right: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gr-viewer .gr-eof { align-self: center; margin-right: 10px; padding: 0 6px; border: 1px solid var(--gr-border); border-radius: 4px; color: var(--gr-muted); font-size: 11px; line-height: 1.4; }
+.gr-viewer .gr-word-del { background: var(--gr-del-word); border-radius: 2px; text-decoration: underline dotted; text-underline-offset: 2px; }
+.gr-viewer .gr-word-add { background: var(--gr-add-word); border-radius: 2px; text-decoration: underline solid; text-underline-offset: 2px; }
+
+@media (forced-colors: active) {
+  .gr-viewer .gr-word-del { outline: 1px dotted; }
+  .gr-viewer .gr-word-add { outline: 1px solid; }
+}

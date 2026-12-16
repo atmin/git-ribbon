@@ -226,3 +226,210 @@ export function diffRows(oldName, newName, oldText, newText) {
   }
   return rows;
 }
+
+// The limits of a full comparison, copied from memcore (internal/wiki/static/tokens.js at 2de07e8). A text counts one
+// line, plus one for each line feed.
+export const maxBytes = 262144;
+export const maxLines = 10000;
+
+// splitMinWidth is the least width in pixels that shows both sides.
+export const splitMinWidth = 720;
+
+// fits measures text against the limits: { lines, linesFit, bytesFit }. It counts the line feeds in one scan, with no
+// array. It encodes the text only when its length could fit, since each UTF-16 unit takes one byte or more.
+export function fits(text) {
+  let lines = 1;
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lines++;
+  const bytesFit = text.length <= maxBytes && new TextEncoder().encode(text).byteLength <= maxBytes;
+  return { lines, linesFit: lines <= maxLines, bytesFit };
+}
+
+// viewFor returns the view to show: "split" only when both texts fit, the width allows it and the reader chose it.
+export function viewFor({ fits, width, choice = "split" }) {
+  return fits && width >= splitMinWidth && choice === "split" ? "split" : "unified";
+}
+
+// build returns an element of the document doc. Attribute values and string children are plain text, never markup.
+function build(doc, tag, attrs, kids) {
+  const e = doc.createElement(tag);
+  for (const name of Object.keys(attrs || {})) e.setAttribute(name, attrs[name]);
+  for (const kid of kids || []) if (kid !== "") e.append(kid);
+  return e;
+}
+
+// textRuns returns the children of the text of a line: the line without its newline, with a span for each changed run.
+// The kind is del or add. The runs are null for a line with no word marks.
+function textRuns(doc, line, runs, kind) {
+  const body = line.endsWith("\n") ? line.slice(0, -1) : line;
+  if (!runs) return [body];
+  const out = [];
+  let left = body.length;
+  for (const run of runs) {
+    const text = run.text.slice(0, left);
+    left -= text.length;
+    if (text === "") continue;
+    out.push(run.changed ? build(doc, "span", { class: `gr-word gr-word-${kind}` }, [text]) : text);
+  }
+  return out;
+}
+
+// splitSide returns the column of one side: a row for each line. info has the kind and the runs of the lines that a
+// block changes. The number and the sign are empty elements that the style draws from data attributes, so a copy of
+// the source leaves them out.
+function splitSide(doc, side, lines, info) {
+  const sign = side === "old" ? "-" : "+";
+  const word = side === "old" ? "del" : "add";
+  const rows = lines.map((line, i) => {
+    const at = info.get(i);
+    const kind = at ? at.kind : "same";
+    const label = kind === "chg" ? (side === "old" ? "Changed, old line" : "Changed, new line") : side === "old" ? "Removed line" : "Added line";
+    const num = build(doc, "span", { class: "gr-num", "data-n": String(i + 1), "aria-hidden": "true" });
+    const mark = kind === "same"
+      ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
+      : build(doc, "span", { class: "gr-sign", "data-sign": sign, role: "img", "aria-label": label });
+    const kids = [num, mark, build(doc, "span", { class: "gr-text" }, textRuns(doc, line, at ? at.runs : null, word))];
+    if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
+    const attrs = { class: `gr-line gr-${side} gr-${kind}`, "data-index": String(i) };
+    if (at) attrs["data-block"] = String(at.block);
+    return build(doc, "div", attrs, kids);
+  });
+  return build(doc, "div", { class: `gr-side gr-${side}-side` }, rows);
+}
+
+// splitView returns the element of the two columns of the raw texts.
+function splitView(doc, c) {
+  const a = splitLines(c.oldText);
+  const b = splitLines(c.newText);
+  const oldInfo = new Map();
+  const newInfo = new Map();
+  changeBlocks(a, b).forEach((block, index) => {
+    const oldKind = block.kind === "change" ? "del" : block.kind;
+    const newKind = block.kind === "change" ? "add" : block.kind;
+    for (let i = block.old.from; i < block.old.to; i++) oldInfo.set(i, { kind: oldKind, runs: null, block: index });
+    for (let i = block.new.from; i < block.new.to; i++) newInfo.set(i, { kind: newKind, runs: null, block: index });
+    for (const pair of block.pairs) {
+      const o = oldInfo.get(pair.old);
+      const n = newInfo.get(pair.new);
+      o.kind = n.kind = "chg";
+      o.runs = pair.oldRuns;
+      n.runs = pair.newRuns;
+    }
+  });
+  return build(doc, "div", { class: "gr-split" }, [
+    build(doc, "div", { class: "gr-head" }, [build(doc, "span", { class: "gr-name" }, [c.oldName]), build(doc, "span", { class: "gr-name" }, [c.newName])]),
+    build(doc, "div", { class: "gr-body" }, [
+      splitSide(doc, "old", a, oldInfo),
+      build(doc, "div", { class: "gr-gap", "aria-hidden": "true" }),
+      splitSide(doc, "new", b, newInfo),
+    ]),
+  ]);
+}
+
+// unifiedView returns the raw Unified patch, one row for each line, with three lines of context.
+function unifiedView(doc, c) {
+  const rows = diffRows(c.oldName, c.newName, c.oldText, c.newText);
+  const pre = build(doc, "pre", { class: "gr-diff" }, rows.map((row) => build(doc, "span", { class: `gr-row gr-${row.kind}` }, [row.text + "\n"])));
+  return rows.length ? pre : build(doc, "div", { class: "gr-plain" }, [pre, build(doc, "p", { class: "gr-empty" }, ["No differences."])]);
+}
+
+// contentWidth returns the width of the content box of el, as a ResizeObserver reports it: clientWidth includes the
+// padding, so the computed left and right padding are taken off. Without getComputedStyle, or with a padding that is
+// not a number, that padding counts as 0.
+function contentWidth(el) {
+  const width = el.clientWidth || 0;
+  const view = el.ownerDocument.defaultView || globalThis;
+  if (typeof view.getComputedStyle !== "function") return width;
+  const style = view.getComputedStyle(el);
+  const px = (v) => (Number.isFinite(parseFloat(v)) ? parseFloat(v) : 0);
+  return Math.max(0, width - px(style && style.paddingLeft) - px(style && style.paddingRight));
+}
+
+// mount shows the comparison of two raw texts { oldName, newName, oldText, newText } in container. The options:
+// view ("split" or "unified", the reader's first choice), and controls (false lets the host own the view buttons).
+// It returns { view, setView, dispose }. view is the view on show. Texts over a limit give Unified alone, with no
+// observer.
+export function mount(container, comparison, options = {}) {
+  const c = comparison;
+  for (const key of ["oldName", "newName", "oldText", "newText"]) {
+    if (typeof c[key] !== "string") throw new TypeError(`${key} must be a string`);
+  }
+  const doc = container.ownerDocument;
+  const a = fits(c.oldText);
+  const b = fits(c.newText);
+  const state = { fits: a.linesFit && a.bytesFit && b.linesFit && b.bytesFit, width: contentWidth(container), choice: options.view === "unified" ? "unified" : "split" };
+  let view = "";
+  let disposed = false;
+  let observer = null;
+  const root = build(doc, "div", { class: "gr-viewer" });
+  const content = build(doc, "div", { class: "gr-content" });
+  let splitButton = null;
+  let unifiedButton = null;
+
+  function update() {
+    const next = viewFor(state);
+    if (splitButton) {
+      if (state.fits && state.width >= splitMinWidth) splitButton.removeAttribute("disabled");
+      else splitButton.setAttribute("disabled", "");
+    }
+    if (next === view) return;
+    view = next;
+    if (splitButton) {
+      splitButton.setAttribute("aria-pressed", String(view === "split"));
+      unifiedButton.setAttribute("aria-pressed", String(view === "unified"));
+    }
+    content.replaceChildren(view === "split" ? splitView(doc, c) : unifiedView(doc, c));
+  }
+
+  function choose(choice) {
+    return () => {
+      state.choice = choice;
+      update();
+    };
+  }
+
+  const chooseSplit = choose("split");
+  const chooseUnified = choose("unified");
+  if (options.controls !== false) {
+    splitButton = build(doc, "button", { type: "button", class: "gr-button", "aria-pressed": "false" }, ["Side by side"]);
+    unifiedButton = build(doc, "button", { type: "button", class: "gr-button", "aria-pressed": "false" }, ["Unified"]);
+    splitButton.addEventListener("click", chooseSplit);
+    unifiedButton.addEventListener("click", chooseUnified);
+    root.append(build(doc, "div", { class: "gr-controls" }, [splitButton, unifiedButton]));
+  }
+  root.append(content);
+  update();
+  container.append(root);
+
+  if (state.fits && typeof ResizeObserver === "function") {
+    observer = new ResizeObserver((entries) => {
+      if (disposed || !entries.length) return;
+      state.width = entries[entries.length - 1].contentRect.width;
+      update();
+    });
+    observer.observe(container);
+  }
+
+  return {
+    get view() {
+      return view;
+    },
+    setView(choice) {
+      if (choice !== "split" && choice !== "unified") throw new RangeError(`unknown view ${choice}`);
+      if (!disposed) {
+        state.choice = choice;
+        update();
+      }
+      return view;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (observer) observer.disconnect();
+      if (splitButton) {
+        splitButton.removeEventListener("click", chooseSplit);
+        unifiedButton.removeEventListener("click", chooseUnified);
+      }
+      root.remove();
+    },
+  };
+}
