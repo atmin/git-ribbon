@@ -1,0 +1,312 @@
+package gitdiff
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"unicode"
+)
+
+// Form is one of the four comparisons.
+type Form int
+
+const (
+	// Working compares HEAD with the tracked files in the working tree.
+	Working Form = iota
+	// Staged compares HEAD with the index.
+	Staged
+	// Commit compares a commit with its first parent.
+	Commit
+	// Range compares the merge base of two tips with the right tip.
+	Range
+)
+
+// Scope is a resolved request. Every ID is a full object ID.
+type Scope struct {
+	Form Form
+	// Root is the absolute top of the working tree. Runner runs from there.
+	Root   string
+	Runner Runner
+	// Left is a commit ID, or the empty tree when LeftEmpty is set.
+	Left      string
+	LeftEmpty bool
+	// Right is a commit ID. It is empty for Working and Staged, which compare
+	// with the working tree and the index.
+	Right string
+	// Cached asks Git to compare with the index.
+	Cached bool
+	// Unborn is set when HEAD names a branch with no commits.
+	Unborn bool
+	// Title describes the scope. Subject is the first line of a commit message
+	// and is set for the Commit form.
+	Title   string
+	Subject string
+}
+
+// DiffArgs returns the sides to append to a `git diff` call, before `--`.
+func (s Scope) DiffArgs() []string {
+	switch s.Form {
+	case Working:
+		return []string{s.Left}
+	case Staged:
+		return []string{"--cached", s.Left}
+	}
+	return []string{s.Left, s.Right}
+}
+
+// Resolve turns the arguments after `git ribbon` into fixed object IDs. The
+// forms are none, --staged, one revision and two revisions around three dots.
+// r.Dir may be anywhere inside the working tree.
+func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
+	form, left, right, err := parseArgs(args)
+	if err != nil {
+		return Scope{}, err
+	}
+	if err := r.Check(ctx); err != nil {
+		return Scope{}, err
+	}
+	out, err := r.Output(ctx, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) {
+			return Scope{}, fmt.Errorf("%w: %w", ErrRepository, err)
+		}
+		return Scope{}, err
+	}
+	root := strings.TrimSuffix(string(out), "\n")
+	s := Scope{Form: form, Root: root, Runner: Runner{Git: r.Git, Dir: root}}
+
+	switch form {
+	case Working, Staged:
+		s.Cached = form == Staged
+		s.Title = "HEAD to working tree"
+		if s.Cached {
+			s.Title = "HEAD to index"
+		}
+		head, unborn, err := s.head(ctx)
+		if err != nil {
+			return Scope{}, err
+		}
+		if unborn {
+			s.Unborn = true
+			if err := s.setEmptyLeft(ctx); err != nil {
+				return Scope{}, err
+			}
+			return s, nil
+		}
+		s.Left = head
+	case Commit:
+		id, err := s.commitID(ctx, left)
+		if err != nil {
+			return Scope{}, err
+		}
+		s.Right = id
+		s.Title = "Commit " + id[:7]
+		if err := s.readCommit(ctx); err != nil {
+			return Scope{}, err
+		}
+	case Range:
+		l, err := s.commitID(ctx, left)
+		if err != nil {
+			return Scope{}, err
+		}
+		if s.Right, err = s.commitID(ctx, right); err != nil {
+			return Scope{}, err
+		}
+		s.Title = left + "..." + right
+		if s.Left, err = s.mergeBase(ctx, l, s.Right, s.Title); err != nil {
+			return Scope{}, err
+		}
+	}
+	return s, nil
+}
+
+// parseArgs accepts only the four documented forms.
+func parseArgs(args []string) (form Form, left, right string, err error) {
+	switch len(args) {
+	case 0:
+		return Working, "", "", nil
+	case 1:
+	default:
+		return 0, "", "", fmt.Errorf("%w: expected at most one argument, got %d", ErrUsage, len(args))
+	}
+	a := args[0]
+	if strings.IndexFunc(a, unicode.IsControl) >= 0 {
+		return 0, "", "", fmt.Errorf("%w: control characters in %q", ErrUsage, a)
+	}
+	switch {
+	case a == "--staged":
+		return Staged, "", "", nil
+	case a == "" || strings.HasPrefix(a, "-"):
+		return 0, "", "", fmt.Errorf("%w: %q", ErrUsage, a)
+	}
+	if l, r, ok := strings.Cut(a, "..."); ok {
+		if l == "" || r == "" || strings.Contains(r, "...") {
+			return 0, "", "", fmt.Errorf("%w: three dots need one name on each side, got %q", ErrUsage, a)
+		}
+		return Range, l, r, nil
+	}
+	if strings.Contains(a, "..") {
+		return 0, "", "", fmt.Errorf("%w: use three dots for a range, got %q", ErrUsage, a)
+	}
+	return Commit, a, "", nil
+}
+
+// commitID resolves one revision to a full commit ID.
+func (s *Scope) commitID(ctx context.Context, rev string) (string, error) {
+	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) {
+			return "", fmt.Errorf("%w %q: %w", ErrRevision, rev, err)
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// head resolves HEAD. A branch with no commits is reported as unborn only when
+// HEAD is symbolic and its branch ref does not exist; anything else is a Git
+// failure.
+func (s *Scope) head(ctx context.Context) (id string, unborn bool, err error) {
+	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}")
+	if err == nil {
+		return strings.TrimSpace(string(out)), false, nil
+	}
+	var ge *GitError
+	if !errors.As(err, &ge) || ge.ExitCode != 1 {
+		return "", false, err
+	}
+	ref, serr := s.Runner.Output(ctx, nil, "symbolic-ref", "--quiet", "HEAD")
+	if serr != nil {
+		return "", false, err
+	}
+	_, verr := s.Runner.Output(ctx, nil, "show-ref", "--verify", "--quiet", strings.TrimSpace(string(ref)))
+	var ve *GitError
+	if errors.As(verr, &ve) && ve.ExitCode == 1 {
+		return "", true, nil
+	}
+	return "", false, err
+}
+
+// setEmptyLeft uses the empty tree as the left side. Hashing it with no input
+// does not write an object.
+func (s *Scope) setEmptyLeft(ctx context.Context) error {
+	out, err := s.Runner.Output(ctx, bytes.NewReader(nil), "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return err
+	}
+	s.Left, s.LeftEmpty = strings.TrimSpace(string(out)), true
+	return nil
+}
+
+// maxHeaderLine bounds how much of one commit header line, or of the subject,
+// is kept. The rest of the line is read and dropped.
+const maxHeaderLine = 4096
+
+// readCommit streams the raw commit and keeps only the first parent and the
+// first line of the message. The first parent must exist in this repository,
+// so a shallow boundary is an error and not a root. A commit with no parent
+// line compares with the empty tree.
+func (s *Scope) readCommit(ctx context.Context) error {
+	cmd := s.Runner.Command(ctx, "cat-file", "commit", s.Right)
+	stderr := &limitedBuffer{max: maxStderr}
+	cmd.Stderr = stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	parent, subject, perr := scanCommit(bufio.NewReaderSize(pipe, maxHeaderLine))
+	_, _ = io.Copy(io.Discard, pipe)
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return &GitError{Args: cmd.Args[1:], ExitCode: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
+		}
+		return err
+	}
+	if perr != nil {
+		return perr
+	}
+	s.Subject = strings.ToValidUTF8(subject, "�")
+	if parent == "" {
+		return s.setEmptyLeft(ctx)
+	}
+	id, err := s.commitID(ctx, parent)
+	if err != nil {
+		return fmt.Errorf("parent of %s is unavailable (shallow history?): %w", s.Right[:7], err)
+	}
+	s.Left = id
+	return nil
+}
+
+// scanCommit returns the first parent ID and the first message line.
+func scanCommit(r *bufio.Reader) (parent, subject string, err error) {
+	inBody := false
+	for {
+		line, err := readBounded(r)
+		if err == io.EOF {
+			return parent, "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		switch {
+		case inBody:
+			return parent, strings.TrimSuffix(line, "\r"), nil
+		case line == "":
+			inBody = true
+		case parent == "" && strings.HasPrefix(line, "parent "):
+			parent = strings.TrimSpace(line[len("parent "):])
+		}
+	}
+}
+
+// readBounded returns one line without its newline. It keeps at most
+// maxHeaderLine bytes and discards the rest of a longer line.
+func readBounded(r *bufio.Reader) (string, error) {
+	var kept []byte
+	for {
+		chunk, isPrefix, err := r.ReadLine()
+		if err != nil {
+			return "", err
+		}
+		if room := maxHeaderLine - len(kept); room > 0 {
+			kept = append(kept, chunk[:min(room, len(chunk))]...)
+		}
+		if !isPrefix {
+			return string(kept), nil
+		}
+	}
+}
+
+// mergeBase requires exactly one best common ancestor.
+func (s *Scope) mergeBase(ctx context.Context, a, b, title string) (string, error) {
+	out, err := s.Runner.Output(ctx, nil, "merge-base", "--all", a, b)
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) && ge.ExitCode == 1 && ge.Stderr == "" {
+			return "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
+		}
+		return "", err
+	}
+	bases := strings.Fields(string(out))
+	switch len(bases) {
+	case 1:
+		return bases[0], nil
+	case 0:
+		return "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
+	}
+	return "", fmt.Errorf("%w: %s has %d merge bases", ErrMergeBase, title, len(bases))
+}
