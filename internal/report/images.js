@@ -201,6 +201,7 @@ function imageHandle(sides) {
   let disposed = false;
   const visible = (s) => view === "both" || view === s.key;
   const animated = sides.filter((s) => s.animated);
+  const hasTools = sides.length === 2 || animated.length > 0;
   const viewButtons = new Map();
   let play = null;
   let stop = null;
@@ -268,10 +269,15 @@ function imageHandle(sides) {
     sync();
   }
 
-  function attach(container) {
+  // A host takes the tools from the comparison, for the report header.
+  function attach(container, host) {
     if (disposed || attached) return;
     attached = true;
     container.append(root);
+    if (host && hasTools) {
+      tools.remove();
+      host.append(tools);
+    }
     const layout = (width) => root.classList.toggle("ribbon-image-stacked", width < 720);
     layout(container.clientWidth);
     observer = new ResizeObserver((entries) => layout(entries[0].contentRect.width));
@@ -284,6 +290,7 @@ function imageHandle(sides) {
     disposed = true;
     observer?.disconnect();
     root.remove();
+    tools.remove();
     for (const s of sides) s.canvas.width = s.canvas.height = 0;
     handle.changes = 0;
   }
@@ -304,7 +311,7 @@ function imageHandle(sides) {
     stop = button("ribbon-image-stop", "Stop", stopAll);
     tools.append(play, stop);
   }
-  root.append(...(sides.length === 2 || animated.length ? [tools] : []), stage, note);
+  root.append(...(hasTools ? [tools] : []), stage, note);
   sync();
 
   const handle = {

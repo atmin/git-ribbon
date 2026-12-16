@@ -194,6 +194,53 @@ test("a missing record leaves the picker available", async (t) => {
   assert.match(root.textContent, /binary content/);
 });
 
+test("one report holds images, binary summaries, damage, syntax and excerpts with the right header", async (t) => {
+  const pictures = JSON.parse(source("./images.json"));
+  const first = report.decodeIndex(pictures.Index);
+  const text = report.decodeIndex(Index).files.map((f) => ({ ...f, ordinal: f.ordinal + first.files.length }));
+  const names = { oldName: "app.js", newName: "app.js" };
+  Object.assign(text[0], names, { changes: 1, counts: { additions: 1, removals: 1 } });
+  const index = Buffer.from(JSON.stringify({ ...first, files: [...first.files, ...text] })).toString("base64");
+  // The images are files 0 to 3 and file 2 is damaged. The text files follow as 4 to 6: JavaScript, a summary and an excerpt.
+  const js = { ...names, original: "const x = 1;\n", edits: [[0, 1, "const x = 2;\n"]] };
+  const records = { ...pictures.Records, 2: "damaged", 4: gzipSync(JSON.stringify(js)).toString("base64"), 6: Records[2] };
+  const sizes = { 86: [2, 2], 94: [3, 2], 43: [1, 1] };
+  const start = (doc) => {
+    const create = doc.createElement;
+    doc.createElement = (tag) => Object.assign(create(tag), tag === "canvas" && { getContext: () => ({ drawImage() {} }) });
+    for (const [key, value] of [["document", doc], ["createImageBitmap", async (blob) => ({ width: sizes[blob.size][0], height: sizes[blob.size][1], close() {} })]]) {
+      Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+      t.after(() => delete globalThis[key]);
+    }
+    return report.openReport(doc);
+  };
+  const { page, root, read } = setup(t, index, records, start);
+  const [picker] = root.byTag("select");
+  const get = (name) => root.byClass("ribbon-" + name)[0];
+  const shown = async (ordinal) => {
+    if (ordinal) {
+      picker.value = String(ordinal);
+      picker.fire("change");
+    }
+    await page.ready;
+    return [get("views").hidden, get("slot").hidden, root.byTag("canvas").length, get("counter").textContent.replace(/\d+/g, "#")];
+  };
+  assert.deepEqual(await shown(0), [true, false, 2, "# / #"]);
+  assert.deepEqual(get("slot").byTag("button").map((b) => b.textContent), ["Both", "Old", "New"]);
+  assert.deepEqual(await shown(1), [true, true, 1, "# / #"]);
+  assert.deepEqual(await shown(2), [true, true, 0, "# changes"]);
+  assert.match(get("comparison").textContent, /preview.*damaged/);
+  assert.deepEqual(await shown(3), [true, true, 0, "# changes"]);
+  assert.equal(get("comparison").textContent, "binary content");
+  assert.deepEqual(await shown(4), [false, true, 0, "# / #"]);
+  assert.deepEqual(root.byClass("gr-syntax-keyword").map((el) => el.textContent), ["const", "const"]);
+  assert.equal(get("slot").children.length, 0);
+  assert.deepEqual(await shown(5), [false, true, 0, "# changes"]);
+  assert.deepEqual(await shown(6), [false, true, 0, "# / #"]);
+  assert.match(get("comparison").textContent, /Reduced context/);
+  assert.deepEqual(read, ["ribbon-file-0", "ribbon-file-1", "ribbon-file-2", "ribbon-file-4", "ribbon-file-6"]);
+});
+
 test("a damaged index explains the failure without mounting a viewer", (t) => {
   const { root, read } = setup(t, "?");
   assert.match(root.textContent, /index.*damaged/i);

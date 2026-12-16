@@ -65,6 +65,9 @@ body { margin: 0; }
 .ribbon-views button { min-height: 25px; padding-inline: 8px; }
 .ribbon-views svg { width: 15px; height: 15px; }
 .ribbon-views button[aria-pressed="true"] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px #0001; }
+.ribbon-views[hidden], .ribbon-slot[hidden] { display: none; }
+.ribbon-slot { margin-left: auto; }
+.ribbon-slot .ribbon-image-tools { margin: 0; }
 .ribbon-steps { gap: 2px; }
 .ribbon-counter { margin-right: 6px; min-width: 7ch; text-align: right; }
 .ribbon-comparison { min-height: 50vh; overflow-anchor: none; tab-size: 4; font-variant-ligatures: none; }
@@ -120,7 +123,7 @@ body { margin: 0; }
   .ribbon-choice svg { margin-left: auto; }
   .ribbon-path { font-size: 12px; }
   .ribbon-steps { margin-left: auto; }
-  .ribbon-views + .ribbon-steps { margin-left: 0; }
+  .ribbon-views:not([hidden]) ~ .ribbon-steps { margin-left: 0; }
 }
 
 @media (pointer: coarse) {

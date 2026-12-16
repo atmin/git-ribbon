@@ -7,25 +7,53 @@ import { startReport } from "../../internal/report/page.js";
 import { mount } from "../viewer.js";
 import { fakeDom } from "./fake-dom.js";
 
-function setup(t, counts = [2, 0, 1, 0, 2], missing = -1) {
+// A kind of "image" or "binary" for an ordinal makes it an image comparison or a binary summary. An image mounts
+// a double that owns one tools element, so a test sees where the tools sit. A missing image fails to mount.
+function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
   const env = fakeDom();
   const { doc } = env;
   const root = env.container();
   const records = {};
   const reads = [];
+  const tools = new Set();
+  const images = {
+    inflate: async () => ({}),
+    async mount(_, info) {
+      if (info.ordinal === missing) throw new Error("damaged");
+      const toolbar = doc.createElement("div");
+      toolbar.append(doc.createElement("button"));
+      const body = doc.createElement("p");
+      return {
+        changes: 1,
+        attach(area, host) {
+          area.append(body);
+          host.append(toolbar);
+          tools.add(toolbar);
+        },
+        dispose() {
+          body.remove();
+          toolbar.remove();
+          tools.delete(toolbar);
+        },
+      };
+    },
+  };
   const files = counts.map((changes, ordinal) => {
     const name = "lib/file-" + ordinal + ".txt";
     const names = { oldName: name, newName: name };
-    if (changes) {
+    const kind = kinds[ordinal];
+    if (changes && !kind) {
       const original = "line\n".repeat(changes * 4);
       const edits = Array.from({ length: changes }, (_, i) => [i ? 3 : 1, 1, "new\n"]);
       records[ordinal] = gzipSync(JSON.stringify({ ...names, original, edits })).toString("base64");
     }
+    const side = { size: 1, ...(kind === "image" && { format: "png", width: 1, height: 1 }) };
     return {
-      ...names, ordinal, changes, kind: changes ? "full" : "summary",
+      ...names, ordinal, changes, kind: kind === "image" ? "image" : changes ? "full" : "summary",
       status: "M", oldMode: "100644", newMode: "100644",
-      counts: changes ? { additions: changes, removals: changes } : null,
+      counts: changes && !kind ? { additions: changes, removals: changes } : null,
       reason: changes ? undefined : "binary content",
+      ...(kind && { binary: { old: side, new: side } }),
     };
   });
   delete records[missing];
@@ -42,7 +70,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1) {
     assert.equal(options.controls, false);
     assert.equal(options.keys, false);
     return mount(area, record, options);
-  }, createReview());
+  }, createReview(), images);
   t.after(() => {
     page.dispose();
     env.restore();
@@ -51,7 +79,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1) {
   const button = (label) => root.byTag("button").find((b) => b.getAttribute("aria-label") === label);
   const key = (key, extra = {}) => doc.fire("keydown", { key, ...extra }).defaultPrevented;
   const state = () => [get("picker").value, get("counter").textContent];
-  return { env, page, root, get, button, key, state, reads };
+  return { env, page, root, get, button, key, state, reads, tools };
 }
 
 test("the header, arrows and picker agree across files and skip summaries only for changes", async (t) => {
@@ -322,4 +350,82 @@ test("moving back into a Unified file selects and scrolls to the last change", a
   assert.ok(row.hasClass("gr-urow"));
   assert.equal(row.getAttribute("data-block"), "2");
   assert.equal(row.scrolled.length, 1);
+});
+
+test("an image takes the header in place of the text views, counts as one change and returns to text", async (t) => {
+  const { page, get, button, key, state, tools } = setup(t, [2, 1, 0, 1, 2], -1, { 1: "image", 2: "binary", 3: "image" });
+  await page.ready;
+  button("Unified").click();
+  assert.deepEqual([get("views").hidden, get("slot").hidden, state()], [false, true, ["0", "1 / 6"]]);
+  key("ArrowDown");
+  key("ArrowDown");
+  await page.ready;
+  assert.deepEqual([get("views").hidden, get("slot").hidden, get("slot").children.length, tools.size, state()], [true, false, 1, 1, ["1", "3 / 6"]]);
+  assert.equal(get("comparison").byClass("gr-viewer").length, 0);
+  assert.deepEqual([button("Previous change").disabled, button("Next change").disabled], [false, false]);
+
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual([get("views").hidden, get("slot").hidden, tools.size, state()], [true, true, 0, ["2", "6 changes"]]);
+  key("ArrowDown");
+  await page.ready;
+  assert.deepEqual([get("slot").children.length, tools.size, state()], [1, 1, ["3", "4 / 6"]]);
+  key("ArrowUp");
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual([get("views").hidden, get("slot").hidden, tools.size, state()], [false, true, 0, ["0", "2 / 6"]]);
+  assert.equal(button("Unified").getAttribute("aria-pressed"), "true");
+  assert.equal(get("comparison").byClass("gr-viewer").length, 1);
+});
+
+test("image files never wrap, keep the reserved total when damaged and ignore a late mount", async (t) => {
+  const { page, get, button, key, state, tools } = setup(t, [1, 1, 1], 1, { 0: "image", 1: "image", 2: "image" });
+  await page.ready;
+  assert.deepEqual([button("Previous change").disabled, state()], [true, ["0", "1 / 3"]]);
+  key("ArrowDown");
+  assert.equal(await page.ready, null);
+  assert.deepEqual([state(), tools.size, get("slot").hidden], [["1", "3 changes"], 0, true]);
+  assert.match(get("comparison").textContent, /preview.*damaged/);
+  assert.deepEqual([button("Previous change").disabled, button("Next change").disabled], [false, false]);
+  key("ArrowDown");
+  await page.ready;
+  key("ArrowDown");
+  await page.ready;
+  assert.deepEqual([state(), button("Next change").disabled, tools.size], [["2", "3 / 3"], true, 1]);
+  key("ArrowUp");
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual([state(), tools.size], [["0", "1 / 3"], 1]);
+  key("ArrowDown");
+  key("ArrowUp");
+  await page.ready;
+  assert.deepEqual([state(), get("slot").children.length, tools.size], [["0", "1 / 3"], 1, 1]);
+});
+
+test("a pointer click in the image tools returns focus to the comparison but keyboard activation keeps it", async (t) => {
+  const { page, env, get } = setup(t, [1, 1], -1, { 0: "image" });
+  await page.ready;
+  const [slot, area] = [get("slot"), get("comparison")];
+  env.doc.activeElement = slot.byTag("button")[0];
+  slot.fire("click", { detail: 0 });
+  assert.equal(area.focused, 0);
+  slot.fire("click", { detail: 1 });
+  assert.deepEqual([area.focused, area.focusOptions], [1, { preventScroll: true }]);
+  env.doc.activeElement = area;
+  slot.fire("click", { detail: 1 });
+  assert.equal(area.focused, 1);
+});
+
+test("hiding a focused text or image control first returns focus to the comparison", async (t) => {
+  const { page, env, get, button, key, tools } = setup(t, [1, 1], -1, { 1: "image" });
+  await page.ready;
+  const area = get("comparison");
+  env.doc.activeElement = button("Unified");
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual([area.focused, area.focusOptions], [1, { preventScroll: true }]);
+  env.doc.activeElement = [...tools][0].byTag("button")[0];
+  key("ArrowLeft");
+  await page.ready;
+  assert.equal(area.focused, 2);
 });

@@ -139,7 +139,7 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
         current = prepared;
         if (current.changes !== info.changes) throw new Error("Unexpected number of changes.");
         container.replaceChildren();
-        current.attach(container);
+        current.attach(container, options.host);
         return current;
       }
       const record = await inflate(read(info.ordinal), task.signal);
@@ -255,6 +255,9 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   split.append(element("span", "caption", "Split"));
   unified.append(element("span", "caption", "Unified"));
   views.append(split, unified);
+  // An image takes the place of the text views here with its own tools.
+  const slot = element("div", "slot");
+  slot.hidden = true;
   const steps = element("div", "steps");
   const counter = element("span", "counter");
   counter.setAttribute("role", "group");
@@ -263,7 +266,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   previous.setAttribute("aria-keyshortcuts", "ArrowUp");
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
-  bar.append(file, views, steps);
+  bar.append(file, views, slot, steps);
   const heading = element("div", "heading");
   const tools = element("div", "tools");
   const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
@@ -361,31 +364,37 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     const id = ++request;
     selected = index;
     handle = null;
+    // Focus must not fall to the page when a focused control goes away.
+    if (slot.contains(doc.activeElement) || info.binary && views.contains(doc.activeElement)) area.focus({ preventScroll: true });
+    views.hidden = !!info.binary;
+    slot.hidden = true;
     showFile(info);
     showView(null, false);
     showChange(backwards || !info.changes ? info.changes - 1 : 0);
     root.scrollIntoView({ block: "start" });
     ready = loader.loadFile(info, {
-      view: wantedView, controls: false, keys: false, trackScroll: true,
+      view: wantedView, controls: false, keys: false, trackScroll: true, host: slot,
       stickyInset: () => header.getBoundingClientRect().height,
       onViewChange: showView, onActiveChange: showChange,
       lineActionLabel: "Add comment", onLineAction: openEditor,
     }).then((viewer) => {
       if (id !== request) return null;
-      handle = viewer;
+      // An image has no lines, so only a text viewer is kept for navigation and comments.
+      handle = info.kind === "image" ? null : viewer;
       const visit = pendingVisit;
       pendingVisit = null;
+      slot.hidden = !slot.children.length;
       if (handle) {
         handle.goTo(active);
         if (visit) revealComment(visit);
         else renderMarkers();
-      } else {
+      } else if (!viewer) {
         showView(null, false);
         showChange(-1);
         // A failed load already has an alert in the comparison.
         if (visit) comments.focus({ preventScroll: true });
       }
-      return handle;
+      return viewer;
     });
   }
 
@@ -821,6 +830,10 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     pointer = false;
   });
   listen(doc, "keydown", keydown);
+  // A pointer click in the image tools keeps the arrow keys working. Keyboard activation keeps its focus.
+  listen(slot, "click", (event) => {
+    if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
+  });
   click(previous, () => step(-1));
   click(next, () => step(1));
   for (const [node, view] of [[split, "split"], [unified, "unified"]]) {
