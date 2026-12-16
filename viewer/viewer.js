@@ -404,8 +404,10 @@ function splitSide(doc, side, lines, info) {
   return { column: build(doc, "div", { class: `gr-side gr-${side}-side` }, rows), rows };
 }
 
-// splitView returns { element, blocks, columns, sides, gap, body } for the two columns of the lines a and b, which
-// have the change blocks. sides holds the rows of each column, then its end marker.
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// splitView builds the two columns and their shared overlay. Each side
+// holds the rows of its column, then its end marker.
 function splitView(doc, c, { a, b, blocks }) {
   const oldInfo = new Map();
   const newInfo = new Map();
@@ -424,12 +426,15 @@ function splitView(doc, c, { a, b, blocks }) {
   });
   const sides = [splitSide(doc, "old", a, oldInfo), splitSide(doc, "new", b, newInfo)];
   const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
-  const body = build(doc, "div", { class: "gr-body" }, [sides[0].column, gap, sides[1].column]);
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "gr-bands");
+  svg.setAttribute("aria-hidden", "true");
+  const body = build(doc, "div", { class: "gr-body" }, [sides[0].column, gap, sides[1].column, svg]);
   const element = build(doc, "div", { class: "gr-split" }, [
     build(doc, "div", { class: "gr-head" }, [build(doc, "span", { class: "gr-name" }, [c.oldName]), build(doc, "span", { class: "gr-name" }, [c.newName])]),
     body,
   ]);
-  return { element, blocks, columns: sides.map((s) => s.column), sides: sides.map((s) => s.rows), gap, body };
+  return { element, blocks, columns: sides.map((s) => s.column), sides: sides.map((s) => s.rows), gap, body, svg };
 }
 
 // unifiedView returns the raw Unified patch, one row for each line, with three lines of context.
@@ -724,8 +729,6 @@ function measureAt(rows, offset) {
   };
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
 // Each interval is a visible change or a row. A binary search avoids walking
 // the whole file to find the interval nearest the center of the viewport.
 function nearestInterval(count, interval, center) {
@@ -753,13 +756,9 @@ function visibleBounds(win, scroller, inset) {
 // covers), keys (whether the viewer owns focus and Up/Down), active (the active change on entry) and changed(index),
 // which reports each new active change. It reads rows only at the changes, and never on a scroll. It returns
 // { goTo, dispose }.
-function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
+function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ctx) {
   const { win, scroller, keys } = ctx;
   const changedRows = blocks.map((block) => [...sides[0].slice(block.old.from, block.old.to), ...sides[1].slice(block.new.from, block.new.to)]);
-  const svg = doc.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "gr-bands");
-  svg.setAttribute("aria-hidden", "true");
-  gap.append(svg);
   if (keys) {
     element.classList.add("gr-focus");
     element.setAttribute("tabindex", "0");
@@ -767,9 +766,9 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
     element.setAttribute("aria-label", "Side-by-side comparison");
   }
 
-  const paths = new Map();
+  const paths = [];
   let layout;
-  let width;
+  let bounds;
   let aligned = false;
   let shifts = [0, 0];
   let active = ctx.active;
@@ -784,36 +783,50 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
 
   function measure(visible) {
     const box = svg.getBoundingClientRect();
+    const middle = gap.getBoundingClientRect();
     const rects = columns.map((col) => col.getBoundingClientRect());
-    if (!(box.width > 0) || !(box.height > 0)) {
+    if (!(box.width > 0) || !(box.height > 0) || !(middle.width > 0)) {
       layout = undefined;
       aligned = false;
-      paths.clear();
+      paths.length = 0;
       svg.removeAttribute("viewBox");
       svg.replaceChildren();
       return;
     }
     const heights = rects.map((rect) => rect.height);
-    width = box.width;
     layout = splitLayout(blocks, sides.map((rows, side) => measureAt(rows, rects[side].top)), heights);
     aligned = visible > 0 && Math.max(...heights) > visible;
     const height = aligned ? layout.height : body.style.height ? Math.max(...heights) : box.height;
+    bounds = { width: box.width, height, gapLeft: middle.left - box.left, gapRight: middle.right - box.left };
     body.style.height = aligned ? `${height}px` : "";
-    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    const next = [];
-    layout.blocks.forEach(({ kind }, block) => {
-      let path = paths.get(block);
-      if (!path) {
-        path = doc.createElementNS(SVG_NS, "path");
-        path.setAttribute("class", `gr-band gr-band-${kind}`);
-        path.setAttribute("data-block", String(block));
-        path.classList.toggle("gr-active", active === block);
-      }
-      next.push([block, path]);
-    });
-    paths.clear();
-    for (const [block, path] of next) paths.set(block, path);
-    svg.replaceChildren(...paths.values());
+    svg.setAttribute("viewBox", `0 0 ${box.width} ${height}`);
+  }
+
+  // The number and order of paths depend only on the edits. Reuse them
+  // when wrapping, font changes or linked scrolling move the endpoints.
+  function createPaths(index, shape) {
+    function path(name, kind) {
+      const node = doc.createElementNS(SVG_NS, "path");
+      node.setAttribute("class", `${name} ${name}-${kind}`);
+      node.setAttribute("data-block", String(index));
+      return node;
+    }
+    const fills = shape.fills.map(({ kind }) => path("gr-fill", kind));
+    const outline = path("gr-band", blocks[index].kind);
+    outline.classList.toggle("gr-active", index === active);
+    const marker = shape.marker && path("gr-anchor", shape.marker.kind);
+    svg.append(...fills, outline);
+    if (marker) svg.append(marker);
+    return { fills, outline, marker };
+  }
+
+  function drawBlock(block, index) {
+    const shape = splitGeometry(block, bounds, shifts, index === active ? 2 : 1);
+    paths[index] ??= createPaths(index, shape);
+    const nodes = paths[index];
+    shape.fills.forEach(({ d }, i) => nodes.fills[i].setAttribute("d", d));
+    nodes.outline.setAttribute("d", shape.outline);
+    if (shape.marker) nodes.marker.setAttribute("d", shape.marker.d);
   }
 
   function paint() {
@@ -825,6 +838,7 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
     if (changed) measure(scroller ? scroller.clientHeight : last - first);
     if (!layout) return;
     let offsets = [0, 0];
+    let next = active;
     if (aligned) {
       let { top } = body.getBoundingClientRect();
       const found = selection;
@@ -836,19 +850,20 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
       offsets = splitOffsets(layout, start, end);
       if (ctx.scrolled && ctx.scrolled() && start < end && blocks.length) {
         const center = start === 0 ? 0 : end === layout.height ? end : (start + end) / 2;
-        const index = nearestInterval(blocks.length, (i) => layout.blocks[i], center);
-        if (index !== active) {
-          markActive(index);
-          ctx.changed(index);
-        }
+        next = nearestInterval(blocks.length, (i) => layout.blocks[i], center);
       }
     }
-    if (!changed && offsets.every((offset, side) => offset === shifts[side])) return;
+    const redraw = changed || offsets.some((offset, side) => offset !== shifts[side]);
+    if (next !== active) {
+      markActive(next, !redraw);
+      ctx.changed(next);
+    }
+    if (!redraw) return;
     shifts = offsets;
     for (const [side, column] of columns.entries()) {
       column.style.transform = shifts[side] ? `translateY(${shifts[side]}px)` : "";
     }
-    for (const [block, path] of paths) path.setAttribute("d", bandPath(layout.blocks[block], width, shifts));
+    layout.blocks.forEach(drawBlock);
   }
 
   function schedule() {
@@ -912,16 +927,19 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body }, ctx) {
     pointerRange = selectedRange();
   }
 
-  function markBlock(block, selected) {
+  function markBlock(block, selected, updateOutline) {
     for (const row of changedRows[block] || []) row.classList.toggle("gr-active", selected);
-    const path = paths.get(block);
-    if (path) path.classList.toggle("gr-active", selected);
+    const path = paths[block]?.outline;
+    if (!path) return;
+    path.classList.toggle("gr-active", selected);
+    // When the columns stay put, only the old and new insets change.
+    if (updateOutline) path.setAttribute("d", splitGeometry(layout.blocks[block], bounds, shifts, selected ? 2 : 1).outline);
   }
 
-  function markActive(next) {
-    markBlock(active, false);
+  function markActive(next, updateOutline = true) {
+    markBlock(active, false, updateOutline);
     active = next;
-    markBlock(active, true);
+    markBlock(active, true, updateOutline);
   }
 
   function measureNow() {

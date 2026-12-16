@@ -274,13 +274,14 @@ test("a failed side switch preserves the original draft and warning", async (t) 
 
 test("hovering, opening and resizing preserve measured split positions and band paths", async (t) => {
   const { env, root, hover, get } = await setup(t);
-  const rect = (top, width, height) => ({ top, bottom: top + height, width, height });
+  const rect = (top, width, height, left = 0) => ({ top, bottom: top + height, left, right: left + width, width, height });
   const shift = (e) => parseFloat(e.style.transform?.slice(11)) || 0;
   env.doc.rectOf = (node) => {
     const top = 100 - env.win.scrollY;
     if (node.hasClass("gr-side")) return rect(top + shift(node), 350, (node.children.length - 1) * 20);
     if (node.hasClass("gr-body")) return rect(top, 770, parseFloat(node.style.height) || 100);
-    if (node.hasClass("gr-gap") || node.hasClass("gr-bands")) return rect(top, 70, 100);
+    if (node.hasClass("gr-gap")) return rect(top, 70, 100, 350);
+    if (node.hasClass("gr-bands")) return env.doc.rectOf(node.parent);
     if (node.hasClass("gr-line") || node.hasClass("gr-end")) {
       const row = node.parent.children.indexOf(node);
       return rect(top + shift(node.parent) + row * 20, 350, node.hasClass("gr-end") ? 0 : 20);
@@ -291,11 +292,14 @@ test("hovering, opening and resizing preserve measured split positions and band 
     env.flush();
     return {
       rows: root.byClass("gr-line").map((row) => row.getBoundingClientRect().top),
-      paths: root.byClass("gr-band").map((path) => path.getAttribute("d")),
+      paths: root.byClass("gr-bands")[0].children.map((path) => path.getAttribute("d")),
     };
   }
   const before = positions();
-  assert.match(before.paths[0], /^M0 /);
+  const nodes = [...root.byClass("gr-line"), ...root.byClass("gr-bands")[0].children];
+  assert.equal(before.paths.length, 3);
+  assert.match(before.paths[0], /^M350 /);
+  assert.equal(before.paths[2], "M770 20.5H420");
   assert.equal(before.rows[1] - before.rows[0], 20);
   const action = hover("old", 2);
   assert.deepEqual(positions(), before);
@@ -303,4 +307,6 @@ test("hovering, opening and resizing preserve measured split positions and band 
   assert.deepEqual(positions(), before);
   env.resize(get("comparison"), 770);
   assert.deepEqual(positions(), before);
+  const after = [...root.byClass("gr-line"), ...root.byClass("gr-bands")[0].children];
+  nodes.forEach((node, i) => assert.equal(after[i], node));
 });

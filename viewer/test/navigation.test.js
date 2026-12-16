@@ -210,7 +210,7 @@ test("scroll changes the counter in both views without feeding back a jump or me
   let reads = 0;
   env.doc.rectOf = (e) => {
     const top = 40 - env.win.scrollY;
-    const rect = (y, height, width = 300) => ({ top: y, bottom: y + height, height, width });
+    const rect = (y, height, width = 300, left = 0) => ({ top: y, bottom: y + height, height, width, left, right: left + width });
     if (e.hasClass("ribbon-header")) return rect(0, 40);
     if (e.hasClass("gr-line") || e.hasClass("gr-end")) {
       reads++;
@@ -221,7 +221,9 @@ test("scroll changes the counter in both views without feeding back a jump or me
       return rect(top + e.parent.children.indexOf(e) * 20, 20);
     }
     if (e.hasClass("gr-unified")) return rect(top, 10000);
-    if (e.hasClass("gr-body") || e.hasClass("gr-side") || e.hasClass("gr-bands")) return rect(top, 8000);
+    if (e.hasClass("gr-side")) return rect(top, 8000, 350);
+    if (e.hasClass("gr-gap")) return rect(top, 8000, 70, 350);
+    if (e.hasClass("gr-body") || e.hasClass("gr-bands")) return rect(top, 8000, 770);
     return rect(0, 0);
   };
   await page.ready;
@@ -237,6 +239,10 @@ test("scroll changes the counter in both views without feeding back a jump or me
   assert.equal(reads, 0);
   assert.deepEqual(state(), ["0", "51 / 100"]);
   assert.equal(env.win.scrollY, 3950);
+  // Both columns still have zero offset. Selection alone changes the inset.
+  const bands = get("comparison").byClass("gr-band");
+  assert.match(bands[1].getAttribute("d"), /H769\.5V/);
+  assert.match(bands[50].getAttribute("d"), /H769V/);
   button("Unified").click();
   env.flush();
   assert.deepEqual(state(), ["0", "51 / 100"]);

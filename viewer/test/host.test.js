@@ -24,14 +24,15 @@ function setup(t) {
   panel.append(history);
   const toggle = doc.createElement("button");
   doc.getElementById = (id) => ({ bar, review, history, panel, toggle })[id];
-  const rect = (top, height, width = 300) => ({ top, bottom: top + height, width, height });
+  const rect = (top, height, width = 300, left = 0) => ({ top, bottom: top + height, left, right: left + width, width, height });
   doc.rectOf = (e) => {
     if (e === bar) return rect(0, 52);
     if (e === panel) return rect(64, panel.clientHeight);
     const top = panel.contains(e) ? 64 - panel.scrollTop : 100 - win.scrollY;
     if (e.hasClass("gr-side")) return rect(top, (e.children.length - 1) * 20);
-    if (e.hasClass("gr-body")) return rect(top, parseFloat(e.style.height) || 400);
-    if (e.hasClass("gr-bands")) return rect(top, 400, 70);
+    if (e.hasClass("gr-body")) return rect(top, parseFloat(e.style.height) || 400, 770);
+    if (e.hasClass("gr-bands")) return doc.rectOf(e.parent);
+    if (e.hasClass("gr-gap")) return rect(top, 400, 70, 350);
     if (e.hasClass("gr-line") || e.hasClass("gr-end")) return rect(top + Number(e.getAttribute("data-index")) * 20, 20);
     return rect(0, 0);
   };
@@ -51,6 +52,7 @@ test("both raw mounts have only the local view controls and Review reproduces th
     assert.deepEqual(root.byTag("button").map((b) => b.textContent), ["Side by side", "Unified"]);
     assert.equal(root.byClass("gr-action").length + root.byClass("gr-marker").length, 0);
     assert.equal(root.byClass("gr-band").length, 2);
+    assert.ok(root.byClass("gr-band").every((path) => path.getAttribute("d").startsWith("M350")));
   }
   env.resize(review, 719);
   const expected = shared.cases.find((c) => c.name === "two hunks");

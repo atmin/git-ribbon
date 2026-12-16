@@ -25,28 +25,29 @@ const LONG = [
   "p0\np1\np2\np3\np4\na0\na1\na2\na3\na4\na5\npivot\ne0\ne1\ne2\ne3\ne4\n",
 ];
 
-// withEnv runs fn(env) on the fake DOM. The fake layout follows env.top (the top of the comparison on the page), width,
-// height and border (the inner gap), lh (the height of a line) and attached, so a test changes the layout by changing
-// env and firing an observer or the font event. A scroller, when a test makes one, moves the comparison too.
+// The fake layout follows the top, gap width, body height, line heights
+// and attachment in env. Tests can fire observers and font events after
+// changing these values. Scrolling a panel also moves the comparison.
 function withEnv(fn) {
   const env = fakeDom();
-  Object.assign(env, { top: 5, width: 30, height: 100, lh: 20, border: 2, lineReads: 0, attached: true, scroller: null, headerHeight: 0 });
+  Object.assign(env, { top: 5, gap: 30, height: 100, lh: 20, lineReads: 0, attached: true, scroller: null, headerHeight: 0 });
   const shift = (e) => Number(e.style.transform?.match(/translateY\((.*)px\)/)?.[1] ?? 0);
-  const rect = (top, width, height) => ({ top, bottom: top + height, left: 0, width, height });
+  const rect = (top, width, height, left = 17.25) => ({ top, bottom: top + height, left, right: left + width, width, height });
   env.doc.rectOf = (e) => {
     if (e === env.scroller) return rect(env.scrollerTop, 850, e.clientHeight);
     if (!env.attached) return rect(0, 0, 0);
     const top = env.top - env.win.scrollY - (env.scroller?.scrollTop ?? 0);
     const idx = Number(e.getAttribute("data-index"));
-    if (e.hasClass("gr-side")) return rect(top + shift(e), 100, (e.children.length - 1) * env.lh);
-    if (e.hasClass("gr-body")) return rect(top, 230, parseFloat(e.style.height) || env.height);
-    if (e.hasClass("gr-gap")) return rect(top, env.width + env.border, env.height);
-    if (e.tag === "svg") return rect(top, env.width, parseFloat(e.parent.parent.style.height) || env.height);
+    const lh = env.newLineHeight && e.closest(".gr-new-side") ? env.newLineHeight : env.lh;
+    if (e.hasClass("gr-side")) return rect(top + shift(e), 100, (e.children.length - 1) * lh);
+    if (e.hasClass("gr-body")) return rect(top, 200 + env.gap, parseFloat(e.style.height) || env.height);
+    if (e.hasClass("gr-gap")) return rect(top, env.gap, env.height, 117.25);
+    if (e.tag === "svg") return env.doc.rectOf(e.parent);
     if (e.hasClass("gr-line")) {
       env.lineReads++;
-      return rect(top + shift(e.parent) + idx * env.lh, 100, env.lh);
+      return rect(top + shift(e.parent) + idx * lh, 100, lh);
     }
-    if (e.hasClass("gr-end")) return rect(top + shift(e.parent) + idx * env.lh, 100, 0);
+    if (e.hasClass("gr-end")) return rect(top + shift(e.parent) + idx * lh, 100, 0);
     return rect(0, 0, 0);
   };
   env.fireGeometry = (node) => {
@@ -89,7 +90,9 @@ function open(env, [o, n] = SIX, options = {}, width = 1000) {
   return {
     container,
     handle,
-    paths: () => root.byTag("path"),
+    paths: () => root.byClass("gr-band"),
+    fills: () => root.byClass("gr-fill"),
+    markers: () => root.byClass("gr-anchor"),
     rows: (side) => root.byClass(`gr-${side}`).filter((e) => e.hasClass("gr-line")),
     columns: () => [...root.byClass("gr-old-side"), ...root.byClass("gr-new-side")],
     focus: () => root.byClass("gr-split")[0],
@@ -272,32 +275,75 @@ test("a split column ends with a marker, and an insertion after the last line ge
       assert.equal(marker[0].getAttribute("aria-hidden"), "true");
     }
     assert.equal(c.paths().length, 1);
-    assert.equal(c.paths()[0].getAttribute("d"), "M0 20C15 20 15 20 30 20L30 40C15 40 15 20 0 20Z");
     assert.ok(c.paths()[0].hasClass("gr-band-add"));
+    assert.equal(c.paths()[0].getAttribute("d"), "M100.5 20C115 20 115 20.5 130 20.5H229.5V39.5H130C115 39.5 115 20 100.5 20Z");
+    assert.equal(c.markers()[0].getAttribute("d"), "M0 20.5H100");
     const middle = open(env, ["a\nc\n", "a\nb\nc\n"]);
-    assert.equal(middle.paths()[0].getAttribute("d"), "M0 20C15 20 15 20 30 20L30 40C15 40 15 20 0 20Z");
+    assert.equal(middle.paths()[0].getAttribute("d"), c.paths()[0].getAttribute("d"));
     const removal = open(env, ["a\nb\nc\n", "a\nc\n"]);
     assert.ok(removal.paths()[0].hasClass("gr-band-del"));
-    assert.equal(removal.paths()[0].getAttribute("d"), "M0 20C15 20 15 20 30 20L30 20C15 20 15 40 0 40Z");
+    assert.equal(removal.paths()[0].getAttribute("d"), "M100 20.5C115 20.5 115 20 129.5 20C115 20 115 39.5 100 39.5H0.5V20.5Z");
+    assert.equal(removal.markers()[0].getAttribute("d"), "M230 20.5H130");
   });
 });
 
-test("the bands are SVG paths in the gap, in the SVG namespace, measured relative to the SVG", () => {
+test("one inert SVG covers both panes with a gap fill and one exterior stroke", () => {
   withEnv((env) => {
     const c = open(env, ["a\nb\nc\n", "a\nB\nc\n"]);
     const [svg] = c.container.byTag("svg");
     assert.equal(svg.ns, "http://www.w3.org/2000/svg");
-    assert.ok(svg.parent.hasClass("gr-gap"));
+    assert.ok(svg.parent === c.body());
     assert.ok(svg.hasClass("gr-bands"));
     assert.equal(svg.getAttribute("aria-hidden"), "true");
-    assert.equal(svg.getAttribute("viewBox"), "0 0 30 100");
+    assert.equal(svg.getAttribute("viewBox"), "0 0 230 100");
     assert.equal(svg.getAttribute("width"), null);
     assert.equal(svg.getAttribute("style"), null);
-    const [path] = c.paths();
-    assert.equal(path.ns, "http://www.w3.org/2000/svg");
-    assert.equal(path.getAttribute("d"), "M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z");
-    assert.ok(path.hasClass("gr-band") && path.hasClass("gr-band-change"));
-    assert.equal(path.getAttribute("data-block"), "0");
+    const [fill] = c.fills();
+    const [outline] = c.paths();
+    assert.deepEqual(svg.children, [fill, outline]);
+    for (const path of svg.children) {
+      assert.equal(path.ns, svg.ns);
+      assert.equal(path.getAttribute("data-block"), "0");
+    }
+    assert.ok(fill.hasClass("gr-fill-change"));
+    assert.equal(fill.getAttribute("d"), "M100 20C115 20 115 20 130 20H130.5V40H130C115 40 115 40 100 40H99.5V20Z");
+    assert.ok(outline.hasClass("gr-band-change"));
+    assert.equal(outline.getAttribute("d"), "M100 20.5C115 20.5 115 20.5 130 20.5H229.5V39.5H130C115 39.5 115 39.5 100 39.5H0.5V20.5Z");
+  });
+});
+
+test("selection replaces only the perimeter", () => {
+  withEnv((env) => {
+    env.height = 80;
+    const c = open(env, ["a\nb\nc\nd\n", "A\nx\nb\nD\n"]);
+    const [first, last] = c.paths();
+    const [add, del] = c.markers();
+    const [base, green, other, red] = c.fills();
+    const paths = c.container.byTag("path");
+    assert.deepEqual(paths, [base, green, first, add, other, red, last, del]);
+    assert.deepEqual(c.fills().map((p) => p.classes), [
+      ["gr-fill", "gr-fill-change"], ["gr-fill", "gr-fill-add"],
+      ["gr-fill", "gr-fill-change"], ["gr-fill", "gr-fill-del"],
+    ]);
+    assert.ok(add.hasClass("gr-anchor-add"));
+    assert.ok(del.hasClass("gr-anchor-del"));
+    assert.equal(add.getAttribute("d"), "M0 20.5H100");
+    assert.equal(del.getAttribute("d"), "M230 79.5H130");
+    const stable = () => [...c.fills(), ...c.markers()].map((p) => [p.classes, p.getAttribute("d")]);
+    const before = stable();
+    const normal = first.getAttribute("d");
+    assert.match(normal, /^M100 0\.5C/);
+    c.handle.goTo(0);
+    assert.equal(first.getAttribute("d"), "M100 1C115 1 115 1 130 1H229V39H130C115 39 115 19 100 19H1V1Z");
+    assert.deepEqual(c.activeBands(), ["0"]);
+    assert.deepEqual(stable(), before);
+    c.handle.goTo(1);
+    assert.equal(last.getAttribute("d"), "M100 41C115 41 115 61 130 61H229V78H130C115 78 115 79 100 79H1V41Z");
+    assert.equal(first.getAttribute("d"), normal);
+    assert.deepEqual(c.activeBands(), ["1"]);
+    assert.deepEqual(stable(), before);
+    assert.equal(env.win.scrollY, 0);
+    paths.forEach((path, i) => assert.equal(c.container.byTag("path")[i], path));
   });
 });
 
@@ -310,7 +356,7 @@ test("the first mount waits for the attach, then draws from the first observed s
     env.attached = true;
     assert.ok(env.fireGeometry(c.columns()[0]) >= 1);
     assert.equal(c.paths().length, 3);
-    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 30 100");
+    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 230 100");
     // The comparison is in its container before it is measured.
     assert.equal(c.container.children[0].byClass("gr-split").length, 1);
   });
@@ -319,35 +365,39 @@ test("the first mount waits for the attach, then draws from the first observed s
 test("wrapping, late fonts, gap width and hiding re-measure the bands", () => {
   withEnv((env) => {
     const c = open(env, ["a\nb\nc\n", "a\nB\nc\n"]);
-    const d = () => c.paths().map((p) => p.getAttribute("d"));
-    assert.deepEqual(d(), ["M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z"]);
+    const [path] = c.paths();
+    const [fill] = c.fills();
+    const original = path.getAttribute("d");
     env.lh = 30;
     assert.ok(env.fireGeometry(c.columns()[0]) >= 1, "the old column is observed");
-    assert.deepEqual(d(), ["M0 30C15 30 15 30 30 30L30 60C15 60 15 60 0 60Z"]);
-    env.lh = 40;
+    assert.match(path.getAttribute("d"), /^M100 30\.5C.*H229\.5V59\.5H130/);
+    env.newLineHeight = 40;
     assert.ok(env.fireGeometry(c.columns()[1]) >= 1, "the new column is observed");
-    assert.deepEqual(d(), ["M0 40C15 40 15 40 30 40L30 80C15 80 15 80 0 80Z"]);
-    env.lh = 20;
+    assert.match(path.getAttribute("d"), /^M100 30\.5C115 30\.5 115 40\.5 130 40\.5H229\.5V79\.5H130/);
+    assert.equal(c.markers().length, 0, "a wrapped pair has no opposite line");
+    env.newLineHeight = env.lh = 20;
     assert.equal(env.doc.fonts.handlers.size, 1);
     env.fontEvent();
-    assert.deepEqual(d(), ["M0 20C15 20 15 20 30 20L30 40C15 40 15 40 0 40Z"]);
-    env.width = 50;
+    assert.equal(path.getAttribute("d"), original);
+    env.gap = 50.5;
     assert.ok(env.fireGeometry(c.container.byClass("gr-gap")[0]) >= 1, "the gap is observed");
-    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 50 100");
-    assert.equal(d()[0], "M0 20C25 20 25 20 50 20L50 40C25 40 25 40 0 40Z");
-    env.width = 0;
+    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 250.5 100");
+    assert.equal(path.getAttribute("d"), "M100 20.5C125.25 20.5 125.25 20.5 150.5 20.5H250V39.5H150.5C125.25 39.5 125.25 39.5 100 39.5H0.5V20.5Z");
+    assert.equal(fill.getAttribute("d"), "M100 20C125.25 20 125.25 20 150.5 20H151V40H150.5C125.25 40 125.25 40 100 40H99.5V20Z");
+    assert.equal(c.paths()[0], path);
+    assert.equal(c.fills()[0], fill);
     env.height = 0;
     env.fireGeometry(c.columns()[0]);
-    assert.deepEqual(d(), []);
-    env.width = 30;
+    assert.equal(c.container.byTag("path").length, 0);
+    env.gap = 30;
     env.height = 100;
     env.fireGeometry(c.columns()[0]);
-    assert.equal(d().length, 1);
+    assert.equal(c.paths().length, 1);
     // A window resize measures too.
-    env.lh = 30;
+    env.newLineHeight = env.lh = 30;
     env.win.fire("resize");
     env.flush();
-    assert.equal(d()[0], "M0 30C15 30 15 30 30 30L30 60C15 60 15 60 0 60Z");
+    assert.match(c.paths()[0].getAttribute("d"), /^M100 30\.5C.*H229\.5V59\.5H130/);
   });
 });
 
@@ -392,29 +442,38 @@ test("a small change in a 10,000-line comparison measures only its boundaries, a
   });
 });
 
-test("native scrolling holds the insertion and removal points at the center and keeps the bands attached", () => {
-  withEnv((env) => {
+test("scrolling keeps the perimeter and marker attached", () => {
+  for (const panel of [false, true]) withEnv((env) => {
     env.height = 340;
     env.win.innerHeight = 120;
-    const c = open(env, LONG);
+    const scroller = panel ? env.makeScroller(120, 0) : null;
+    const c = open(env, LONG, { scroller });
     const [addition, removal] = c.paths();
+    const [green, red] = c.markers();
+    const paths = c.container.byTag("path");
     const scroll = (y) => {
-      env.win.scrollY = y + env.top;
-      env.win.fire("scroll");
+      if (panel) scroller.scrollTop = y + env.top;
+      else env.win.scrollY = y + env.top;
+      (scroller || env.win).fire("scroll");
       env.flush();
     };
     assert.equal(c.body().style.height, "440px");
+    assert.equal(c.container.byTag("svg")[0].getAttribute("viewBox"), "0 0 230 440");
     const reads = env.lineReads;
     scroll(120);
-    assert.equal(addition.getAttribute("d"), "M0 180C15 180 15 100 30 100L30 220C15 220 15 180 0 180Z");
+    assert.equal(addition.getAttribute("d"), "M100.5 180C115 180 115 100.5 130 100.5H229.5V219.5H130C115 219.5 115 180 100.5 180Z");
+    assert.equal(green.getAttribute("d"), "M0 180.5H100");
+    assert.equal(c.fills()[0].getAttribute("d"), "M100 180C115 180 115 100 130 100H130.5V220H130C115 220 115 180 100 180Z");
     const oldInsertion = c.rows("old")[5];
     assert.equal(oldInsertion.getBoundingClientRect().top, 60);
     scroll(220);
-    assert.equal(removal.getAttribute("d"), "M0 240C15 240 15 280 30 280L30 280C15 280 15 340 0 340Z");
+    assert.equal(removal.getAttribute("d"), "M100 240.5C115 240.5 115 280 129.5 280C115 280 115 339.5 100 339.5H0.5V240.5Z");
+    assert.equal(red.getAttribute("d"), "M230 280.5H130");
     assert.equal(c.rows("new")[12].getBoundingClientRect().top, 60);
     scroll(120);
     assert.equal(oldInsertion.getBoundingClientRect().top, 60, "the reverse scroll returns to the same point");
-    assert.deepEqual(c.paths(), [addition, removal], "scrolling reuses the paths");
+    assert.equal(green.getAttribute("d"), "M0 180.5H100");
+    paths.forEach((path, i) => assert.equal(c.container.byTag("path")[i], path));
     assert.equal(env.lineReads, reads + 3, "only the test reads rows during a scroll");
     scroll(320);
     assert.equal(c.rows("old").at(-1).getBoundingClientRect().bottom, 120);

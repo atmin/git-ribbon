@@ -108,33 +108,48 @@ func TestStyles(t *testing.T) {
 	if regexp.MustCompile(`\.gr-word[^{}]*\{[^}]*(text-decoration|text-underline|outline:)`).MatchString(normal) {
 		t.Error("ordinary word marks should use only their background")
 	}
-	// The connectors take their fill and stroke from the same variables, so they follow the theme.
-	for _, kind := range []string{"add", "del", "change"} {
-		band := regexp.MustCompile(`\.gr-band-` + kind + `\s*\{[^}]*fill: var\(--gr-(add|del|chg)\);[^}]*stroke: var\(--gr-(add|del|chg)-stroke\)`)
-		if !band.MatchString(css) {
-			t.Errorf(".gr-band-%s lacks a themed fill and stroke", kind)
+	// Split has a full-width overlay. No gap border or row stripe cuts
+	// through a change. Only the perimeter and its opposite line take strokes.
+	checkRule := func(sheet, selector string, properties ...string) {
+		t.Helper()
+		rule := regexp.QuoteMeta(".gr-viewer "+selector) + `(?:, [^{}]+)?\s*\{[^}]*`
+		for _, property := range properties {
+			if !regexp.MustCompile(rule + regexp.QuoteMeta(property+";")).MatchString(sheet) {
+				t.Errorf("%s lacks %q", selector, property)
+			}
 		}
 	}
-	for _, want := range []string{".gr-viewer .gr-bands", "pointer-events: none", ".gr-viewer .gr-band.gr-active", ".gr-viewer .gr-line.gr-active", ".gr-viewer .gr-focus:focus-visible", ".gr-viewer .gr-end { height: 0", ".gr-viewer .gr-urow.gr-active"} {
-		if !strings.Contains(css, want) {
-			t.Errorf("viewer.css lacks %q", want)
+	checkRule(normal, ".gr-body", "position: relative", "isolation: isolate")
+	checkRule(normal, ".gr-gap", "background: var(--gr-gap)")
+	if regexp.MustCompile(`\.gr-gap\s*\{[^}]*(border|outline)`).MatchString(css) || strings.Contains(css, ".gr-line.gr-active") {
+		t.Error("Split has internal borders or active stripes")
+	}
+	checkRule(normal, ".gr-bands", "position: absolute", "inset: 0", "z-index: 1", "pointer-events: none")
+	checkRule(normal, ".gr-fill", "stroke: none")
+	checkRule(normal, ".gr-band", "fill: none", "stroke-width: 1px", "stroke-linejoin: round")
+	checkRule(normal, ".gr-anchor", "fill: none", "stroke-width: 1px", "stroke-linecap: butt")
+	for _, kind := range []struct{ name, color string }{{"change", "chg"}, {"add", "add"}, {"del", "del"}} {
+		checkRule(normal, ".gr-fill-"+kind.name, "fill: var(--gr-"+kind.color+")")
+		stroke := "stroke: var(--gr-" + kind.color + "-stroke)"
+		checkRule(normal, ".gr-band-"+kind.name, stroke)
+		if kind.name != "change" {
+			checkRule(normal, ".gr-anchor-"+kind.name, stroke)
 		}
 	}
-	// A long change has a continuous gutter mark, even when a row wraps.
-	for _, row := range []string{".gr-line.gr-active", ".gr-urow.gr-active"} {
-		rule := regexp.QuoteMeta(row) + `[^{}]*\{[^}]*`
-		if !regexp.MustCompile(rule + `box-shadow: inset [23]px 0 0 var\(--gr-active\)`).MatchString(css) {
-			t.Errorf("%s lacks a themed gutter mark", row)
-		}
-		if regexp.MustCompile(rule + `(outline|border):`).MatchString(css) {
-			t.Errorf("%s draws horizontal lines between active rows", row)
-		}
-		// Forced colors suppress box shadows. Keep the system highlight outside the row layout.
-		mark := regexp.QuoteMeta(row+"::before") + `[^{}]*\{[^}]*position: absolute;[^}]*background: Highlight;`
-		if !regexp.MustCompile(mark).MatchString(forced) {
-			t.Errorf("%s lacks a gutter mark in forced colors", row)
-		}
+	checkRule(normal, ".gr-band.gr-active", "stroke: var(--gr-active)", "stroke-width: 2px")
+	checkRule(forced, ".gr-bands", "forced-color-adjust: none")
+	checkRule(forced, ".gr-fill", "fill: Canvas")
+	checkRule(forced, ".gr-band", "stroke: CanvasText")
+	checkRule(forced, ".gr-anchor", "stroke: CanvasText")
+	checkRule(forced, ".gr-band.gr-active", "stroke: Highlight")
+	checkRule(normal, ".gr-focus:focus-visible", "outline: 2px solid var(--gr-active)")
+	checkRule(normal, ".gr-end", "height: 0")
+	// Unified still uses a continuous gutter mark, even when a row wraps.
+	checkRule(normal, ".gr-urow.gr-active", "box-shadow: inset 3px 0 0 var(--gr-active)")
+	if regexp.MustCompile(`\.gr-urow\.gr-active\s*\{[^}]*(outline|border):`).MatchString(css) {
+		t.Error("Unified draws horizontal lines between active rows")
 	}
+	checkRule(forced, ".gr-urow.gr-active::before", "position: absolute", "background: Highlight")
 	// Signs and numbers come from data attributes and stay out of selection.
 	for _, want := range []string{"content: attr(data-n)", "content: attr(data-sign)"} {
 		if !strings.Contains(css, want) {
