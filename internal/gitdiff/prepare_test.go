@@ -269,7 +269,7 @@ func TestPrepare(t *testing.T) {
 		}
 	})
 
-	t.Run("unsupported inputs get a distinct result", func(t *testing.T) {
+	t.Run("files without visible changes get summaries", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("base", map[string]string{
 			"bin.dat": "a\x00b\n", "latin.txt": "caf\xe9\n", "plain.txt": "x\n", "was.txt": "y\n",
@@ -304,8 +304,8 @@ func TestPrepare(t *testing.T) {
 			if !ok {
 				t.Fatalf("no result for %s: %v", name, got)
 			}
-			if p.Record != nil || p.Unsupported == "" {
-				t.Errorf("%s: %+v, want an unsupported result", name, p.Prepared)
+			if p.Record != nil || p.Excerpt != nil || p.Info.Reason == "" {
+				t.Errorf("%s: %+v, want a summary", name, p.Prepared)
 			}
 		}
 		if got["plain.txt"].Record == nil {
@@ -317,7 +317,7 @@ func TestPrepare(t *testing.T) {
 		}
 	})
 
-	t.Run("a type change is unsupported until summaries exist", func(t *testing.T) {
+	t.Run("a type change has one summary", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("base", map[string]string{"f.txt": "a\n", "t": "target\n"})
 		if err := os.Remove(filepath.Join(r.Dir, "f.txt")); err != nil {
@@ -327,7 +327,7 @@ func TestPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := prepareAll(t, r.scope())
-		if len(got) != 1 || got[0].Status != 'T' || got[0].Record != nil || got[0].Unsupported == "" {
+		if len(got) != 1 || got[0].Status != 'T' || got[0].Info.Kind != "summary" || got[0].Info.Reason != ReasonTypeChange {
 			t.Fatalf("got %+v", got)
 		}
 	})
@@ -339,7 +339,7 @@ func TestPrepare(t *testing.T) {
 		// The original fits at the limit. One inserted line makes the new side too long.
 		r.write("h.txt", many+"x\n")
 		got := prepareAll(t, r.scope())
-		if len(got) != 1 || got[0].Record != nil || got[0].Unsupported == "" {
+		if len(got) != 1 || got[0].Excerpt == nil || got[0].Info.Reason != ReasonResultSize {
 			t.Fatalf("got %+v", got)
 		}
 		// Replacing one line keeps both sides at the limit.
@@ -366,10 +366,10 @@ func TestPrepare(t *testing.T) {
 				t.Fatalf("got %+v", got)
 			}
 			if want && got[0].Record == nil {
-				t.Fatalf("want a record, got %q", got[0].Unsupported)
+				t.Fatalf("want a record, got %q", got[0].Info.Reason)
 			}
-			if !want && (got[0].Record != nil || got[0].Unsupported == "") {
-				t.Fatalf("want unsupported, got %+v", got[0])
+			if !want && (got[0].Record != nil || got[0].Info.Reason == "") {
+				t.Fatalf("want reduced context or a summary, got %+v", got[0])
 			}
 		}
 		for _, n := range []int{MaxSideLines, MaxSideLines + 1} {
@@ -428,7 +428,7 @@ func TestPrepareMismatch(t *testing.T) {
 		{"crlf differs", "a\r\nb\r\n", "@@ -1 +1 @@\n-a\n+z\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := buildEdits(c.original, hunks(t, c.patch))
+			_, err := buildEdits(c.original, hunks(t, c.patch), 1)
 			if !errors.Is(err, ErrMismatch) {
 				t.Fatalf("got %v, want ErrMismatch", err)
 			}

@@ -7,19 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"unicode/utf8"
-)
-
-// Reasons that Prepare gives when it returns no record. Step 9 turns them into
-// excerpts and summaries.
-const (
-	ReasonBinary       = "binary content"
-	ReasonNotUTF8      = "the text is not valid UTF-8"
-	ReasonLink         = "a symbolic link or submodule"
-	ReasonTypeChange   = "the file type changed"
-	ReasonNoTextChange = "no changed lines"
-	ReasonOriginalSize = "the original is larger than the limit"
-	ReasonResultSize   = "a side is larger than the limit"
 )
 
 // Edit is one change of a Record: Keep lines stay, Remove lines go and Insert
@@ -43,73 +30,48 @@ type Record struct {
 	Edits    []Edit `json:"edits"`
 }
 
-// Prepared is the result of Prepare. Exactly one field is set: Record for text
-// that the viewer can show in full, or Unsupported with one of the reasons above.
+// Prepared holds a file's metadata and at most one text record. A summary
+// has neither a Record nor an Excerpt.
 type Prepared struct {
-	Record      *Record
-	Unsupported string
+	Info    FileInfo
+	Record  *Record
+	Excerpt *ExcerptRecord
 }
 
-// Prepare reads the sections of f and builds its record. The old side comes from
-// the blob that the raw record names, fetched by ID after checking its size.
-// The new side is never read: its text is the inserted lines of the patch.
-// An addition has an empty original and a deletion removes every line.
-// Binary, link, type-change and over-limit input, or text that is not valid
-// UTF-8, returns an Unsupported result and no error. A patch that disagrees
-// with the original is an error wrapping ErrMismatch.
+// Prepare consumes every section of f, including both parts of a type change.
+// Next drains skipped bodies. Only regular files have text to compare.
 func Prepare(ctx context.Context, s Scope, f *File) (Prepared, error) {
-	none := func(reason string) (Prepared, error) { return Prepared{Unsupported: reason}, nil }
-	if f.Status == 'T' {
-		return none(ReasonTypeChange)
+	var hunks Hunks
+	switch {
+	case f.Status == 'T':
+		hunks.Unsupported = ReasonTypeChange
+	case f.OldMode == "120000" || f.NewMode == "120000":
+		hunks.Unsupported = ReasonLink
+	case f.OldMode == "160000" || f.NewMode == "160000":
+		hunks.Unsupported = ReasonSubmodule
 	}
-	if isLink(f.OldMode) || isLink(f.NewMode) {
-		return none(ReasonLink)
-	}
-	var all []Hunk
 	for {
 		sec, err := f.Next()
 		if err == io.EOF {
-			break
+			return Classify(ctx, s.Runner, f, hunks)
 		}
 		if err != nil {
 			return Prepared{}, err
 		}
+		if hunks.Unsupported != "" {
+			continue
+		}
 		if sec.Binary {
-			return none(ReasonBinary)
+			hunks.Unsupported = ReasonBinary
+			continue
 		}
 		h, err := ParseHunks(sec.Body)
 		if err != nil {
 			return Prepared{}, err
 		}
-		if h.Unsupported != "" {
-			return none(h.Unsupported)
-		}
-		all = append(all, h.List...)
+		hunks = *h
 	}
-	if len(all) == 0 {
-		return none(ReasonNoTextChange)
-	}
-
-	original := ""
-	if f.OldMode != "000000" {
-		var reason string
-		var err error
-		if original, reason, err = readOriginal(ctx, s.Runner, f.OldID); err != nil || reason != "" {
-			return Prepared{Unsupported: reason}, err
-		}
-	}
-	edits, err := buildEdits(original, all)
-	if err != nil {
-		return Prepared{}, fmt.Errorf("%w: %s", err, DisplayPath(f.NewPath))
-	}
-	rec := &Record{OldName: DisplayPath(f.OldPath), NewName: DisplayPath(f.NewPath), Original: original, Edits: edits}
-	if reason := checkResult(rec); reason != "" {
-		return none(reason)
-	}
-	return Prepared{Record: rec}, nil
 }
-
-func isLink(mode string) bool { return mode == "120000" || mode == "160000" }
 
 // readOriginal fetches a blob by its full ID. It reads the size first and never
 // fetches a body over the limits.
@@ -135,8 +97,8 @@ func readOriginal(ctx context.Context, r Runner, id string) (text, reason string
 	if len(body) != size {
 		return "", "", fmt.Errorf("object %s has %d bytes, expected %d", id, len(body), size)
 	}
-	if !utf8.Valid(body) {
-		return "", ReasonNotUTF8, nil
+	if reason := textReason(body); reason != "" {
+		return "", reason, nil
 	}
 	if sideLines(string(body)) > MaxSideLines {
 		return "", ReasonOriginalSize, nil
@@ -147,15 +109,9 @@ func readOriginal(ctx context.Context, r Runner, id string) (text, reason string
 // sideLines counts one line plus each LF, as the viewer does.
 func sideLines(text string) int { return 1 + strings.Count(text, "\n") }
 
-// checkResult applies the limits to both sides of a record and checks that the
-// inserted text is valid UTF-8, since JSON cannot hold anything else.
+// checkResult counts the new side without storing it.
 func checkResult(rec *Record) string {
 	newBytes, newLines := len(rec.Original), sideLines(rec.Original)
-	for _, e := range rec.Edits {
-		if !utf8.ValidString(e.Insert) {
-			return ReasonNotUTF8
-		}
-	}
 	oldLines := splitKeep(rec.Original)
 	at := 0
 	for _, e := range rec.Edits {
@@ -185,7 +141,8 @@ func splitKeep(text string) []string {
 // buildEdits turns hunks into the edits of a record and checks every removed and
 // context row against the original, including its line end. Adjacent changed
 // rows form one edit, also across hunks that touch.
-func buildEdits(original string, hunks []Hunk) ([]Edit, error) {
+// start is the first old line of the full text or excerpt.
+func buildEdits(original string, hunks []Hunk, start int) ([]Edit, error) {
 	lines := splitKeep(original)
 	edits := []Edit{}
 	var cur *Edit
@@ -203,7 +160,7 @@ func buildEdits(original string, hunks []Hunk) ([]Edit, error) {
 		consumed = at
 	}
 	for _, h := range hunks {
-		if first := h.OldFirst() - 1; first != at {
+		if first := h.OldFirst() - start; first != at {
 			closeEdit()
 			if first > len(lines) {
 				return nil, fmt.Errorf("%w: hunk at old line %d passes the end of the original", ErrMismatch, h.OldStart)

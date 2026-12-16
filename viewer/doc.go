@@ -50,4 +50,50 @@
 // A handle of mount gives goTo, an active-change callback and side-aware line lookup in both views of prepared input.
 // Raw input supports them in the split view only. The default Up and Down keys of the viewer work in the split view
 // only; a report that wants them in both views sets keys to false and owns them. lineAt takes whole line numbers only.
+//
+// # Numbered excerpts
+//
+// A host can supply excerpts when either side exceeds the limits for full text.
+// The viewer shows these excerpts in Unified and labels the reduced context.
+//
+//	{
+//	  "oldName": "a/path.txt",
+//	  "newName": "b/path.txt",
+//	  "reason": "the original is larger than the limit",
+//	  "excerpts": [
+//	    {"oldStart": 97, "oldCount": 2, "newStart": 97, "newCount": 3,
+//	     "original": "context\nold\n", "edits": [[1, 1, "new\nextra\n"]]},
+//	    {"oldStart": 120, "oldCount": 1, "newStart": 121, "newCount": 0,
+//	     "original": "last", "edits": [[0, 1, ""]]}
+//	  ]
+//	}
+//
+// Each excerpt uses the prepared input rules within its own original and edits.
+// The starts are one-based line numbers. An empty side starts where the next line
+// would appear. The counts give the actual rows on each side, without an extra
+// row for a final LF. Each excerpt contains at least one edit. The record has
+// at least one excerpt and has no raw texts or top-level original or edits.
+//
+// The first starts agree. Consecutive excerpts omit the same positive number of
+// lines on each side. The viewer marks these gaps and any omitted prefix. It
+// never assigns addresses to omitted lines. The host may lack the total length
+// of the file. The last visible row need not end the file.
+//
+// # Summaries
+//
+// The host shows a summary directly, without calling mount. A summary has no
+// source text or change targets. The same metadata describes every file.
+//
+//	{
+//	  "ordinal": 0, "kind": "summary", "status": "M",
+//	  "oldName": "path.bin", "newName": "path.bin",
+//	  "oldMode": "100644", "newMode": "100644",
+//	  "counts": null, "changes": 0, "reason": "binary content"
+//	}
+//
+// The ordinal is zero-based. The kind is "full", "excerpt" or "summary".
+// A reason explains every excerpt or summary. Counts are null when unavailable,
+// or an object with integer additions and removals, including known zeros.
+// Only visible runs contribute to changes. Status and both modes remain available
+// even when the file also has text changes.
 package viewer
