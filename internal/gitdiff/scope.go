@@ -32,6 +32,8 @@ type Scope struct {
 	// Root is the absolute top of the working tree. Runner runs from there.
 	Root   string
 	Runner Runner
+	// TempDir holds the private index copy. An empty value uses os.TempDir.
+	TempDir string
 	// Left is a commit ID, or the empty tree when LeftEmpty is set.
 	Left      string
 	LeftEmpty bool

@@ -88,7 +88,7 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 	if s.Form == Working {
 		// `git diff` against the working tree refreshes stat data in the index
 		// even with GIT_OPTIONAL_LOCKS=0. Let it refresh a private copy.
-		cleanup, err := privateIndex(ctx, &runner)
+		cleanup, err := privateIndex(ctx, &runner, s.TempDir)
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 
 // privateIndex points r at a temporary copy of the index. A repository with no
 // index file is left alone, since there is nothing for Git to refresh.
-func privateIndex(ctx context.Context, r *Runner) (cleanup func(), err error) {
+func privateIndex(ctx context.Context, r *Runner, tempDir string) (cleanup func(), err error) {
 	out, err := r.Output(ctx, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func privateIndex(ctx context.Context, r *Runner) (cleanup func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", "git-ribbon-index-")
+	dir, err := os.MkdirTemp(tempDir, "git-ribbon-index-")
 	if err != nil {
 		return nil, err
 	}
