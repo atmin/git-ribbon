@@ -66,7 +66,7 @@ func Write(w io.Writer, scope gitdiff.Scope, files Files) (int64, error) {
 	script := string(js) + "\n" + prismJS + "\n" + commentsJS + "\n" + imagesJS + "\n" + pageJS +
 		"\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, reportImages);\n"
 	policy := "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
-		"style-src " + sourceHash(style) + "; script-src " + sourceHash(script)
+		"img-src blob:; style-src " + sourceHash(style) + "; script-src " + sourceHash(script)
 	d := documentWriter{w: w}
 	// The first compressed record starts the document. For a comparison of
 	// summaries alone, the index is the first data element.

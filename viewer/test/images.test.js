@@ -1,0 +1,428 @@
+// Image previews run against doubles for the decoder, the blob URLs and the canvas.
+// Real rendering is checked in a browser. The fixture comes from internal/report/pack_test.go.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createFileLoader, decodeIndex } from "../../internal/report/page.js";
+import { reportImages } from "../../internal/report/images.js";
+import { fakeDom } from "./fake-dom.js";
+
+const packed = JSON.parse(readFileSync(new URL("./images.json", import.meta.url), "utf8"));
+const files = decodeIndex(packed.Index).files;
+const until = async (done) => {
+  for (let i = 0; i < 400 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(done(), "timed out");
+};
+
+// The decoded sizes follow the byte size of each fixture image: two PNGs and a GIF.
+function setup(t, sizes = { 86: [2, 2], 94: [3, 2], 43: [1, 1] }) {
+  const env = fakeDom();
+  const log = {
+    sizes, created: 0, closed: 0, calls: [], draws: 0, context: true, decoder: null, minted: 0, urls: new Set(), types: [],
+    canvases: [], drawError: false, failUrlAt: 0,
+    bitmap(width, height) {
+      log.created++;
+      return { width, height, close: () => log.closed++ };
+    },
+  };
+  const create = env.doc.createElement;
+  env.doc.createElement = (tag) => {
+    const el = create(tag);
+    if (tag === "canvas") {
+      log.canvases.push(el);
+      el.getContext = () => log.context ? { drawImage: () => { if (log.drawError) throw new Error("draw failed"); log.draws++; } } : null;
+    }
+    return el;
+  };
+  const restores = [];
+  const swap = (target, key, value) => {
+    const saved = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { value, configurable: true, writable: true });
+    restores.push(() => saved ? Object.defineProperty(target, key, saved) : delete target[key]);
+  };
+  swap(globalThis, "document", env.doc);
+  swap(globalThis, "createImageBitmap", async (blob, options) => {
+    log.calls.push({ type: blob.type, options });
+    return log.decoder ? log.decoder(blob) : log.bitmap(...log.sizes[blob.size]);
+  });
+  swap(URL, "createObjectURL", (blob) => {
+    if (log.minted + 1 === log.failUrlAt) throw new Error("no more addresses");
+    const href = `blob:fake/${++log.minted}`;
+    log.urls.add(href);
+    log.types.push(blob.type);
+    return href;
+  });
+  swap(URL, "revokeObjectURL", (href) => log.urls.delete(href));
+  t.after(() => {
+    restores.reverse().forEach((restore) => restore());
+    env.restore();
+  });
+  return { env, log };
+}
+
+const load = async (ordinal) => ({
+  record: await reportImages.inflate(packed.Records[ordinal], files[ordinal]),
+  info: structuredClone(files[ordinal]),
+});
+const mounted = async (ordinal, container) => {
+  const { record, info } = await load(ordinal);
+  const handle = await reportImages.mount(record, info);
+  handle.attach(container);
+  return handle;
+};
+const button = (c, label) => c.byTag("button").find((b) => b.textContent === label);
+const captions = (c) => c.byClass("ribbon-image-figure").map((f) => [f.byClass("ribbon-image-label")[0].textContent, f.byClass("ribbon-image-meta")[0].textContent]);
+const balanced = (log, env) => assert.deepEqual([log.closed, log.urls.size, env.live().length], [log.created, 0, 0]);
+
+// Two animated GIF sides, and a pair with one animated GIF and one PNG.
+async function animatedPairs() {
+  const gif = await load(1);
+  const pair = await load(0);
+  const side = { ...gif.info.binary.new, frames: 3 };
+  return {
+    both: { record: { ...gif.record, old: gif.record.new }, info: { ...gif.info, binary: { old: side, new: side } } },
+    mixed: { record: { ...pair.record, old: gif.record.new }, info: { ...pair.info, binary: { old: side, new: pair.info.binary.new } } },
+    still: gif,
+  };
+}
+
+test("a pair draws a poster for each side with labels, sizes and Both first", async (t) => {
+  const { env, log } = setup(t);
+  const c = env.container();
+  const { record, info } = await load(0);
+  const handle = await reportImages.mount(record, info);
+  assert.deepEqual([handle.changes, c.children.length], [1, 0]);
+  handle.attach(c);
+  assert.deepEqual(captions(c), [["− Old", "2 × 2 px · 86 bytes"], ["+ New", "3 × 2 px · 94 bytes"]]);
+  assert.deepEqual(c.byTag("canvas").map((k) => [k.width, k.height]), [[2, 2], [3, 2]]);
+  const png = { type: "image/png", options: { imageOrientation: "from-image" } };
+  assert.deepEqual([log.calls, log.created, log.closed, log.draws], [[png, png], 2, 2, 2]);
+  assert.deepEqual([handle.view, c.byClass("ribbon-image-off").length, c.byTag("button").map((b) => b.textContent)], ["both", 0, ["Both", "Old", "New"]]);
+  assert.equal(button(c, "Both").getAttribute("aria-pressed"), "true");
+  handle.dispose();
+  balanced(log, env);
+});
+
+test("sizes are human readable and an oriented image keeps its decoded size", async (t) => {
+  const { env, log } = setup(t, { 86: [2, 2], 94: [2, 3] });
+  const { record, info } = await load(0);
+  for (const [size, text] of [[1, "1 byte"], [1023, "1023 bytes"], [1536, "1.5 KiB"], [2 * 1024 * 1024, "2 MiB"], [5242880, "5 MiB"]]) {
+    info.binary.old.size = size;
+    const c = env.container();
+    const handle = await reportImages.mount(record, info);
+    handle.attach(c);
+    assert.deepEqual(captions(c), [["− Old", `2 × 2 px · ${text}`], ["+ New", "2 × 3 px · 94 bytes"]]);
+    assert.deepEqual(c.byTag("canvas").map((k) => [k.width, k.height]), [[2, 2], [2, 3]]);
+    handle.dispose();
+  }
+  balanced(log, env);
+});
+
+test("a pair stacks below 720 pixels and one side has no selector and fills the pane", async (t) => {
+  const { env, log } = setup(t);
+  const wide = env.container(1000);
+  const pair = await mounted(0, wide);
+  const root = wide.byClass("ribbon-image")[0];
+  assert.equal(root.hasClass("ribbon-image-stacked"), false);
+  for (const [width, stacked] of [[719, true], [720, false], [320, true], [1200, false]]) {
+    env.resize(wide, width);
+    assert.equal(root.hasClass("ribbon-image-stacked"), stacked, String(width));
+  }
+  const narrow = env.container(500);
+  const other = await mounted(0, narrow);
+  assert.equal(narrow.byClass("ribbon-image")[0].hasClass("ribbon-image-stacked"), true);
+  pair.dispose();
+  other.dispose();
+
+  for (const [ordinal, caption] of [[1, ["+ New", "1 × 1 px · 43 bytes"]], [2, ["− Old", "2 × 2 px · 86 bytes"]]]) {
+    const c = env.container();
+    const handle = await mounted(ordinal, c);
+    assert.deepEqual(captions(c), [caption]);
+    assert.deepEqual([c.byClass("ribbon-image")[0].hasClass("ribbon-image-single"), c.byClass("ribbon-views").length, c.byClass("ribbon-image-off").length], [true, 0, 0]);
+    handle.setView("old");
+    handle.setView("new");
+    assert.equal(handle.view, "both");
+    handle.dispose();
+  }
+  balanced(log, env);
+});
+
+test("Old and New show one side and keep the canvases of both", async (t) => {
+  const { env, log } = setup(t);
+  const c = env.container();
+  const handle = await mounted(0, c);
+  const canvases = c.byTag("canvas");
+  const root = c.byClass("ribbon-image")[0];
+  const states = () => [handle.view, c.byClass("ribbon-image-figure").map((f) => f.hasClass("ribbon-image-off")), root.hasClass("ribbon-image-expanded"),
+    c.byClass("ribbon-image-view").filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent)];
+  button(c, "Old").click();
+  assert.deepEqual(states(), ["old", [false, true], true, ["Old"]]);
+  button(c, "New").click();
+  assert.deepEqual(states(), ["new", [true, false], true, ["New"]]);
+  handle.setView("sideways");
+  assert.equal(handle.view, "new");
+  button(c, "Both").click();
+  assert.deepEqual(states(), ["both", [false, false], false, ["Both"]]);
+  assert.ok(c.byTag("canvas").every((k, i) => k === canvases[i]) && canvases.length === 2);
+  assert.equal(log.calls.length, 2);
+  handle.dispose();
+});
+
+test("an unusable image fails locally and releases every resource", async (t) => {
+  const cases = [
+    ["a dimension mismatch", (s) => { s.log.sizes[94] = [5, 5]; }, /dimensions/i],
+    ["no canvas context", (s) => { s.log.context = false; }, /canvas/i],
+    ["a decoder that rejects", (s) => { s.log.decoder = async () => { throw new Error("cannot decode"); }; }, /cannot decode/],
+    ["no decoder", () => Object.defineProperty(globalThis, "createImageBitmap", { value: undefined, configurable: true }), /decode/i],
+  ];
+  for (const [name, arrange, pattern] of cases) {
+    await t.test(name, async (sub) => {
+      const s = setup(sub);
+      const { record, info } = await load(0);
+      arrange(s);
+      await assert.rejects(reportImages.mount(record, info), pattern);
+      balanced(s.log, s.env);
+      assert.equal(s.log.minted, 0);
+    });
+  }
+});
+
+test("a decode that finishes after the signal aborted closes its bitmap and shows nothing", async (t) => {
+  const { env, log } = setup(t);
+  const { record, info } = await load(0);
+  const gates = [];
+  log.decoder = () => new Promise((resolve) => gates.push(() => resolve(log.bitmap(2, 2))));
+  const abort = new AbortController();
+  const pending = reportImages.mount(record, info, abort.signal);
+  await until(() => gates.length === 1);
+  abort.abort();
+  gates[0]();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual([log.created, log.closed, log.calls.length], [1, 1, 1]);
+  await assert.rejects(reportImages.mount(record, info, AbortSignal.abort()), { name: "AbortError" });
+  assert.equal(log.calls.length, 1);
+  balanced(log, env);
+});
+
+test("Play starts every visible animated side at once and Stop restores the posters", async (t) => {
+  const { env, log } = setup(t);
+  const { both, mixed, still } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(both.record, both.info);
+  handle.attach(c);
+  assert.deepEqual(captions(c), [["− Old", "1 × 1 px · 43 bytes · 3 frames"], ["+ New", "1 × 1 px · 43 bytes · 3 frames"]]);
+  const posters = c.byTag("canvas");
+  assert.deepEqual([button(c, "Play").disabled, button(c, "Stop").disabled, handle.playing], [false, true, false]);
+
+  button(c, "Play").click();
+  const imgs = c.byTag("img");
+  assert.deepEqual([imgs.length, c.byTag("canvas").length, log.minted, log.types, handle.playing], [2, 0, 2, ["image/gif", "image/gif"], true]);
+  assert.ok(imgs.every((img) => log.urls.has(img.src)) && new Set(imgs.map((img) => img.src)).size === 2);
+  assert.deepEqual([button(c, "Play").disabled, button(c, "Stop").disabled], [true, false]);
+  button(c, "Stop").click();
+  assert.deepEqual([c.byTag("img").length, log.urls.size, handle.playing], [0, 0, false]);
+  assert.ok(c.byTag("canvas").every((k, i) => k === posters[i]) && c.byTag("canvas").length === 2);
+  assert.deepEqual([button(c, "Play").disabled, button(c, "Stop").disabled], [false, true]);
+
+  // A view change stops playback, and Play then covers the visible side alone.
+  handle.play();
+  handle.setView("old");
+  assert.deepEqual([c.byTag("img").length, log.urls.size, handle.playing], [0, 0, false]);
+  handle.play();
+  assert.deepEqual([c.byTag("img").length, log.urls.size], [1, 1]);
+  handle.stop();
+  handle.dispose();
+
+  // A still side keeps its canvas, and Play is unavailable when no animated side is visible.
+  const d = env.container();
+  const second = await reportImages.mount(mixed.record, mixed.info);
+  second.attach(d);
+  const stillCanvas = d.byTag("canvas")[1];
+  second.play();
+  assert.deepEqual([d.byTag("img").length, d.byTag("canvas")], [1, [stillCanvas]]);
+  second.setView("new");
+  assert.deepEqual([button(d, "Play").disabled, d.byTag("canvas")[1] === stillCanvas, d.byTag("img").length], [true, true, 0]);
+  second.setView("both");
+  second.dispose();
+
+  // A GIF of one frame has no animation to play.
+  const e = env.container();
+  const single = await reportImages.mount(still.record, still.info);
+  single.attach(e);
+  assert.deepEqual([e.byTag("button").length, e.byTag("img").length], [0, 0]);
+  single.play();
+  assert.equal(e.byTag("img").length, 0);
+  single.dispose();
+  assert.equal(log.calls.filter((call) => call.type === "image/gif").length, 4);
+  balanced(log, env);
+});
+
+test("a failed animation restores the posters and a late callback cannot stop a newer run", async (t) => {
+  const { env, log } = setup(t);
+  const { both } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(both.record, both.info);
+  handle.attach(c);
+  handle.play();
+  const first = c.byTag("img");
+  first[0].fire("error");
+  assert.deepEqual([c.byTag("img").length, c.byTag("canvas").length, log.urls.size, handle.playing], [0, 2, 0, false]);
+  assert.equal(c.byClass("ribbon-image-note")[0].textContent, "The animation could not play.");
+  handle.play();
+  assert.equal(c.byClass("ribbon-image-note")[0].textContent, "");
+  const second = c.byTag("img");
+  first[1].fire("error");
+  first[0].fire("error");
+  assert.deepEqual([handle.playing, second.every((img) => img.parent), log.urls.size], [true, true, 2]);
+  second[0].fire("error");
+  assert.deepEqual([handle.playing, log.urls.size], [false, 0]);
+  handle.dispose();
+  balanced(log, env);
+});
+
+test("a failed or aborted second decode, or a failed draw, releases the canvases already made", async (t) => {
+  const { log } = setup(t);
+  const { record, info } = await load(0);
+  const empty = () => assert.deepEqual(log.canvases.map((k) => [k.width, k.height]), log.canvases.map(() => [0, 0]));
+
+  log.decoder = (blob) => {
+    if (blob.size === 94) throw new Error("decode failed");
+    return log.bitmap(2, 2);
+  };
+  await assert.rejects(reportImages.mount(record, info), /decode failed/);
+  assert.deepEqual([log.canvases.length, log.closed], [1, 1]);
+  empty();
+
+  log.canvases.length = 0;
+  const controller = new AbortController();
+  log.decoder = (blob) => {
+    if (blob.size === 94) controller.abort();
+    return blob.size === 94 ? log.bitmap(3, 2) : log.bitmap(2, 2);
+  };
+  await assert.rejects(reportImages.mount(record, info, controller.signal), { name: "AbortError" });
+  assert.equal(log.canvases.length, 1);
+  empty();
+
+  log.canvases.length = 0;
+  log.decoder = null;
+  log.drawError = true;
+  await assert.rejects(reportImages.mount(record, info), /draw failed/);
+  assert.equal(log.canvases.length, 1);
+  empty();
+  assert.equal(log.created, log.closed);
+
+  log.canvases.length = 0;
+  log.context = false;
+  await assert.rejects(reportImages.mount(record, info), /cannot draw/);
+  empty();
+});
+
+test("a start failure of the second animation stops the first and restores both posters", async (t) => {
+  const { env, log } = setup(t);
+  const { both } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(both.record, both.info);
+  handle.attach(c);
+  log.failUrlAt = 2;
+  handle.play();
+  assert.deepEqual([handle.playing, c.byTag("img").length, c.byTag("canvas").length, log.urls.size], [false, 0, 2, 0]);
+  assert.deepEqual([button(c, "Play").disabled, button(c, "Stop").disabled], [false, true]);
+  assert.equal(c.byClass("ribbon-image-note")[0].textContent, "The animation could not play.");
+  log.failUrlAt = 0;
+  handle.play();
+  assert.deepEqual([handle.playing, c.byTag("img").length], [true, 2]);
+  handle.dispose();
+  balanced(log, env);
+});
+
+test("Play and Stop pass focus to each other only when one of them has it", async (t) => {
+  const { env, log } = setup(t);
+  const { mixed } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(mixed.record, mixed.info);
+  handle.attach(c);
+  const [play, stop] = [button(c, "Play"), button(c, "Stop")];
+  // As in a browser, disabling the focused button drops focus to the body at once.
+  for (const node of [play, stop]) {
+    let disabled = node.disabled;
+    Object.defineProperty(node, "disabled", {
+      get: () => disabled,
+      set(value) {
+        disabled = value;
+        if (value && env.doc.activeElement === node) env.doc.activeElement = null;
+      },
+    });
+  }
+
+  play.click();
+  assert.deepEqual([play.focused, stop.focused], [0, 0]);
+  stop.click();
+  assert.deepEqual([play.focused, stop.focused], [0, 0]);
+
+  env.doc.activeElement = play;
+  play.click();
+  assert.deepEqual([play.focused, stop.focused], [0, 1]);
+  env.doc.activeElement = stop;
+  stop.click();
+  assert.deepEqual([play.focused, stop.focused], [1, 1]);
+
+  env.doc.activeElement = play;
+  play.click();
+  const view = button(c, "New");
+  env.doc.activeElement = view;
+  view.click();
+  assert.deepEqual([play.disabled, stop.disabled, play.focused, stop.focused, view.focused], [true, true, 1, 2, 0]);
+  handle.dispose();
+  balanced(log, env);
+});
+
+test("disposal stops playback, disconnects the observer and ignores later calls", async (t) => {
+  const { env, log } = setup(t);
+  const { both } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(both.record, both.info);
+  handle.attach(c);
+  handle.play();
+  const imgs = c.byTag("img");
+  assert.equal(env.watching(c).length, 1);
+  handle.dispose();
+  assert.deepEqual([c.children.length, handle.changes, log.urls.size, env.live().length], [0, 0, 0, 0]);
+  handle.dispose();
+  handle.play();
+  handle.setView("old");
+  imgs[0].fire("error");
+  env.resize(c, 300);
+  assert.deepEqual([c.children.length, log.minted, log.urls.size], [0, 2, 0]);
+  // A handle disposed before it is attached never touches the page.
+  const late = await reportImages.mount(both.record, both.info);
+  late.dispose();
+  late.attach(c);
+  assert.deepEqual([c.children.length, env.live().length], [0, 0]);
+  balanced(log, env);
+});
+
+test("the loader attaches the real handle and replaces it without leaks, even when a decode is late", async (t) => {
+  const { env, log } = setup(t);
+  const c = env.container();
+  const loader = createFileLoader(c, { mount: () => assert.fail("a text mount ran"), read: (i) => packed.Records[i], images: reportImages });
+  const first = await loader.loadFile(files[0]);
+  assert.deepEqual([first.changes, c.byClass("ribbon-image").length, env.live().length], [1, 1, 1]);
+  assert.equal(await loader.loadFile(files[3]), null);
+  assert.deepEqual([first.changes, c.byClass("ribbon-image").length, c.textContent], [0, 0, "binary content"]);
+  balanced(log, env);
+
+  const gates = [];
+  log.decoder = () => new Promise((resolve) => gates.push((w, h) => resolve(log.bitmap(w, h))));
+  const stale = loader.loadFile(files[0]);
+  await until(() => gates.length === 1);
+  const current = loader.loadFile(files[2]);
+  await until(() => gates.length === 2);
+  gates[1](2, 2);
+  const handle = await current;
+  gates[0](2, 2);
+  assert.equal(await stale, null);
+  assert.deepEqual([handle.changes, c.byClass("ribbon-image").length, log.created, log.closed], [1, 1, 4, 4]);
+  loader.dispose();
+  assert.deepEqual([handle.changes, c.children.length], [0, 0]);
+  balanced(log, env);
+});

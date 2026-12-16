@@ -124,4 +124,214 @@ async function inflateImage(encoded, info, signal) {
   return checkImageRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)), info);
 }
 
-export const reportImages = { inflate: inflateImage };
+const imageMime = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+
+function imageByteText(n) {
+  if (n < 1024) return `${n} ${n === 1 ? "byte" : "bytes"}`;
+  const mebi = n >= 1024 * 1024;
+  return `${+(n / (mebi ? 1024 * 1024 : 1024)).toFixed(1)} ${mebi ? "MiB" : "KiB"}`;
+}
+
+// Draws one side on a canvas. The bitmap closes however this ends. Orientation
+// may swap the axes that the header reports.
+async function imageCanvas(bytes, side, signal) {
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: imageMime[side.format] }), { imageOrientation: "from-image" });
+  try {
+    signal?.throwIfAborted();
+    const { width, height } = bitmap;
+    if (!(width === side.width && height === side.height || width === side.height && height === side.width)) {
+      throw new Error("The decoded image has other dimensions than its header.");
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    try {
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("This browser cannot draw the image on a canvas.");
+      context.drawImage(bitmap, 0, 0);
+    } catch (err) {
+      canvas.width = canvas.height = 0;
+      throw err;
+    }
+    return canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
+// The handle is prepared off the page. Nothing joins the page before attach,
+// and dispose removes the element, the animations and their blob addresses.
+function imageHandle(sides) {
+  const make = (tag, name, ...kids) => {
+    const node = document.createElement(tag);
+    node.setAttribute("class", name);
+    node.append(...kids);
+    return node;
+  };
+  const button = (name, text, onClick) => {
+    const node = make("button", name, text);
+    node.setAttribute("type", "button");
+    node.addEventListener("click", onClick);
+    return node;
+  };
+  const root = make("div", sides.length === 1 ? "ribbon-image ribbon-image-single" : "ribbon-image");
+  const tools = make("div", "ribbon-image-tools");
+  const stage = make("div", "ribbon-image-stage");
+  const note = make("p", "ribbon-image-note");
+  note.setAttribute("role", "status");
+  for (const s of sides) {
+    const { width, height } = s.canvas;
+    const meta = [`${width} × ${height} px`, imageByteText(s.side.size)];
+    s.animated = s.side.format === "gif" && s.side.frames > 1;
+    if (s.animated) meta.push(`${s.side.frames} frames`);
+    s.canvas.setAttribute("role", "img");
+    s.canvas.setAttribute("aria-label", `${s.key === "old" ? "Old" : "New"} image, ${width} × ${height} pixels`);
+    s.frame = make("div", "ribbon-image-frame", s.canvas);
+    s.figure = make("figure", `ribbon-image-figure ribbon-image-${s.key}`,
+      make("figcaption", "ribbon-image-caption",
+        make("span", "ribbon-image-label", s.key === "old" ? "− Old" : "+ New"), make("span", "ribbon-image-meta", meta.join(" · "))),
+      s.frame);
+    stage.append(s.figure);
+  }
+
+  let view = "both";
+  let running = [];
+  let observer = null;
+  let attached = false;
+  let disposed = false;
+  const visible = (s) => view === "both" || view === s.key;
+  const animated = sides.filter((s) => s.animated);
+  const viewButtons = new Map();
+  let play = null;
+  let stop = null;
+
+  function sync() {
+    for (const s of sides) s.figure.classList.toggle("ribbon-image-off", !visible(s));
+    root.classList.toggle("ribbon-image-expanded", view !== "both");
+    for (const [name, node] of viewButtons) node.setAttribute("aria-pressed", String(name === view));
+    if (play) {
+      // Disabling the focused button drops focus at once, so read it first and hand it on.
+      const active = document.activeElement;
+      play.disabled = running.length > 0 || !animated.some(visible);
+      stop.disabled = running.length === 0;
+      const next = active === play ? stop : active === stop ? play : null;
+      if (next && active.disabled && !next.disabled) next.focus();
+    }
+  }
+
+  // Each run owns one native element and one blob address. A late event from
+  // a finished run finds its listener removed and its entry gone.
+  function stopAll() {
+    for (const run of running.splice(0)) {
+      run.img.removeEventListener("error", run.fail);
+      run.side.frame.replaceChildren(run.side.canvas);
+      URL.revokeObjectURL(run.href);
+    }
+    sync();
+  }
+
+  function playAll() {
+    if (disposed || running.length) return;
+    note.replaceChildren();
+    for (const side of animated.filter(visible)) {
+      let href = null;
+      const img = make("img", "ribbon-image-playing");
+      const run = { side, img, fail() {
+        if (!running.includes(run)) return;
+        stopAll();
+        note.replaceChildren("The animation could not play.");
+      } };
+      try {
+        href = URL.createObjectURL(new Blob([side.bytes], { type: imageMime.gif }));
+        run.href = href;
+        img.setAttribute("alt", "");
+        img.addEventListener("error", run.fail);
+        img.src = href;
+        side.frame.replaceChildren(img);
+        running.push(run);
+      } catch {
+        if (href) URL.revokeObjectURL(href);
+        side.frame.replaceChildren(side.canvas);
+        stopAll();
+        note.replaceChildren("The animation could not play.");
+        return;
+      }
+    }
+    sync();
+  }
+
+  function setView(next) {
+    if (disposed || sides.length < 2 || !["both", "old", "new"].includes(next)) return;
+    stopAll();
+    note.replaceChildren();
+    view = next;
+    sync();
+  }
+
+  function attach(container) {
+    if (disposed || attached) return;
+    attached = true;
+    container.append(root);
+    const layout = (width) => root.classList.toggle("ribbon-image-stacked", width < 720);
+    layout(container.clientWidth);
+    observer = new ResizeObserver((entries) => layout(entries[0].contentRect.width));
+    observer.observe(container);
+  }
+
+  function dispose() {
+    if (disposed) return;
+    stopAll();
+    disposed = true;
+    observer?.disconnect();
+    root.remove();
+    for (const s of sides) s.canvas.width = s.canvas.height = 0;
+    handle.changes = 0;
+  }
+
+  if (sides.length === 2) {
+    const group = make("div", "ribbon-views ribbon-image-views");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Image version");
+    for (const [name, text] of [["both", "Both"], ["old", "Old"], ["new", "New"]]) {
+      const node = button("ribbon-image-view", text, () => setView(name));
+      viewButtons.set(name, node);
+      group.append(node);
+    }
+    tools.append(group);
+  }
+  if (animated.length) {
+    play = button("ribbon-image-play", "Play", playAll);
+    stop = button("ribbon-image-stop", "Stop", stopAll);
+    tools.append(play, stop);
+  }
+  root.append(...(sides.length === 2 || animated.length ? [tools] : []), stage, note);
+  sync();
+
+  const handle = {
+    changes: 1,
+    get view() { return view; },
+    get playing() { return running.length > 0; },
+    setView, play: playAll, stop: stopAll, attach, dispose,
+  };
+  return handle;
+}
+
+async function mountImages(record, info, signal) {
+  if (typeof createImageBitmap !== "function") throw new Error("This browser cannot decode images.");
+  const sides = [];
+  try {
+    for (const key of ["old", "new"]) {
+      const side = info.binary[key];
+      if (!side) continue;
+      signal?.throwIfAborted();
+      sides.push({ key, side, bytes: record[key], canvas: await imageCanvas(record[key], side, signal) });
+    }
+    signal?.throwIfAborted();
+    return imageHandle(sides);
+  } catch (err) {
+    for (const s of sides) s.canvas.width = s.canvas.height = 0;
+    throw err;
+  }
+}
+
+export const reportImages = { inflate: inflateImage, mount: mountImages };

@@ -54,6 +54,10 @@ func TestWrite(t *testing.T) {
 			t.Errorf("missing %s in %s", directive, csp[1])
 		}
 	}
+	// Native GIF playback needs blob images and nothing else.
+	if !strings.Contains("; "+csp[1]+";", "; img-src blob:;") || strings.Count(csp[1], "img-src") != 1 {
+		t.Errorf("expected exactly img-src blob: in %s", csp[1])
+	}
 	const entry = "\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, reportImages);\n"
 	for _, asset := range []struct{ tag, start, name, host, tail string }{
 		{"style", "<style>", "viewer.css", "page.css", ""},
