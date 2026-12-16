@@ -342,6 +342,125 @@ export function fits(text) {
   return { lines, linesFit: lines <= maxLines, bytesFit };
 }
 
+// File names and token names can contain arbitrary strings. Neither map
+// inherits keys such as constructor or __proto__ from an object prototype.
+const syntaxExtensions = new Map(Object.entries({
+  sh: "bash", bash: "bash", zsh: "bash", go: "go", py: "python", rs: "rust",
+  js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript",
+  json: "json", yaml: "yaml", yml: "yaml", toml: "toml", html: "markup", xml: "markup",
+  svg: "markup", css: "css", md: "markdown", sql: "sql", diff: "diff", patch: "diff",
+}));
+
+function syntaxLanguage(name, text) {
+  const file = name.slice(name.lastIndexOf("/") + 1);
+  const dot = file.lastIndexOf(".");
+  const known = dot > 0 && syntaxExtensions.get(file.slice(dot + 1).toLowerCase());
+  if (known || !text.startsWith("#!")) return known;
+
+  // A cut-off executable might only start with a recognized name.
+  const match = /^#![ \t]*(?:\/usr\/bin\/env[ \t]+)?([^ \t\r\n]+)/.exec(text.slice(0, 256));
+  if (!match) return null;
+  if (match[0].length === 256 && text.length > 256 && !/[ \t\r\n]/.test(text[256])) return null;
+  const executable = match[1].slice(match[1].lastIndexOf("/") + 1);
+  if (["sh", "bash", "zsh"].includes(executable)) return "bash";
+  if (executable === "python" || executable === "python3") return "python";
+  return executable === "node" ? "javascript" : null;
+}
+
+const syntaxRoles = new Map(Object.entries({
+  keyword: "keyword", "class-name": "keyword", builtin: "keyword", tag: "keyword", atrule: "keyword", title: "keyword",
+  function: "function", "function-variable": "function", property: "function", "attr-name": "function", selector: "function", key: "function",
+  string: "string", char: "string", "attr-value": "string", url: "string", regex: "string",
+  number: "literal", boolean: "literal", constant: "literal", symbol: "literal",
+  comment: "comment", prolog: "comment", doctype: "comment",
+  inserted: "plain", deleted: "plain",
+}));
+
+// Traverse the nested stream in source order. Keep LF on the preceding
+// line just as splitLines does, even when CR and LF are separate tokens.
+function syntaxLines(text, tokens) {
+  const rows = [];
+  let row = [];
+  let offset = 0;
+  function append(piece, role) {
+    if (!text.startsWith(piece, offset)) return false;
+    offset += piece.length;
+    for (let start = 0; start < piece.length; ) {
+      const lf = piece.indexOf("\n", start);
+      const end = lf < 0 ? piece.length : lf + 1;
+      const part = piece.slice(start, end);
+      const last = row.at(-1);
+      if (last && last.role === role) last.text += part;
+      else row.push({ text: part, role });
+      if (lf >= 0) {
+        rows.push(row);
+        row = [];
+      }
+      start = end;
+    }
+    return true;
+  }
+
+  function visit(value, parent) {
+    if (typeof value === "string") return append(value, parent === "plain" ? null : parent);
+    if (Array.isArray(value)) {
+      for (const child of value) if (!visit(child, parent)) return false;
+      return true;
+    }
+    if (!value || typeof value !== "object") return false;
+    const { type, alias, content } = value;
+    if (typeof type !== "string") return false;
+    let role = syntaxRoles.get(type);
+    if (alias !== undefined) {
+      for (const name of Array.isArray(alias) ? alias : [alias]) {
+        if (typeof name !== "string") return false;
+        role ??= syntaxRoles.get(name);
+      }
+    }
+    // Diff marks inserted and deleted lines with aliases. No nested
+    // token can restore syntax coloring inside one of those lines.
+    return visit(content, parent === "plain" ? parent : role ?? parent);
+  }
+
+  if (!Array.isArray(tokens) || !visit(tokens, null) || offset !== text.length) return null;
+  if (row.length) rows.push(row);
+  return rows;
+}
+
+// Prism can take quadratic time on a long identifier in these grammars.
+// Count consecutive UTF-16 units once, including non-ASCII and dollar signs.
+function slowSyntaxInput(language, text) {
+  const limit = 4096;
+  if (text.length <= limit || !["javascript", "typescript", "markdown"].includes(language)) return false;
+  const part = /[\w$\u0080-\uffff]/;
+  let length = 0;
+  for (let i = 0; i < text.length; i++) {
+    length = part.test(text[i]) ? length + 1 : 0;
+    if (length > limit) return true;
+  }
+  return false;
+}
+
+// syntaxRuns returns one array of { text, role } runs per source line.
+// A null role uses ordinary text. A null result leaves the whole side plain.
+export function syntaxRuns(name, text, prism) {
+  if (!prism || typeof name !== "string" || typeof text !== "string") return null;
+  const language = syntaxLanguage(name, text);
+  if (!language) return null;
+  const { linesFit, bytesFit } = fits(text);
+  if (!linesFit || !bytesFit || slowSyntaxInput(language, text)) return null;
+  try {
+    const { languages } = prism;
+    if (!languages || !Object.hasOwn(languages, language) || typeof prism.tokenize !== "function") return null;
+    const grammar = languages[language];
+    if (!grammar || typeof grammar !== "object" || Array.isArray(grammar)) return null;
+    return syntaxLines(text, prism.tokenize(text, grammar));
+  } catch {
+    // A host tokenizer can fail on a single input.
+    return null;
+  }
+}
+
 // viewFor returns the view to show: "split" only when both texts fit, the width allows it and the reader chose it.
 export function viewFor({ fits, width, choice = "split" }) {
   return fits && width >= splitMinWidth && choice === "split" ? "split" : "unified";
