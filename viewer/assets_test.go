@@ -82,6 +82,32 @@ func TestStyles(t *testing.T) {
 			t.Errorf("%s needs a light and a dark value", name)
 		}
 	}
+	light, dark, _ := strings.Cut(css, "@media (prefers-color-scheme: dark)")
+	for _, fill := range []struct{ name, light, dark string }{
+		{"chg", "#fdf6e3", "#342e1d"},
+		{"add", "#ebf7ee", "#182e22"},
+		{"del", "#fceeed", "#362324"},
+		{"add-word", "#ccebd6", "#254e3b"},
+		{"del-word", "#f6d2cf", "#603335"},
+	} {
+		property := "--gr-" + fill.name + ": "
+		if !strings.Contains(light, property+fill.light+";") || !strings.Contains(dark, property+fill.dark+";") {
+			t.Errorf("unexpected light or dark fill for %s", fill.name)
+		}
+	}
+	normal, forced, _ := strings.Cut(css, "@media (forced-colors: active)")
+	for _, mark := range []struct{ kind, outline string }{{"del", "dotted"}, {"add", "solid"}} {
+		rule := `\.gr-word-` + mark.kind + `\s*\{[^}]*`
+		if !regexp.MustCompile(rule + `background: var\(--gr-` + mark.kind + `-word\)`).MatchString(normal) {
+			t.Errorf("missing phrase fill for %s", mark.kind)
+		}
+		if !regexp.MustCompile(rule + "outline: 1px " + mark.outline).MatchString(forced) {
+			t.Errorf("missing forced-color outline for %s", mark.kind)
+		}
+	}
+	if regexp.MustCompile(`\.gr-word[^{}]*\{[^}]*(text-decoration|text-underline|outline:)`).MatchString(normal) {
+		t.Error("ordinary word marks should use only their background")
+	}
 	// The connectors take their fill and stroke from the same variables, so they follow the theme.
 	for _, kind := range []string{"add", "del", "change"} {
 		band := regexp.MustCompile(`\.gr-band-` + kind + `\s*\{[^}]*fill: var\(--gr-(add|del|chg)\);[^}]*stroke: var\(--gr-(add|del|chg)-stroke\)`)
@@ -95,7 +121,6 @@ func TestStyles(t *testing.T) {
 		}
 	}
 	// A long change has a continuous gutter mark, even when a row wraps.
-	_, forced, _ := strings.Cut(css, "@media (forced-colors: active)")
 	for _, row := range []string{".gr-line.gr-active", ".gr-urow.gr-active"} {
 		rule := regexp.QuoteMeta(row) + `[^{}]*\{[^}]*`
 		if !regexp.MustCompile(rule + `box-shadow: inset [23]px 0 0 var\(--gr-active\)`).MatchString(css) {

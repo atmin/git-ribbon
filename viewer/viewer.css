@@ -6,11 +6,11 @@
   --gr-surface: #f6f6f4;
   --gr-muted: #66655f;
   --gr-border: #dddcd6;
-  --gr-add: #e3f6e8;
-  --gr-del: #fbe4e4;
-  --gr-chg: #fdf3d8;
-  --gr-add-word: #b4e8c1;
-  --gr-del-word: #f6b8b8;
+  --gr-add: #ebf7ee;
+  --gr-del: #fceeed;
+  --gr-chg: #fdf6e3;
+  --gr-add-word: #ccebd6;
+  --gr-del-word: #f6d2cf;
   --gr-add-stroke: #8fd3a2;
   --gr-del-stroke: #eba0a0;
   --gr-chg-stroke: #e6cf8a;
@@ -30,11 +30,11 @@
     --gr-surface: #181817;
     --gr-muted: #a3a29b;
     --gr-border: #2e2e2c;
-    --gr-add: #12301c;
-    --gr-del: #3a1616;
-    --gr-chg: #302a12;
-    --gr-add-word: #1f5c33;
-    --gr-del-word: #7a2626;
+    --gr-add: #182e22;
+    --gr-del: #362324;
+    --gr-chg: #342e1d;
+    --gr-add-word: #254e3b;
+    --gr-del-word: #603335;
     --gr-add-stroke: #2c7a46;
     --gr-del-stroke: #a24444;
     --gr-chg-stroke: #8c7a2c;
@@ -88,8 +88,8 @@
 .gr-viewer .gr-sign::before { content: attr(data-sign); white-space: pre; }
 .gr-viewer .gr-text { flex: 1; min-width: 0; padding-right: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .gr-viewer .gr-eof { align-self: center; margin-right: 10px; padding: 0 6px; border: 1px solid var(--gr-border); border-radius: 4px; color: var(--gr-muted); font-size: 11px; line-height: 1.4; }
-.gr-viewer .gr-word-del { background: var(--gr-del-word); border-radius: 2px; text-decoration: underline dotted; text-underline-offset: 2px; }
-.gr-viewer .gr-word-add { background: var(--gr-add-word); border-radius: 2px; text-decoration: underline solid; text-underline-offset: 2px; }
+.gr-viewer .gr-word-del { background: var(--gr-del-word); border-radius: 2px; }
+.gr-viewer .gr-word-add { background: var(--gr-add-word); border-radius: 2px; }
 
 .gr-viewer.gr-annotated .gr-line, .gr-viewer.gr-annotated .gr-urow { position: relative; }
 .gr-viewer .gr-action {

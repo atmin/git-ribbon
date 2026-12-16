@@ -223,6 +223,27 @@ test("changed lines carry word marks in text", () => {
   });
 });
 
+test("a changed phrase has one mark in raw Split", () => {
+  withDom((env) => {
+    const quote = (phrase) => 'test("' + phrase + '", () => {\n';
+    for (const gap of [" ", "\t", "\u00a0"]) {
+      const old = "stops" + gap + "after two attempts";
+      const next = "skips" + gap + "missing pages";
+      const c = env.container();
+      const h = mount(c, cmp(quote(old), quote(next)));
+      for (const [side, kind, phrase] of [["old", "del", old], ["new", "add", next]]) {
+        const [text] = h.lineAt(side, 1).byClass("gr-text");
+        assert.equal(h.rangeText(side, 1, 1), null);
+        assert.equal(text.textContent, quote(phrase).slice(0, -1));
+        assert.deepEqual(text.byClass("gr-word-" + kind).map((mark) => mark.textContent), [phrase]);
+      }
+      h.setView("unified");
+      assert.equal(c.byClass("gr-word").length, 0, "raw Unified keeps its patch");
+      h.dispose();
+    }
+  });
+});
+
 test("hostile names and text become text nodes and never markup or attributes", () => {
   withDom((env) => {
     const evil = `<img src=x onerror="alert(1)">"'</script>`;

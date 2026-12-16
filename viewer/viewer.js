@@ -355,18 +355,26 @@ function build(doc, tag, attrs, kids) {
   return e;
 }
 
-// textRuns returns the children of the text of a line: the line without its newline, with a span for each changed run.
+// textRuns displays the line without its final LF, with one span per changed phrase.
 // The kind is del or add. The runs are null for a line with no word marks.
 function textRuns(doc, line, runs, kind) {
   const body = line.endsWith("\n") ? line.slice(0, -1) : line;
   if (!runs) return [body];
   const out = [];
-  let left = body.length;
-  for (const run of runs) {
-    const text = run.text.slice(0, left);
-    left -= text.length;
-    if (text === "") continue;
+  let start = 0;
+  for (let i = 0; i < runs.length && start < body.length; i++) {
+    const run = runs[i];
+    let end = start + run.text.length;
+    // Runs alternate. A gap touching the final LF includes it in the same whitespace token.
+    while (run.changed && i + 2 < runs.length) {
+      const gap = runs[i + 1].text;
+      if (!/^[\t\p{Zs}]+$/u.test(gap)) break;
+      end += gap.length + runs[i + 2].text.length;
+      i += 2;
+    }
+    const text = body.slice(start, end);
     out.push(run.changed ? build(doc, "span", { class: `gr-word gr-word-${kind}` }, [text]) : text);
+    start = end;
   }
   return out;
 }

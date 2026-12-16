@@ -1,7 +1,7 @@
 // Tests of prepared input: the viewer shows edits that a host supplies and never compares the lines again.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { diffRows, mount, preparedLines } from "../viewer.js";
+import { diffRows, mount, preparedLines, wordBudget } from "../viewer.js";
 import { fakeDom } from "./fake-dom.js";
 
 function withDom(fn) {
@@ -207,6 +207,52 @@ test("newline-only changes and empty sides", () => {
     const k = env.container(500);
     mount(k, prep("a\nb\n", []));
     assert.deepEqual(urows(k).map(kindOf), ["same", "same"]);
+  });
+});
+
+test("a changed phrase has one mark in prepared Split and Unified", () => {
+  withDom((env) => {
+    function check(old, next, removed, added) {
+      const h = mount(env.container(), prep(old, [[0, 1, next]]));
+      for (const view of ["split", "unified"]) {
+        h.setView(view);
+        for (const [side, kind, line, expected] of [["old", "del", old, removed], ["new", "add", next, added]]) {
+          const [text] = h.lineAt(side, 1).byClass("gr-text");
+          assert.equal(text.textContent, line.endsWith("\n") ? line.slice(0, -1) : line);
+          assert.equal(h.rangeText(side, 1, 1), line);
+          assert.deepEqual(text.byClass("gr-word-" + kind).map((mark) => mark.textContent), expected, view + " " + JSON.stringify(line));
+        }
+      }
+      h.dispose();
+    }
+    const a = "café   θεός\t水\u00a0α\u2003fin";
+    const b = "crème   κόσμος\t雨\u00a0β\u2003début";
+    check("  " + a + "!\r\n", "  " + b + "!\r\n", [a], [b]);
+    check("old name", "new label", ["old name"], ["new label"]);
+    check("old name\n", "new label", ["old name"], ["new label"]);
+    check("old name", "new label\n", ["old name"], ["new label"]);
+    check("old name\r\n", "new label\n", ["old name\r"], ["new label"]);
+    check("old name\n", "new label\r\n", ["old name"], ["new label\r"]);
+    check("same  word\n", "same\tword\n", ["  "], ["\t"]);
+    for (const gap of [", ", " kept ", " \u0301", "\f", "\v", "\r", "\u2028", "\u2029", "\ufeff"]) {
+      check("left" + gap + "right\n", "up" + gap + "down\n", ["left", "right"], ["up", "down"]);
+    }
+  });
+});
+
+test("painting a phrase respects the shared word budget", () => {
+  withDom((env) => {
+    const long = "x ".repeat(wordBudget);
+    const old = long + "\nold name\n";
+    const next = "short\nnew label\n";
+    const c = env.container();
+    const h = mount(c, prep(old, [[0, 2, next]]));
+    for (const view of ["split", "unified"]) {
+      h.setView(view);
+      assert.equal(c.byClass("gr-word").length, 0);
+      assert.equal(h.rangeText("old", 1, 2), old);
+      assert.equal(h.rangeText("new", 1, 2), next);
+    }
   });
 });
 
