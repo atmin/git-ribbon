@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -30,9 +31,62 @@ type fileIndex struct {
 	Files []gitdiff.FileInfo `json:"files"`
 }
 
-// Pack emits one base64 gzip record per file with visible text. It returns the
-// base64 JSON index after the last file, or an empty string for no changes.
-// A summary needs only its entry in the index.
+// sidesOf says which sides, old and new, a status has. Any other status has no
+// entry and no binary metadata.
+var sidesOf = map[string][2]bool{"A": {false, true}, "D": {true, false}, "M": {true, true}, "R": {true, true}, "C": {true, true}}
+
+// sideMode accepts a regular file mode for a present side and 000000 for an absent one.
+func sideMode(mode string, present bool) bool {
+	if present {
+		return mode == "100644" || mode == "100755"
+	}
+	return mode == "000000"
+}
+
+// checkBinary validates the binary metadata and the image record of a file.
+// Only summaries and images carry metadata, and only images carry a record.
+func checkBinary(p gitdiff.Prepared) error {
+	info, b := p.Info, p.Info.Binary
+	if b == nil && info.Kind != "image" && p.Image == nil {
+		return nil
+	}
+	want, known := sidesOf[info.Status]
+	if b == nil || info.Kind != "summary" && info.Kind != "image" || info.Counts != nil || !known ||
+		!sideMode(info.OldMode, b.Old != nil) || !sideMode(info.NewMode, b.New != nil) ||
+		want != [2]bool{b.Old != nil, b.New != nil} {
+		return errors.New("invalid binary metadata")
+	}
+	sides := []struct {
+		meta *gitdiff.SideInfo
+		body []byte
+	}{{b.Old, nil}, {b.New, nil}}
+	if info.Kind == "image" {
+		if p.Image == nil || info.Counts != nil || info.Changes != 1 || info.Reason != "" ||
+			p.Image.Ordinal != info.Ordinal || p.Image.OldName != info.OldName || p.Image.NewName != info.NewName {
+			return errors.New("invalid image record")
+		}
+		sides[0].body, sides[1].body = p.Image.Old, p.Image.New
+	} else if p.Image != nil {
+		return errors.New("image record on a summary")
+	}
+	for _, s := range sides {
+		switch {
+		case s.meta == nil && len(s.body) > 0:
+			return errors.New("image bytes without a side")
+		case s.meta != nil && info.Kind == "image" && len(s.body) == 0:
+			return errors.New("image side without bytes")
+		case s.meta != nil:
+			if err := s.meta.Check(s.body); err != nil {
+				return fmt.Errorf("invalid binary side: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// Pack emits one base64 gzip record per file with visible text or an image
+// preview. It returns the base64 JSON index after the last file, or an empty
+// string for no changes. A summary needs only its entry in the index.
 func Pack(scope gitdiff.Scope, files Files, emit func(ordinal int, data string) error) (string, error) {
 	index := fileIndex{Scope: scopeInfo{
 		Title: scope.Title, Subject: scope.Subject, Left: scope.Left, Right: scope.Right,
@@ -54,9 +108,14 @@ func Pack(scope gitdiff.Scope, files Files, emit func(ordinal int, data string) 
 		if counts := info.Counts; counts != nil && (counts.Additions < 0 || counts.Removals < 0) {
 			return fmt.Errorf("negative line count for %s", info.NewName)
 		}
+		if err := checkBinary(p); err != nil {
+			return fmt.Errorf("%w for %s", err, info.NewName)
+		}
 		index.Files = append(index.Files, info)
 		var record any
 		switch {
+		case info.Kind == "image" && p.Image != nil && p.Record == nil && p.Excerpt == nil:
+			record = p.Image
 		case info.Kind == "summary" && p.Record == nil && p.Excerpt == nil:
 			return nil
 		case info.Kind == "full" && p.Record != nil && p.Excerpt == nil:

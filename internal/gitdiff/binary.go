@@ -61,6 +61,52 @@ func binarySources(ctx context.Context, s Scope, f *File, limit int64) (oldSide,
 	return oldSide, newSide, nil
 }
 
+// PrepareBinary turns a binary summary into an image preview when every present
+// side is a safe image. Any other binary summary gains the sides' sizes and
+// formats. Its reason names the failed side, except for an unknown format,
+// which keeps ReasonBinary. All other files pass unchanged.
+func PrepareBinary(ctx context.Context, s Scope, f *File, p Prepared) (Prepared, error) {
+	if p.Info.Kind != "summary" || p.Info.Reason != ReasonBinary {
+		return p, nil
+	}
+	oldSide, newSide, err := binarySources(ctx, s, f, maxSourceBytes)
+	if err != nil {
+		return Prepared{}, err
+	}
+	infos, side, reason := probeSides(&oldSide, &newSide)
+	info := p.Info
+	info.Counts = nil // Classify may have counted lines before it found binary content
+	info.Binary = &BinaryInfo{Old: sideInfo(oldSide, infos[0]), New: sideInfo(newSide, infos[1])}
+	switch reason {
+	case "":
+		info.Kind, info.Reason, info.Changes = "image", "", 1
+		return Prepared{Info: info, Image: &ImageRecord{
+			Ordinal: f.Ordinal, OldName: info.OldName, NewName: info.NewName, Old: oldSide.Data, New: newSide.Data,
+		}}, nil
+	case ReasonImageFormat:
+	default:
+		info.Reason = side + " side: " + reason
+	}
+	return Prepared{Info: info}, nil
+}
+
+// sideInfo describes a present side. Image fields stay only if they are valid,
+// so a side over the pixel limit keeps just its size.
+func sideInfo(b binarySide, img imageInfo) *SideInfo {
+	if !b.Present {
+		return nil
+	}
+	si := SideInfo{Format: img.Format, Width: img.Width, Height: img.Height, Frames: img.Frames}
+	if b.Size >= 0 {
+		size := b.Size // not &b.Size, which would keep the bytes of b alive
+		si.Size = &size
+	}
+	if si.Check(nil) != nil {
+		si = SideInfo{Size: si.Size}
+	}
+	return &si
+}
+
 func unreadable(reason string) (binarySide, error) {
 	return binarySide{Present: true, Size: -1, Reason: reason}, nil
 }

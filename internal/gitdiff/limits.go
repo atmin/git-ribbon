@@ -60,6 +60,24 @@ type FileInfo struct {
 	Counts  *Counts `json:"counts"`
 	Changes int     `json:"changes"`
 	Reason  string  `json:"reason,omitempty"`
+	// Binary describes the sides of a binary change. It has no bytes.
+	Binary *BinaryInfo `json:"binary,omitempty"`
+}
+
+// BinaryInfo describes both sides of a binary file. A nil side is absent.
+type BinaryInfo struct {
+	Old *SideInfo `json:"old"`
+	New *SideInfo `json:"new"`
+}
+
+// SideInfo is what is known of one present side. A nil Size is unknown, which
+// differs from zero. Format is empty unless the headers of an image were valid.
+type SideInfo struct {
+	Size   *int64 `json:"size,omitempty"`
+	Format string `json:"format,omitempty"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+	Frames int    `json:"frames,omitempty"`
 }
 
 // Counts holds changed line totals. A nil *Counts means they are unavailable.

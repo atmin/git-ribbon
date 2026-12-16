@@ -3,9 +3,12 @@ package gitdiff
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"slices"
 )
 
 // maxImagePixels is the most pixels of one side, inclusive.
@@ -58,22 +61,62 @@ func probeImage(data []byte) (imageInfo, string) {
 	return info, ""
 }
 
+// Check validates what a report may claim about a side. With data it also
+// requires that the bytes are an image that the claim describes exactly.
+func (s SideInfo) Check(data []byte) error {
+	switch {
+	case s.Size != nil && (*s.Size < 0 || *s.Size > maxSafeSize), s.Frames < 0 || s.Frames > maxSafeSize:
+		return errors.New("size out of range")
+	case s.Format == "":
+		if s.Width != 0 || s.Height != 0 || s.Frames != 0 {
+			return errors.New("image fields without a format")
+		}
+	case (s.Format == "gif") != (s.Frames > 0) || !slices.Contains([]string{"png", "jpeg", "gif", "webp"}, s.Format):
+		return fmt.Errorf("format %q with %d frames", s.Format, s.Frames)
+	case s.Width <= 0 || s.Height <= 0 || s.Width > maxImagePixels/s.Height:
+		return fmt.Errorf("%d x %d pixels", s.Width, s.Height)
+	}
+	if data == nil {
+		return nil
+	}
+	if info, reason := probeImage(data); reason != "" || info != (imageInfo{s.Format, s.Width, s.Height, s.Frames}) ||
+		s.Size == nil || *s.Size != int64(len(data)) {
+		return errors.New("bytes differ from the description")
+	}
+	return nil
+}
+
+// rank orders failures. An unverified working size outranks any other reason and
+// a specific reason outranks an unknown format.
+func rank(reason string) int {
+	switch reason {
+	case "":
+		return 0
+	case ReasonImageFormat:
+		return 1
+	case ReasonWorkingSize:
+		return 3
+	}
+	return 2
+}
+
 // probeSides checks every present side. If one cannot be previewed, it returns
-// the reason and drops both bodies, keeping the sizes.
-func probeSides(oldSide, newSide *binarySide) (infos [2]imageInfo, reason string) {
+// the most important reason (see rank) and its side, "old" or "new". It drops
+// both bodies and keeps the sizes.
+func probeSides(oldSide, newSide *binarySide) (infos [2]imageInfo, side, reason string) {
 	for i, s := range []*binarySide{oldSide, newSide} {
 		r := s.Reason
 		if s.Present && r == "" {
 			infos[i], r = probeImage(s.Data)
 		}
-		if reason == "" {
-			reason = r
+		if rank(r) > rank(reason) {
+			side, reason = []string{"old", "new"}[i], r
 		}
 	}
 	if reason != "" {
 		oldSide.Data, newSide.Data = nil, nil
 	}
-	return infos, reason
+	return infos, side, reason
 }
 
 // probeGIF walks the blocks of a GIF without decoding them. Every image must

@@ -450,3 +450,74 @@ func mkdir(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+func TestPrepareImages(t *testing.T) {
+	r := newRepo(t)
+	pngA, pngB, gifA := pngHeader(3, 2), pngHeader(4, 2), gifBytes(4, 3, rect{0, 0, 4, 3})
+	// A NUL after the first 8000 bytes shows up in a text patch, after Classify counted lines.
+	lateOld, lateNew := strings.Repeat("line\n", 2000)+"x\n", strings.Repeat("line\n", 2000)+"y\x00\n"
+	r.commit("base", map[string]string{
+		"mod.png": string(pngA), "gone.png": string(pngA), "huge.png": string(pngA), "mix.png": string(pngA), "text.txt": "one\n",
+		"late.bin": lateOld,
+	})
+	remove(t, filepath.Join(r.Dir, "gone.png"))
+	r.commit("next", map[string]string{
+		"mod.png": string(pngB), "new.gif": string(gifA), "data.bin": "\x00\x01", "huge.png": string(pngHeader(4001, 4000)),
+		"mix.png": "\x00plain", "text.txt": "two\n", "late.bin": lateNew,
+	})
+
+	size := func(b []byte) *int64 { n := int64(len(b)); return &n }
+	png := func(b []byte, w, h int) *SideInfo {
+		return &SideInfo{Size: size(b), Format: "png", Width: w, Height: h}
+	}
+	huge := pngHeader(4001, 4000)
+	tests := []struct {
+		name     string
+		kind     string
+		reason   string
+		binary   *BinaryInfo
+		old, new []byte // the bodies of an image record
+	}{
+		{"mod.png", "image", "", &BinaryInfo{png(pngA, 3, 2), png(pngB, 4, 2)}, pngA, pngB},
+		{"new.gif", "image", "", &BinaryInfo{nil, &SideInfo{Size: size(gifA), Format: "gif", Width: 4, Height: 3, Frames: 1}}, nil, gifA},
+		{"gone.png", "image", "", &BinaryInfo{png(pngA, 3, 2), nil}, pngA, nil},
+		{"data.bin", "summary", ReasonBinary, &BinaryInfo{nil, &SideInfo{Size: size([]byte("\x00\x01"))}}, nil, nil},
+		{"huge.png", "summary", "new side: " + ReasonImageSize, &BinaryInfo{png(pngA, 3, 2), &SideInfo{Size: size(huge)}}, nil, nil},
+		{"mix.png", "summary", ReasonBinary, &BinaryInfo{png(pngA, 3, 2), &SideInfo{Size: size([]byte("\x00plain"))}}, nil, nil},
+		{"late.bin", "summary", ReasonBinary, &BinaryInfo{&SideInfo{Size: size([]byte(lateOld))}, &SideInfo{Size: size([]byte(lateNew))}}, nil, nil},
+		{"text.txt", "full", "", nil, nil, nil},
+	}
+	s := r.scope("HEAD")
+	got := map[string]Prepared{}
+	err := Read(context.Background(), s, func(f *File) error {
+		p, err := Prepare(context.Background(), s, f)
+		if err == nil {
+			p, err = PrepareBinary(context.Background(), s, f, p)
+		}
+		got[p.Info.NewName] = p
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(tests) {
+		t.Fatalf("got %d files, want %d", len(got), len(tests))
+	}
+	for _, tc := range tests {
+		p := got[tc.name]
+		if p.Info.Kind != tc.kind || p.Info.Reason != tc.reason || !reflect.DeepEqual(p.Info.Binary, tc.binary) || p.Info.Counts != nil != (tc.kind == "full") {
+			t.Errorf("%s: info %+v", tc.name, p.Info)
+		}
+		if (p.Info.Kind == "image") != (p.Image != nil) {
+			t.Fatalf("%s: image record %+v", tc.name, p.Image)
+		}
+		if p.Image != nil {
+			want := &ImageRecord{Ordinal: p.Info.Ordinal, OldName: p.Info.OldName, NewName: p.Info.NewName, Old: tc.old, New: tc.new}
+			if p.Info.Changes != 1 || !reflect.DeepEqual(p.Image, want) {
+				t.Errorf("%s: record %+v, changes %d", tc.name, p.Image, p.Info.Changes)
+			}
+		} else if p.Info.Kind == "summary" && p.Info.Changes != 0 {
+			t.Errorf("%s: summary with %d changes", tc.name, p.Info.Changes)
+		}
+	}
+}

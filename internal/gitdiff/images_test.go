@@ -202,21 +202,25 @@ func TestImageProbe(t *testing.T) {
 			name       string
 			old, new   binarySide
 			infos      [2]imageInfo
+			side       string
 			reason     string
 			keepBodies bool
 		}{
-			{"mixed formats", good(pngData), good(webpData), [2]imageInfo{still("png", 3, 2), still("webp", 7, 5)}, "", true},
-			{"addition", absentSide, good(pngData), [2]imageInfo{{}, still("png", 3, 2)}, "", true},
-			{"deletion", good(pngData), absentSide, [2]imageInfo{still("png", 3, 2), {}}, "", true},
-			{"one side fails", good(pngData), good(bad), [2]imageInfo{still("png", 3, 2), {}}, ReasonImageFormat, false},
-			{"one side unread", binarySide{Present: true, Size: 9 << 20, Reason: ReasonPreviewSize}, good(pngData), [2]imageInfo{{}, still("png", 3, 2)}, ReasonPreviewSize, false},
+			{"mixed formats", good(pngData), good(webpData), [2]imageInfo{still("png", 3, 2), still("webp", 7, 5)}, "", "", true},
+			{"addition", absentSide, good(pngData), [2]imageInfo{{}, still("png", 3, 2)}, "", "", true},
+			{"deletion", good(pngData), absentSide, [2]imageInfo{still("png", 3, 2), {}}, "", "", true},
+			{"one side fails", good(pngData), good(bad), [2]imageInfo{still("png", 3, 2), {}}, "new", ReasonImageFormat, false},
+			{"specific failure beats an unknown format", good(bad), good(pngHeader(4001, 4000)), [2]imageInfo{{}, still("png", 4001, 4000)}, "new", ReasonImageSize, false},
+			{"working size beats an unknown format", good(bad), binarySide{Present: true, Size: 9 << 20, Reason: ReasonWorkingSize}, [2]imageInfo{}, "new", ReasonWorkingSize, false},
+			{"working size beats other failures", binarySide{Present: true, Size: -1, Reason: ReasonUnavailable}, binarySide{Present: true, Size: 9 << 20, Reason: ReasonWorkingSize}, [2]imageInfo{}, "new", ReasonWorkingSize, false},
+			{"one side unread", binarySide{Present: true, Size: 9 << 20, Reason: ReasonPreviewSize}, good(pngData), [2]imageInfo{{}, still("png", 3, 2)}, "old", ReasonPreviewSize, false},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				o, n := tc.old, tc.new
-				infos, reason := probeSides(&o, &n)
-				if reason != tc.reason || infos != tc.infos {
-					t.Fatalf("got %+v, %q", infos, reason)
+				infos, side, reason := probeSides(&o, &n)
+				if reason != tc.reason || infos != tc.infos || side != tc.side {
+					t.Fatalf("got %+v, %q, %q", infos, side, reason)
 				}
 				if kept := o.Data != nil || n.Data != nil; kept != tc.keepBodies {
 					t.Fatalf("bodies kept: %v", kept)

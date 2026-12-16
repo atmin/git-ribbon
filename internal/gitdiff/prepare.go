@@ -30,12 +30,23 @@ type Record struct {
 	Edits    []Edit `json:"edits"`
 }
 
-// Prepared holds a file's metadata and at most one text record. A summary
-// has neither a Record nor an Excerpt.
+// ImageRecord holds the original bytes of an image preview. Go encodes them as
+// base64. A side that is absent has no bytes.
+type ImageRecord struct {
+	Ordinal int    `json:"ordinal"`
+	OldName string `json:"oldName"`
+	NewName string `json:"newName"`
+	Old     []byte `json:"old,omitempty"`
+	New     []byte `json:"new,omitempty"`
+}
+
+// Prepared holds a file's metadata and at most one record. A summary has no
+// record.
 type Prepared struct {
 	Info    FileInfo
 	Record  *Record
 	Excerpt *ExcerptRecord
+	Image   *ImageRecord
 }
 
 // Prepare consumes every section of f, including both parts of a type change.

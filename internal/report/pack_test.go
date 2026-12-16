@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash/adler32"
+	"hash/crc32"
 	"io"
 	"os"
 	"reflect"
@@ -185,6 +189,276 @@ func TestPack(t *testing.T) {
 			if index != "" || err == nil {
 				t.Errorf("accepted %+v", p.Info)
 			}
+		}
+	})
+}
+
+// testPNG is a valid image that does not depend on the encoder of the Go
+// release: one stored deflate block holds the pixels.
+func testPNG(w, h int, rgba [4]byte) []byte {
+	var raw []byte
+	for y := 0; y < h; y++ {
+		raw = append(raw, 0)
+		for x := 0; x < w; x++ {
+			raw = append(raw, rgba[:]...)
+		}
+	}
+	z := []byte{0x78, 0x01, 0x01}
+	z = binary.LittleEndian.AppendUint16(z, uint16(len(raw)))
+	z = binary.LittleEndian.AppendUint16(z, ^uint16(len(raw)))
+	z = binary.BigEndian.AppendUint32(append(z, raw...), adler32.Checksum(raw))
+	chunk := func(id string, data []byte) []byte {
+		b := append(binary.BigEndian.AppendUint32(nil, uint32(len(data))), id...)
+		b = append(b, data...)
+		return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(b[4:]))
+	}
+	ihdr := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, uint32(w)), uint32(h))
+	out := []byte("\x89PNG\r\n\x1a\n")
+	for _, c := range [][]byte{chunk("IHDR", append(ihdr, 8, 6, 0, 0, 0)), chunk("IDAT", z), chunk("IEND", nil)} {
+		out = append(out, c...)
+	}
+	return out
+}
+
+var (
+	oldPNG = testPNG(2, 2, [4]byte{200, 30, 30, 255})
+	newPNG = testPNG(3, 2, [4]byte{30, 30, 200, 128})
+	// The smallest GIF89a: one 1 x 1 image with a two-color table.
+	tinyGIF, _ = hex.DecodeString(strings.Join([]string{
+		"474946383961", "0100", "0100", "80", "00", "00", // header, 1 x 1, a two-color table
+		"000000", "ffffff", // the table
+		"21f9040100000000",                         // graphic control extension
+		"2c", "0000", "0000", "0100", "0100", "00", // image descriptor
+		"0202440100", // code size and one data block
+		"3b",
+	}, ""))
+)
+
+func i64(n int) *int64 { v := int64(n); return &v }
+
+func side(format string, w, h, frames int, data []byte) *gitdiff.SideInfo {
+	return &gitdiff.SideInfo{Size: i64(len(data)), Format: format, Width: w, Height: h, Frames: frames}
+}
+
+// pairFile is a modified image with the old and new versions.
+func pairFile() gitdiff.Prepared {
+	info := gitdiff.FileInfo{
+		Ordinal: 0, Kind: "image", Status: "M", OldName: "pic.png", NewName: "pic.png", OldMode: "100644", NewMode: "100644", Changes: 1,
+		Binary: &gitdiff.BinaryInfo{Old: side("png", 2, 2, 0, oldPNG), New: side("png", 3, 2, 0, newPNG)},
+	}
+	return gitdiff.Prepared{Info: info, Image: &gitdiff.ImageRecord{Ordinal: 0, OldName: "pic.png", NewName: "pic.png", Old: oldPNG, New: newPNG}}
+}
+
+func imageFiles(visit func(gitdiff.Prepared) error) error {
+	add := gitdiff.Prepared{Info: gitdiff.FileInfo{
+		Ordinal: 1, Kind: "image", Status: "A", OldName: "anim.gif", NewName: "anim.gif", OldMode: "000000", NewMode: "100644", Changes: 1,
+		Binary: &gitdiff.BinaryInfo{New: side("gif", 1, 1, 1, tinyGIF)},
+	}, Image: &gitdiff.ImageRecord{Ordinal: 1, OldName: "anim.gif", NewName: "anim.gif", New: tinyGIF}}
+	del := gitdiff.Prepared{Info: gitdiff.FileInfo{
+		Ordinal: 2, Kind: "image", Status: "D", OldName: "gone.png", NewName: "gone.png", OldMode: "100644", NewMode: "000000", Changes: 1,
+		Binary: &gitdiff.BinaryInfo{Old: side("png", 2, 2, 0, oldPNG)},
+	}, Image: &gitdiff.ImageRecord{Ordinal: 2, OldName: "gone.png", NewName: "gone.png", Old: oldPNG}}
+	data := gitdiff.Prepared{Info: gitdiff.FileInfo{
+		Ordinal: 3, Kind: "summary", Status: "M", OldName: "data.bin", NewName: "data.bin", OldMode: "100644", NewMode: "100644", Reason: gitdiff.ReasonBinary,
+		Binary: &gitdiff.BinaryInfo{Old: &gitdiff.SideInfo{Size: i64(0)}, New: &gitdiff.SideInfo{Size: i64(7)}},
+	}}
+	for _, p := range []gitdiff.Prepared{pairFile(), add, del, data} {
+		if err := visit(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestPackImages(t *testing.T) {
+	s := gitdiff.Scope{Form: gitdiff.Commit, Title: "Commit bbbbbbb", Left: strings.Repeat("a", 40), Right: strings.Repeat("b", 40)}
+
+	t.Run("shared fixture", func(t *testing.T) {
+		got := packedSample{Records: make(map[int]string)}
+		var err error
+		if got.Index, err = Pack(s, imageFiles, func(i int, data string) error { got.Records[i] = data; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Records) != 3 || got.Records[3] != "" {
+			t.Fatalf("only images need records: %v", got.Records)
+		}
+		// Only this variable writes the fixture: RIBBON_REGENERATE_IMAGES=1 go test ./internal/report -run TestPackImages
+		if os.Getenv("RIBBON_REGENERATE_IMAGES") == "1" {
+			data, err := json.MarshalIndent(got, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile("../../viewer/test/images.json", append(data, '\n'), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := os.ReadFile("../../viewer/test/images.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want packedSample
+		if err := json.Unmarshal(data, &want); err != nil {
+			t.Fatal(err)
+		}
+		if index := unpack(t, got.Index, false); !reflect.DeepEqual(index, unpack(t, want.Index, false)) {
+			t.Fatalf("unexpected index: %v", index)
+		}
+		b64 := base64.StdEncoding.EncodeToString
+		wants := map[int]map[string]any{
+			0: {"ordinal": 0.0, "oldName": "pic.png", "newName": "pic.png", "old": b64(oldPNG), "new": b64(newPNG)},
+			1: {"ordinal": 1.0, "oldName": "anim.gif", "newName": "anim.gif", "new": b64(tinyGIF)},
+			2: {"ordinal": 2.0, "oldName": "gone.png", "newName": "gone.png", "old": b64(oldPNG)},
+		}
+		for i, w := range wants {
+			record := unpack(t, got.Records[i], true)
+			if !reflect.DeepEqual(record, unpack(t, want.Records[i], true)) || !reflect.DeepEqual(record, any(w)) {
+				t.Errorf("unexpected record %d: %v", i, record)
+			}
+		}
+		raw, _ := base64.StdEncoding.DecodeString(got.Index)
+		for _, forbidden := range []string{b64(oldPNG[:12]), b64(newPNG[:12]), "\"old\":\"", "\"new\":\""} {
+			if bytes.Contains(raw, []byte(forbidden)) {
+				t.Errorf("index includes %q", forbidden)
+			}
+		}
+		var index struct {
+			Files []struct {
+				Binary struct{ Old, New *map[string]any }
+			}
+		}
+		if err := json.Unmarshal(raw, &index); err != nil {
+			t.Fatal(err)
+		}
+		if f := index.Files; f[1].Binary.Old != nil || f[2].Binary.New != nil || f[3].Binary.Old == nil || (*f[3].Binary.Old)["size"] != 0.0 {
+			t.Errorf("absent sides must be null and size 0 must stay: %s", raw)
+		}
+	})
+
+	t.Run("emit before visiting the next file", func(t *testing.T) {
+		var order []int
+		sent := false
+		files := func(visit func(gitdiff.Prepared) error) error {
+			return imageFiles(func(p gitdiff.Prepared) error {
+				sent = false
+				if err := visit(p); err != nil {
+					return err
+				}
+				if sent != (p.Info.Kind != "summary") {
+					t.Fatalf("record %d pending or unexpected", p.Info.Ordinal)
+				}
+				return nil
+			})
+		}
+		if _, err := Pack(s, files, func(i int, _ string) error { sent = true; order = append(order, i); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(order, []int{0, 1, 2}) {
+			t.Fatalf("order %v", order)
+		}
+	})
+
+	t.Run("failures have no index", func(t *testing.T) {
+		failed := errors.New("stop")
+		for _, c := range []struct {
+			files Files
+			emit  func(int, string) error
+		}{
+			{imageFiles, func(int, string) error { return failed }},
+			{func(visit func(gitdiff.Prepared) error) error {
+				if err := visit(pairFile()); err != nil {
+					return err
+				}
+				return failed
+			}, func(int, string) error { return nil }},
+		} {
+			if index, err := Pack(s, c.files, c.emit); index != "" || !errors.Is(err, failed) {
+				t.Errorf("got %q, %v", index, err)
+			}
+		}
+	})
+
+	t.Run("invalid combinations", func(t *testing.T) {
+		big, neg := int64(1)<<53, int64(-1)
+		asSummary := func(p *gitdiff.Prepared) {
+			p.Info.Kind, p.Info.Reason, p.Info.Changes, p.Image = "summary", "x", 0, nil
+		}
+		tests := []struct {
+			name   string
+			mutate func(*gitdiff.Prepared)
+		}{
+			{"record ordinal", func(p *gitdiff.Prepared) { p.Image.Ordinal = 1 }},
+			{"record old name", func(p *gitdiff.Prepared) { p.Image.OldName = "other.png" }},
+			{"record new name", func(p *gitdiff.Prepared) { p.Image.NewName = "other.png" }},
+			{"no record", func(p *gitdiff.Prepared) { p.Image = nil }},
+			{"record on a summary", func(p *gitdiff.Prepared) { p.Info.Kind, p.Info.Reason, p.Info.Changes = "summary", "x", 0 }},
+			{"record on a text kind", func(p *gitdiff.Prepared) { p.Info.Kind = "full" }},
+			{"record beside text", func(p *gitdiff.Prepared) { p.Record = &gitdiff.Record{} }},
+			{"line counts", func(p *gitdiff.Prepared) { p.Info.Counts = &gitdiff.Counts{} }},
+			{"two changes", func(p *gitdiff.Prepared) { p.Info.Changes = 2 }},
+			{"reason", func(p *gitdiff.Prepared) { p.Info.Reason = "x" }},
+			{"no metadata", func(p *gitdiff.Prepared) { p.Info.Binary = nil }},
+			{"no sides", func(p *gitdiff.Prepared) { p.Info.Binary = &gitdiff.BinaryInfo{} }},
+			{"body without a side", func(p *gitdiff.Prepared) { p.Info.Binary.Old = nil }},
+			{"side without a body", func(p *gitdiff.Prepared) { p.Image.Old = nil }},
+			{"other format", func(p *gitdiff.Prepared) { p.Info.Binary.New.Format = "jpeg" }},
+			{"other width", func(p *gitdiff.Prepared) { p.Info.Binary.New.Width++ }},
+			{"other size", func(p *gitdiff.Prepared) { p.Info.Binary.New.Size = i64(1) }},
+			{"unknown size", func(p *gitdiff.Prepared) { p.Info.Binary.New.Size = nil }},
+			{"corrupt body", func(p *gitdiff.Prepared) { p.Image.New = append([]byte{0}, newPNG[1:]...) }},
+			{"negative size", func(p *gitdiff.Prepared) { p.Info.Binary.New.Size = &neg }},
+			{"unsafe size", func(p *gitdiff.Prepared) { p.Info.Binary.New.Size = &big }},
+			{"unknown format", func(p *gitdiff.Prepared) { p.Info.Binary.New.Format = "bmp" }},
+			{"frames of a PNG", func(p *gitdiff.Prepared) { p.Info.Binary.New.Frames = 1 }},
+			{"area over the limit", func(p *gitdiff.Prepared) { p.Info.Binary.New.Width, p.Info.Binary.New.Height = 4000, 4001 }},
+			{"metadata on a text file", func(p *gitdiff.Prepared) {
+				p.Info.Kind, p.Image, p.Record = "full", nil, &gitdiff.Record{}
+			}},
+			{"summary format without a size of the image", func(p *gitdiff.Prepared) {
+				p.Info.Kind, p.Info.Reason, p.Info.Changes, p.Image = "summary", "x", 0, nil
+				p.Info.Binary.New = &gitdiff.SideInfo{Format: "png"}
+			}},
+			{"summary frames without a format", func(p *gitdiff.Prepared) {
+				p.Info.Kind, p.Info.Reason, p.Info.Changes, p.Image = "summary", "x", 0, nil
+				p.Info.Binary.New = &gitdiff.SideInfo{Frames: 2}
+			}},
+			{"summary line counts", func(p *gitdiff.Prepared) { asSummary(p); p.Info.Counts = &gitdiff.Counts{} }},
+			{"summary without sides", func(p *gitdiff.Prepared) { asSummary(p); p.Info.Binary = &gitdiff.BinaryInfo{} }},
+			{"modification without an old side", func(p *gitdiff.Prepared) { p.Info.Binary.Old, p.Image.Old = nil, nil }},
+			{"modification without a new side", func(p *gitdiff.Prepared) { p.Info.Binary.New, p.Image.New = nil, nil }},
+			{"summary without a new side", func(p *gitdiff.Prepared) { asSummary(p); p.Info.Binary.New = nil }},
+			{"no present sides", func(p *gitdiff.Prepared) {
+				asSummary(p)
+				p.Info.OldMode, p.Info.NewMode, p.Info.Binary = "000000", "000000", &gitdiff.BinaryInfo{}
+			}},
+			{"modification with an absent old side", func(p *gitdiff.Prepared) {
+				p.Info.OldMode, p.Info.Binary.Old, p.Image.Old = "000000", nil, nil
+			}},
+			{"addition status with both sides", func(p *gitdiff.Prepared) { p.Info.Status = "A" }},
+			{"deletion status with both sides", func(p *gitdiff.Prepared) { p.Info.Status = "D" }},
+			{"type change status", func(p *gitdiff.Prepared) { p.Info.Status = "T" }},
+			{"link old mode", func(p *gitdiff.Prepared) { p.Info.OldMode = "120000" }},
+			{"submodule new mode", func(p *gitdiff.Prepared) { p.Info.NewMode = "160000" }},
+			{"addition with an old side", func(p *gitdiff.Prepared) { p.Info.OldMode = "000000" }},
+			{"deletion with a new side", func(p *gitdiff.Prepared) { p.Info.NewMode = "000000" }},
+			{"overflowing dimensions", func(p *gitdiff.Prepared) {
+				asSummary(p)
+				p.Info.Binary.New = &gitdiff.SideInfo{Format: "png", Width: 1 << 32, Height: 1 << 32}
+			}},
+			{"summary negative size", func(p *gitdiff.Prepared) {
+				p.Info.Kind, p.Info.Reason, p.Info.Changes, p.Image = "summary", "x", 0, nil
+				p.Info.Binary.New = &gitdiff.SideInfo{Size: &neg}
+			}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				p := pairFile()
+				tc.mutate(&p)
+				index, err := Pack(s, func(visit func(gitdiff.Prepared) error) error { return visit(p) },
+					func(int, string) error { t.Error("unexpected record"); return nil })
+				if index != "" || err == nil {
+					t.Fatal("accepted")
+				}
+			})
 		}
 	})
 }
