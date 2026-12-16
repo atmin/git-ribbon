@@ -79,6 +79,11 @@
 // never assigns addresses to omitted lines. The host may lack the total length
 // of the file. The last visible row need not end the file.
 //
+// For prepared edits and excerpts, rangeText(side, first, last) returns the
+// exact text of an inclusive range, including its original line endings.
+// It returns null for an invalid side, a missing line or a gap in the range.
+// Raw comparisons have no range text.
+//
 // # Summaries
 //
 // The host shows a summary directly, without calling mount. A summary has no

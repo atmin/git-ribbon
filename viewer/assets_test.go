@@ -100,9 +100,11 @@ func TestStyles(t *testing.T) {
 			t.Errorf("viewer.css lacks %q", want)
 		}
 	}
-	for _, class := range []string{".gr-num", ".gr-sign"} {
-		if !regexp.MustCompile(regexp.QuoteMeta(class) + `[^{}]*\{[^}]*user-select: none`).MatchString(css) {
-			t.Errorf("%s is selectable", class)
+	for _, class := range []string{".gr-num", ".gr-sign", ".gr-reduced", ".gr-omitted"} {
+		for _, property := range []string{"user-select", "-webkit-user-select"} {
+			if !regexp.MustCompile(regexp.QuoteMeta(class) + `[^{}]*\{[^}]*\s` + property + `: none`).MatchString(css) {
+				t.Errorf("%s lacks %s: none", class, property)
+			}
 		}
 	}
 	if regexp.MustCompile(`\.gr-text[^{}]*\{[^}]*user-select: none`).MatchString(css) {

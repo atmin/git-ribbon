@@ -150,6 +150,10 @@ function blocksOf(ops, a, b, budget = wordBudget) {
   let left = budget;
   let spent = false;
   for (let i = 0; i < ops.length; ) {
+    if (ops[i].kind === "gap") {
+      i++;
+      continue;
+    }
     if (ops[i].kind === " ") {
       o++;
       n++;
@@ -158,7 +162,7 @@ function blocksOf(ops, a, b, budget = wordBudget) {
     }
     const old = { from: o, to: o };
     const now = { from: n, to: n };
-    for (; i < ops.length && ops[i].kind !== " "; i++) {
+    for (; i < ops.length && (ops[i].kind === "-" || ops[i].kind === "+"); i++) {
       if (ops[i].kind === "-") old.to++;
       else now.to++;
     }
@@ -237,6 +241,11 @@ export function diffRows(oldName, newName, oldText, newText) {
 // the file, and the blocks of changeBlocks for the same runs. It throws a TypeError for a wrong type and a RangeError
 // for a wrong count or position.
 export function preparedLines(c) {
+  const { oldLines, newLines, ops } = preparedOps(c);
+  return { oldLines, newLines, ops, blocks: blocksOf(ops, oldLines, newLines) };
+}
+
+function preparedOps(c) {
   if (typeof c.original !== "string") throw new TypeError("original must be a string");
   if (!Array.isArray(c.edits)) throw new TypeError("edits must be an array");
   const oldLines = splitLines(c.original);
@@ -269,7 +278,51 @@ export function preparedLines(c) {
   }
   // Only the last line of a side lacks its newline.
   if (newLines.some((line, i) => i < newLines.length - 1 && !line.endsWith("\n"))) throw new RangeError("a line without a newline is not the last");
-  return { oldLines, newLines, ops, blocks: blocksOf(ops, oldLines, newLines) };
+  return { oldLines, newLines, ops };
+}
+
+// Keep only visible rows in the arrays. A gap breaks a change run and resets the two
+// line numbers. All excerpts of the comparison share the same word budget.
+function excerptLines(c) {
+  if (!Array.isArray(c.excerpts) || typeof c.reason !== "string") throw new TypeError("expected excerpts and a reason");
+  if (!c.excerpts.length || !c.reason.trim()) throw new RangeError("excerpts and reason cannot be empty");
+  const oldLines = [];
+  const newLines = [];
+  const ops = [];
+  let oldNext = 1;
+  let newNext = 1;
+  for (const span of c.excerpts) {
+    const { oldStart, newStart, oldCount, newCount } = span;
+    for (const value of [oldStart, newStart, oldCount, newCount]) {
+      if (typeof value !== "number") throw new TypeError("excerpt positions must be numbers");
+      if (!Number.isSafeInteger(value) || value < 0) throw new RangeError("invalid excerpt position");
+    }
+    const gap = oldStart - oldNext;
+    if (gap < 0 || gap !== newStart - newNext || (ops.length && !gap)) throw new RangeError("invalid gap between excerpts");
+    oldNext = oldStart + oldCount;
+    newNext = newStart + newCount;
+    if (!Number.isSafeInteger(oldNext) || !Number.isSafeInteger(newNext)) throw new RangeError("excerpt position overflow");
+    if (oldLines.length + oldCount > maxLines || newLines.length + newCount > maxLines) throw new RangeError("too many excerpt rows");
+    if (gap) {
+      if ([oldLines, newLines].some((lines) => lines.length && !lines.at(-1).endsWith("\n"))) {
+        throw new RangeError("only the final excerpt can lack a final newline");
+      }
+      ops.push({ kind: "gap", oldStart, newStart });
+    }
+    const part = preparedOps(span);
+    if (!span.edits.length || part.oldLines.length !== oldCount || part.newLines.length !== newCount) {
+      throw new RangeError("excerpt counts must match the supplied edits");
+    }
+    oldLines.push(...part.oldLines);
+    newLines.push(...part.newLines);
+    ops.push(...part.ops);
+  }
+  for (const lines of [oldLines, newLines]) {
+    const { linesFit, bytesFit } = fits(lines.join(""));
+    if (!linesFit || !bytesFit) throw new RangeError("excerpts exceed the display limits");
+  }
+  const digits = String(Math.max(oldNext, newNext) - 1).length;
+  return { oldLines, newLines, ops, blocks: blocksOf(ops, oldLines, newLines), reason: c.reason, digits };
 }
 
 // The limits of a full comparison, copied from memcore (internal/wiki/static/tokens.js at 2de07e8). A text counts one
@@ -385,10 +438,17 @@ function rawLines(oldText, newText) {
   return { a, b, blocks: changeBlocks(a, b) };
 }
 
+// A gap is a label outside the addressable rows. Show both ranges once the line numbers differ.
+function omittedLines(oldNext, newNext, oldStart, newStart) {
+  const range = (first, next) => first + 1 === next ? `line ${first}` : `lines ${first}–${next - 1}`;
+  if (oldNext === newNext) return `Omitted ${range(oldNext, oldStart)}`;
+  return `Omitted old ${range(oldNext, oldStart)} and new ${range(newNext, newStart)}`;
+}
+
 // preparedUnified returns the Unified view of prepared edits: { element, blocks, oldRows, newRows, changed }. Every line
-// of both sides has a row. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
+// shown on either side has a row. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
 // from data attributes so a copy of the source leaves them out. data-old and data-new hold the numbers, which make each
-// row addressable. oldRows and newRows list the row of each line, and changed the rows of each change block.
+// row addressable. oldRows and newRows map the actual numbers to rows and dense indices in the visible text.
 function preparedUnified(doc, model) {
   const { ops, blocks, oldLines, newLines } = model;
   const oldRuns = new Map();
@@ -402,21 +462,34 @@ function preparedUnified(doc, model) {
       newRuns.set(pair.new, pair.newRuns);
     }
   });
-  const oldRows = [];
-  const newRows = [];
+  const oldRows = new Map();
+  const newRows = new Map();
   const changed = blocks.map(() => []);
   let o = 0;
   let n = 0;
+  let oldNumber = 1;
+  let newNumber = 1;
+  function gutter(number) {
+    const cell = build(doc, "span", { class: "gr-num", "data-n": number || "", "aria-hidden": "true" });
+    if (model.digits > 5) cell.style.width = `${model.digits}ch`;
+    return cell;
+  }
   const rows = ops.map((op) => {
+    if (op.kind === "gap") {
+      const label = omittedLines(oldNumber, newNumber, op.oldStart, op.newStart);
+      oldNumber = op.oldStart;
+      newNumber = op.newStart;
+      return build(doc, "div", { class: "gr-omitted" }, [label]);
+    }
     const kind = kinds[op.kind];
     const attrs = { class: `gr-urow gr-${kind}` };
     const line = op.kind === "+" ? newLines[n] : oldLines[o];
     const runs = op.kind === "-" ? oldRuns.get(o) : op.kind === "+" ? newRuns.get(n) : null;
-    if (op.kind !== "+") attrs["data-old"] = String(o + 1);
-    if (op.kind !== "-") attrs["data-new"] = String(n + 1);
+    if (op.kind !== "+") attrs["data-old"] = String(oldNumber);
+    if (op.kind !== "-") attrs["data-new"] = String(newNumber);
     const kids = [
-      build(doc, "span", { class: "gr-num", "data-n": op.kind === "+" ? "" : String(o + 1), "aria-hidden": "true" }),
-      build(doc, "span", { class: "gr-num", "data-n": op.kind === "-" ? "" : String(n + 1), "aria-hidden": "true" }),
+      gutter(attrs["data-old"]),
+      gutter(attrs["data-new"]),
       op.kind === " "
         ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
         : build(doc, "span", { class: "gr-sign", "data-sign": op.kind, role: "img", "aria-label": op.kind === "-" ? "Removed line" : "Added line" }),
@@ -424,17 +497,24 @@ function preparedUnified(doc, model) {
     ];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const row = build(doc, "div", attrs, kids);
-    if (op.kind !== "+") oldRows.push(row);
-    if (op.kind !== "-") newRows.push(row);
     const block = blockOf.get(`${op.kind}${op.kind === "+" ? n : o}`);
     if (block !== undefined) {
       row.setAttribute("data-block", String(block));
       changed[block].push(row);
     }
-    if (op.kind !== "+") o++;
-    if (op.kind !== "-") n++;
+    if (op.kind !== "+") {
+      oldRows.set(oldNumber, { row, index: o });
+      oldNumber++;
+      o++;
+    }
+    if (op.kind !== "-") {
+      newRows.set(newNumber, { row, index: n });
+      newNumber++;
+      n++;
+    }
     return row;
   });
+  if (model.reason) rows.unshift(build(doc, "div", { class: "gr-reduced" }, ["Reduced context · ", model.reason]));
   const element = build(doc, "div", { class: "gr-unified" }, rows);
   return { element, blocks, oldRows, newRows, changed };
 }
@@ -833,32 +913,37 @@ function contentWidth(el) {
   return Math.max(0, width - px(style && style.paddingLeft) - px(style && style.paddingRight));
 }
 
-// mount shows a comparison in container. The comparison is either two raw texts { oldName, newName, oldText, newText },
-// which it compares itself, or prepared edits { oldName, newName, original, edits }, which it shows as given and never
-// compares by lines (see doc.go). The options:
+// mount shows a comparison in container. It compares two raw texts { oldName, newName, oldText, newText } itself.
+// Prepared edits { oldName, newName, original, edits } and numbered excerpts (see doc.go) keep the supplied changes.
+// The options:
 // view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons), keys
 // (false lets the host own focus and Up/Down; the default viewer handles them in the split view only, and a report that
 // wants them in both views owns them), scroller (the element that scrolls the comparison, or none for the
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
 // onActiveChange(index, count), called when a change becomes the active one, from goTo or a key, in either view. A view
 // change does not call it.
-// It returns { view, setView, goTo, changes, active, lineAt, locate, dispose }. view is the view on show. Texts over a
+// It returns { view, setView, goTo, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
 // limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
 // prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
 // the row of a one-based line of "old" or "new", and locate(node) returns { side, line } for a node inside a row. In
 // Unified a kept row is on both sides: lineAt gives it for either, and locate names the new line and adds oldLine. They
-// return false or null elsewhere. changes counts the blocks on show.
+// return false or null elsewhere. changes counts the blocks on show. Excerpts always use Unified. For prepared edits
+// and excerpts, rangeText(side, first, last) gives the exact lines in an inclusive range, or null across a gap.
 export function mount(container, comparison, options = {}) {
   const c = comparison;
   const prepared = c.original !== undefined || c.edits !== undefined;
-  if (prepared && (c.oldText !== undefined || c.newText !== undefined)) throw new TypeError("raw texts and prepared edits cannot be mixed");
+  const reduced = c.excerpts !== undefined;
+  const raw = c.oldText !== undefined || c.newText !== undefined;
+  if ((prepared && reduced) || (raw && (prepared || reduced))) throw new TypeError("comparison inputs cannot be mixed");
   for (const key of ["oldName", "newName"]) {
     if (typeof c[key] !== "string") throw new TypeError(`${key} must be a string`);
   }
   let model = null;
   let oldText = c.oldText;
   let newText = c.newText;
-  if (prepared) {
+  if (reduced) {
+    model = excerptLines(c);
+  } else if (prepared) {
     model = preparedLines(c);
     oldText = c.original;
     newText = model.newLines.join("");
@@ -866,9 +951,11 @@ export function mount(container, comparison, options = {}) {
     for (const key of ["oldText", "newText"]) if (typeof c[key] !== "string") throw new TypeError(`${key} must be a string`);
   }
   const doc = container.ownerDocument;
-  const a = fits(oldText);
-  const b = fits(newText);
-  const state = { fits: a.linesFit && a.bytesFit && b.linesFit && b.bytesFit, width: contentWidth(container), choice: options.view === "unified" ? "unified" : "split" };
+  const canSplit = !reduced && [oldText, newText].every((text) => {
+    const { linesFit, bytesFit } = fits(text);
+    return linesFit && bytesFit;
+  });
+  const state = { fits: canSplit, width: contentWidth(container), choice: options.view === "unified" ? "unified" : "split" };
   let view = "";
   let disposed = false;
   let observer = null;
@@ -980,9 +1067,21 @@ export function mount(container, comparison, options = {}) {
     },
     lineAt(side, line) {
       if (side !== "old" && side !== "new") return null;
-      if (uni) return Number.isInteger(line) ? (side === "old" ? uni.oldRows : uni.newRows)[line - 1] || null : null;
+      if (uni) return (side === "old" ? uni.oldRows : uni.newRows).get(line)?.row || null;
       const rows = split && split.built.sides[side === "old" ? 0 : 1];
       return rows && Number.isInteger(line) && line >= 1 && line < rows.length ? rows[line - 1] : null;
+    },
+    rangeText(side, first, last) {
+      if (!model || disposed || (side !== "old" && side !== "new")) return null;
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return null;
+      const lines = side === "old" ? model.oldLines : model.newLines;
+      if (!uni) return last <= lines.length ? lines.slice(first - 1, last).join("") : null;
+      const rows = side === "old" ? uni.oldRows : uni.newRows;
+      const start = rows.get(first);
+      const end = rows.get(last);
+      // A gap consumes file numbers without consuming visible indices.
+      if (!start || !end || end.index - start.index !== last - first) return null;
+      return lines.slice(start.index, end.index + 1).join("");
     },
     locate(node) {
       // A Text node, as a selection gives, has no closest, so it starts from its parent element.
