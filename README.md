@@ -1,22 +1,23 @@
 # Git Ribbon
 
-Run `git ribbon` to review local Git changes in your browser. The command writes a private HTML file and prints its absolute path.
-You can read the file offline after the command exits. The page needs no server or checkout.
+Run `git ribbon` to review local Git changes in your browser. Read one file at a time, comment on lines, then copy one Markdown review.
+In Split view, curved ribbons connect changes across the two sides. Linked scrolling keeps related lines aligned near the center of the screen.
+During a long insertion, the old side can pause while you read the new lines.
 
-**Treat the HTML like source code.** It can contain complete files, including secrets on unchanged lines.
-Check the contents before sharing a copy.
+Git Ribbon leaves the working tree, index and refs unchanged.
 
-## Install
+## Install locally
 
-Use Git 2.45 or newer on macOS or Linux. To build from source, install Go 1.24 or newer.
+Use Git 2.45 or newer on macOS or Linux and Go 1.24 or newer to build the command.
 From the root of this checkout, run
 
 ```sh
-go install ./cmd/git-ribbon
+GOBIN="$HOME/.local/bin" go install ./cmd/git-ribbon
+export PATH="$HOME/.local/bin:$PATH"
+git ribbon -h
 ```
 
-Put the Go installation directory for executables on your `PATH`. Go uses `GOBIN` when set and otherwise uses the first `GOPATH` directory's `bin` folder.
-Run `git ribbon -h` to check the installation.
+Keep `$HOME/.local/bin` on your `PATH` in new shells. For help, use `git ribbon -h` through Git or run `git-ribbon --help` directly.
 
 ## Choose a comparison
 
@@ -29,49 +30,70 @@ Run the command from any directory inside a trusted working tree.
 | `git ribbon HEAD` | The first parent of the named commit | The named commit |
 | `git ribbon main...HEAD` | The merge base of the two tips | The right tip |
 
-Replace `HEAD` with a commit name or ID. For three dots, supply both names and use tips with one merge base.
+The default comparison skips untracked files and shows the net change. If you stage an edit and undo it in the working tree, only the staged review shows that edit.
+An empty comparison prints `No changes.` and creates no file.
+
+For a single commit, replace `HEAD` with a revision such as a branch name or commit ID. For three dots, supply both names and use tips with one merge base.
 A root commit or a branch without commits uses the empty tree on the left.
-The default comparison shows the net change. It skips untracked files and changes staged and then undone in the working tree.
-If nothing changed, the command prints `No changes.` and creates no review.
+Before the first commit, the default review includes only paths already known to the index. Resolve merge conflicts before reviewing.
 
-## Read the review
+## Open or share the HTML
 
-Use a browser with JavaScript and gzip support through `DecompressionStream`.
-Choose a file from the header. Left and Right move between files. Up and Down move between changes across files.
-At widths of 720 pixels or more, choose Split or Unified. Narrower views use Unified.
-Large files show numbered excerpts in Unified. Files without visible text changes show a summary.
-
-The command uses `open` on macOS and `xdg-open` on Linux.
+The command writes a private temporary HTML file outside the working tree, prints its absolute path and opens it with `open` on macOS or `xdg-open` on Linux.
 If opening fails, open the printed path manually. If your browser restricts access to temporary folders, copy the file to a folder it can read.
-The command warns above 32 MiB and still opens the complete review.
 
-Temporary files can disappear during system cleanup. Copy the file to keep it. Delete the temporary file when you finish.
+Use a current browser with JavaScript enabled and gzip support through `DecompressionStream`.
+The HTML works offline without a server or checkout. Copy it to keep it through system cleanup. Delete the temporary file when you finish.
+
+**Treat the HTML like source code.** It can contain complete files, including secrets on unchanged lines.
+Check the contents before sharing. The HTML contains the comparison alone. Comments stay in the tab where you write them.
+
+## Read the changes
+
+Choose a file from the header. With the page focused and no text selected, Left and Right move between files.
+Up and Down move between changes across files and skip files with only a summary. Left and Right still reach those files.
+The counter treats each uninterrupted run of added or removed lines as one change.
+At 720 pixels of comparison width or more, choose Split or Unified. Narrower views use Unified.
+
+Each side of a full comparison can contain up to 262,144 UTF-8 bytes and 10,000 lines. The line limit counts one plus the number of line feeds.
+If either side exceeds a limit, Unified shows numbered excerpts with up to three lines of context at each end of a Git hunk. Gaps mark omitted lines.
+
+If the excerpts also exceed a limit, the file picker keeps the file and the page explains why it shows only a summary.
+Binary files, invalid UTF-8, symlinks, submodules, file type changes and changes to a name or mode alone also get summaries.
+Only visible text changes count toward the total. Above 32 MiB of HTML, the command warns and still opens the complete report.
 
 ## Comment on lines
 
-Hover over a line and click **+**. To comment on several lines, select text on one side and click **+** on a selected line.
-Selections must stay on the same side and cannot cross a gap. In Unified, choose Old or New for unchanged lines.
+Hover over a line and click **+**. For a range, select text on one side and click **+** on a selected line.
+Selections cannot cross gaps. You can comment on deleted lines and unchanged context. In Unified, choose Old or New for unchanged lines.
 
-With the keyboard, Tab to the **+** button in either pane. Move it with Up and Down, then press Enter.
-Choose Save or press Command+Enter on macOS or Ctrl+Enter on Linux. Escape cancels the draft.
+With the keyboard, Tab to **+** in either pane. Move it with Up and Down, then press Enter.
+Choose **Save** or press Command+Enter on macOS or Ctrl+Enter on Linux. Escape cancels the draft.
 Save or cancel before changing files.
 
 Choose **Comments** to revisit, edit or delete a comment. A marker beside a line opens the list at that line.
-Comments stay in this tab. Closing or reloading the tab loses them. The HTML file stays unchanged.
 
 ## Copy the review
 
-Choose **Copy review** to copy one Markdown document. Save or cancel any draft first.
-The document identifies the comparison and its resolved Git IDs. It groups comments by file and source order.
+Choose **Copy review** after saving at least one comment and closing the editor.
+The Markdown identifies the comparison and its resolved Git IDs. It groups comments by file and source order.
 Each comment includes the path, side, line range and selected source. A rename includes both paths.
 Check the excerpts for secrets before sharing.
 
 If the browser blocks clipboard access or takes longer than three seconds to confirm, Git Ribbon selects the same Markdown for you.
 Copy it with Command+C on macOS or Ctrl+C on Linux, then choose **I copied it**.
-Closing the dialog without confirming leaves the review marked as uncopied.
 
-The page asks the browser to warn you before leaving with unsaved edits or comments you have yet to copy.
+**Closing or reloading the tab loses your comments.** The page asks the browser to warn you about unsaved edits and comments you have yet to copy.
 The browser can skip this warning. Copy the review again after changing it.
 
-The [viewer package](viewer/doc.go) also supplies the JavaScript and CSS for embedding in another page.
-Read [the project conventions](AGENTS.md) before contributing.
+## Embed the viewer
+
+The [Go viewer package](viewer/doc.go) supplies JavaScript and CSS for a read-only comparison.
+The [standalone host example](viewer/testdata/host/README.md) shows page and panel scrolling.
+
+## License and development
+
+Git Ribbon is open source under the [Apache License 2.0](LICENSE).
+The project does not accept external contributions. Please don’t send patches or pull requests.
+
+The [development guide](DEVELOPMENT.md) explains how to test and review changes.

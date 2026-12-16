@@ -32,8 +32,8 @@
 //
 // The line, word and Unified algorithms in viewer.js are copied from the memcore repository, file
 // internal/wiki/static/diff.js at revision 2de07e89dc7f268bdf1ab0ad8f5d3348e408da0c. The shared text cases in
-// test/diff-cases.json are copied from internal/wiki/js/diff-cases.json at the same revision. This copy grants no
-// license or publishing rights beyond those of the source.
+// test/diff-cases.json are copied from internal/wiki/js/diff-cases.json at the same revision.
+// The copies in Git Ribbon are licensed under the Apache License, Version 2.0.
 //
 // # Source rules
 //
