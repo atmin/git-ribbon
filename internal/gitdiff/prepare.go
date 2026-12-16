@@ -50,7 +50,8 @@ type Prepared struct {
 }
 
 // Prepare consumes every section of f, including both parts of a type change.
-// Next drains skipped bodies. Only regular files have text to compare.
+// Next drains skipped bodies. Only regular files have text to compare. Binary
+// content then gains its sizes and, when every side is a safe image, a preview.
 func Prepare(ctx context.Context, s Scope, f *File) (Prepared, error) {
 	var hunks Hunks
 	switch {
@@ -64,7 +65,11 @@ func Prepare(ctx context.Context, s Scope, f *File) (Prepared, error) {
 	for {
 		sec, err := f.Next()
 		if err == io.EOF {
-			return Classify(ctx, s.Runner, f, hunks)
+			p, err := Classify(ctx, s.Runner, f, hunks)
+			if err != nil {
+				return Prepared{}, err
+			}
+			return PrepareBinary(ctx, s, f, p)
 		}
 		if err != nil {
 			return Prepared{}, err

@@ -8,12 +8,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,10 +41,10 @@ func TestRun(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", tmp)
 	t.Chdir(sub)
-	git := func(args ...string) string {
+	gitIn := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
-		cmd.Dir = root
+		cmd.Dir = dir
 		for _, kv := range os.Environ() {
 			if !strings.HasPrefix(kv, "GIT_") {
 				cmd.Env = append(cmd.Env, kv)
@@ -52,6 +56,10 @@ func TestRun(t *testing.T) {
 			t.Fatalf("git %v: %s (%v)", args, b, err)
 		}
 		return strings.TrimSpace(string(b))
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		return gitIn(root, args...)
 	}
 	write := func(name, text string) {
 		t.Helper()
@@ -270,6 +278,187 @@ func TestRun(t *testing.T) {
 			}
 		}
 	})
+	t.Run("mixed reports embed only verified images and warn once about them", func(t *testing.T) {
+		mix := filepath.Join(home, "mixed")
+		if err := os.MkdirAll(mix, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(mix)
+		g := func(args ...string) string {
+			t.Helper()
+			return gitIn(mix, args...)
+		}
+		// The width tells the images apart.
+		pic := func(width int) []byte {
+			img := image.NewGray(image.Rect(0, 0, width, 2))
+			for i := range img.Pix {
+				img.Pix[i] = uint8(width * 10)
+			}
+			var b bytes.Buffer
+			if err := png.Encode(&b, img); err != nil {
+				t.Fatal(err)
+			}
+			return b.Bytes()
+		}
+		put := func(name string, data []byte) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(mix, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save := func(message string) string {
+			g("add", ".")
+			g("commit", "-qm", message)
+			return g("rev-parse", "HEAD")
+		}
+		g("init", "--quiet", "--initial-branch=main")
+		g("config", "user.name", "Reviewer")
+		g("config", "user.email", "test@example.invalid")
+		put("pic.png", pic(2))
+		put("moved.png", pic(6))
+		put("exec.png", pic(7))
+		put("data.bin", []byte("a\x00one"))
+		put("text.txt", []byte("one\n"))
+		base := save("base")
+		g("mv", "moved.png", "renamed.png")
+		if err := os.Chmod(filepath.Join(mix, "exec.png"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		put("pic.png", pic(3))
+		put("data.bin", []byte("a\x00two"))
+		put("text.txt", []byte("two\n"))
+		second := save("second")
+		put("data.bin", []byte("a\x00three"))
+		binary := save("binary only")
+		put("pic.png", pic(4))
+		g("add", "pic.png")
+		put("pic.png", pic(5))
+		refs, before := g("show-ref"), snapshot(t, mix)
+
+		type entry struct {
+			kind, reason string
+			binary       bool
+		}
+		picture, data := entry{"image", "", true}, entry{"summary", gitdiff.ReasonBinary, true}
+		cases := []struct {
+			name       string
+			args       []string
+			files      map[string]entry
+			old, new   []byte // the image bytes, nil without an image
+			size, warn bool   // add the 32 MiB warning, expect the image warning
+		}{
+			{"working", nil, map[string]entry{"pic.png": picture}, pic(3), pic(5), false, true},
+			{"staged", []string{"--staged"}, map[string]entry{"pic.png": picture}, pic(3), pic(4), false, true},
+			{"commit", []string{second}, map[string]entry{
+				"pic.png": picture, "data.bin": data, "text.txt": {"full", "", false},
+				"renamed.png": {"summary", gitdiff.ReasonRename, false}, "exec.png": {"summary", gitdiff.ReasonMode, false},
+			}, pic(2), pic(3), true, true},
+			{"range", []string{base + "..." + second}, map[string]entry{
+				"pic.png": picture, "data.bin": data, "text.txt": {"full", "", false},
+				"renamed.png": {"summary", gitdiff.ReasonRename, false}, "exec.png": {"summary", gitdiff.ReasonMode, false},
+			}, pic(2), pic(3), false, true},
+			{"summaries alone", []string{binary}, map[string]entry{"data.bin": data}, nil, nil, false, false},
+		}
+		for _, c := range cases {
+			cmd := commandForTest(t)
+			if c.size {
+				cmd.write = func(w io.Writer, s gitdiff.Scope, files report.Files) (int64, error) {
+					n, err := report.Write(w, s, files)
+					padding := strings.Repeat(" ", 32<<10)
+					for err == nil && n <= warnAbove {
+						var m int
+						m, err = io.WriteString(w, padding)
+						n += int64(m)
+					}
+					return n, err
+				}
+			}
+			var opened string
+			cmd.open = func(_ context.Context, path string) error {
+				opened = path
+				checkPath(t, path, out.String())
+				// Both warnings come before the browser starts.
+				warnings := diagnostics.String()
+				if strings.Count(warnings, "embeds the original image files") != map[bool]int{true: 1}[c.warn] ||
+					strings.Contains(warnings, "32 MiB") != c.size || strings.Count(warnings, "\n") != strings.Count(warnings, "warning") {
+					t.Errorf("%s: warnings %q", c.name, warnings)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The index and the records are encoded, so check their decoded strings and keys.
+				var names func(any, string) bool
+				names = func(v any, private string) bool {
+					switch v := v.(type) {
+					case string:
+						return strings.Contains(v, private)
+					case []any:
+						return slices.ContainsFunc(v, func(e any) bool { return names(e, private) })
+					case map[string]any:
+						for k, e := range v {
+							if strings.Contains(k, private) || names(e, private) {
+								return true
+							}
+						}
+					}
+					return false
+				}
+				private := func(what string, v any) {
+					for _, dir := range []string{mix, home, tmp} {
+						if names(v, dir) {
+							t.Errorf("%s: %s names %q", c.name, what, dir)
+						}
+					}
+				}
+				private("the HTML", string(data))
+				index := decodeElement(t, data, "index")
+				private("the index", index)
+				files := index["files"].([]any)
+				if len(files) != len(c.files) {
+					t.Fatalf("%s: %d files, want %d", c.name, len(files), len(c.files))
+				}
+				for _, f := range files {
+					f := f.(map[string]any)
+					name, want := f["newName"].(string), c.files[f["newName"].(string)]
+					_, binary := f["binary"]
+					reason, _ := f["reason"].(string)
+					if f["kind"] != want.kind || reason != want.reason || binary != want.binary {
+						t.Errorf("%s: %s is %v, want %+v", c.name, name, f, want)
+					}
+					// Only an image carries bytes.
+					record := fmt.Sprintf(`id="ribbon-file-%v"`, f["ordinal"])
+					has := bytes.Contains(data, []byte(record))
+					if has != (want.kind != "summary") {
+						t.Errorf("%s: %s has a record %v", c.name, name, has)
+					}
+					if has {
+						file := decodeElement(t, data, fmt.Sprintf("file-%v", f["ordinal"]))
+						private("the record of "+name, file)
+						if want.kind != "image" {
+							continue
+						}
+						enc := base64.StdEncoding.EncodeToString
+						if file["old"] != enc(c.old) || file["new"] != enc(c.new) {
+							t.Errorf("%s: wrong image bytes %v", c.name, file)
+						}
+					}
+				}
+				return nil
+			}
+			if code := run(ctx, c.args, cmd); code != 0 || opened == "" {
+				t.Fatalf("%s: code %d, %s", c.name, code, diagnostics.String())
+			}
+			if err := os.Remove(opened); err != nil {
+				t.Fatal(err)
+			}
+			emptyDir(t)
+		}
+		if refs != g("show-ref") || !reflect.DeepEqual(before, snapshot(t, mix)) {
+			t.Fatal("the reviewed repository changed, including its refs, index or files")
+		}
+	})
+
 	t.Run("platform openers get the absolute path as a single argument", func(t *testing.T) {
 		path := filepath.Join(tmp, "A $file.html")
 		for platform, want := range map[string]string{"darwin": "open", "linux": "xdg-open"} {

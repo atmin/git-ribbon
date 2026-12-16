@@ -491,9 +491,6 @@ func TestPrepareImages(t *testing.T) {
 	got := map[string]Prepared{}
 	err := Read(context.Background(), s, func(f *File) error {
 		p, err := Prepare(context.Background(), s, f)
-		if err == nil {
-			p, err = PrepareBinary(context.Background(), s, f, p)
-		}
 		got[p.Info.NewName] = p
 		return err
 	})

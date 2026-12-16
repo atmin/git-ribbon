@@ -68,12 +68,14 @@ func review(ctx context.Context, args []string, cmd command) error {
 		return err
 	}
 	scope.Runner.Env = append(scope.Runner.Env, "TMPDIR="+scope.TempDir)
+	embeds := false
 	files := func(visit func(gitdiff.Prepared) error) error {
 		return gitdiff.Read(ctx, scope, func(f *gitdiff.File) error {
 			prepared, err := gitdiff.Prepare(ctx, scope, f)
 			if err != nil {
 				return fmt.Errorf("prepare %s: %w", gitdiff.DisplayPath(f.NewPath), err)
 			}
+			embeds = embeds || prepared.Image != nil
 			return visit(prepared)
 		})
 	}
@@ -96,6 +98,9 @@ func review(ctx context.Context, args []string, cmd command) error {
 
 	if size > warnAbove {
 		fmt.Fprintf(cmd.stderr, "git ribbon: warning: the complete review exceeds 32 MiB (%d bytes).\n", size)
+	}
+	if embeds {
+		fmt.Fprintln(cmd.stderr, "git ribbon: warning: the review embeds the original image files. They can carry private metadata such as locations.")
 	}
 	if _, err := fmt.Fprintln(cmd.stdout, path); err != nil {
 		return fmt.Errorf("print review path %s: %w", path, err)

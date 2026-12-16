@@ -83,12 +83,22 @@ The HTML works offline without a server or checkout. Copy it to keep it through 
 **Treat the HTML like source code.** It can contain complete files, including secrets on unchanged lines.
 Check the contents before sharing. The HTML contains the comparison alone. Comments stay in the tab where you write them.
 
+**Image previews embed the original image files.** Each file can carry private metadata, such as locations and camera details.
+The command warns on stderr before it opens a report with previews. Check the images before you share the HTML.
+
 ## Read the changes
 
 Choose a file from the header. With the page focused and no text selected, Left and Right move between files.
 Up and Down move between changes across files and skip files with only a summary. Left and Right still reach those files.
-The counter treats each uninterrupted run of added or removed lines as one change.
+The counter treats each uninterrupted run of added or removed lines as one change. Each image comparison counts as one change.
 At 720 pixels of comparison width or more, choose Split or Unified. Narrower views use Unified.
+
+A PNG, JPEG, WebP or GIF that changed shows its old and new versions side by side. Both sides stack below 720 pixels.
+For a pair, Both, Old and New in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
+An animated GIF stays still until you press Play. Stop returns it to its first frame.
+Every binary change adds Previous file and Next file buttons beside the picker. The header shows the known formats and sizes.
+It also shows the exact change in bytes, except when a present side has an unknown size.
+A side can hold up to 5 MiB and 16 million pixels. A pair that fails a check gets a summary that names the reason.
 
 One outline surrounds each change. The active change has a blue outline.
 In Split, yellow shading pairs each old line with its replacement. Green marks extra new lines and red marks extra old lines.
@@ -110,8 +120,8 @@ Excerpts and unknown languages keep their change marks without syntax colors.
 In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code units disables syntax colors on that side.
 
 If the excerpts also exceed a limit, the file picker keeps the file and the page explains why it shows only a summary.
-Binary files, invalid UTF-8, symlinks, submodules, file type changes and changes to a name or mode alone also get summaries.
-Only visible text changes count toward the total. Above 32 MiB of HTML, the command warns and still opens the complete report.
+Other binary files, invalid UTF-8, symlinks, submodules, file type changes and changes to a name or mode alone also get summaries.
+Visible text changes and image comparisons count toward the total. Above 32 MiB of HTML, the command warns and still opens the complete report.
 
 ## Comment on lines
 

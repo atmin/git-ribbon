@@ -128,8 +128,10 @@ func TestClassify(t *testing.T) {
 		base := r.commit("base", map[string]string{
 			"mode": "same\n", "edit": "old\n", "before\tname": "same name\n",
 			"bad-old": large + "old\xff\n", "bad-new": large + "old\n", "type": "file\n",
+			"pic.png": string(pngHeader(3, 2)), "exec.png": string(pngHeader(4, 2)),
 		})
 		r.git("mv", "before\tname", "after\tname")
+		r.git("mv", "pic.png", "moved.png")
 		r.git("rm", "--quiet", "type")
 		for _, name := range []string{"link", "type"} {
 			if err := os.Symlink("missing", filepath.Join(r.Dir, name)); err != nil {
@@ -144,7 +146,7 @@ func TestClassify(t *testing.T) {
 			r.write(name, content)
 		}
 		r.git("add", "--all")
-		r.git("update-index", "--chmod=+x", "mode", "edit")
+		r.git("update-index", "--chmod=+x", "mode", "edit", "exec.png")
 		r.git("update-index", "--add", "--cacheinfo", "160000,"+base+",module")
 		want := map[string]struct {
 			status, oldMode, newMode, reason string
@@ -157,6 +159,8 @@ func TestClassify(t *testing.T) {
 			"binary":       {"A", "000000", "100644", ReasonBinary, nil},
 			"edit":         {"M", "100644", "100755", "", &Counts{1, 1}},
 			"empty":        {"A", "000000", "100644", ReasonEmpty, &Counts{}},
+			"exec.png":     {"M", "100644", "100755", ReasonMode, &Counts{}},
+			"moved.png":    {"R", "100644", "100644", ReasonRename, &Counts{}},
 			"huge":         {"A", "000000", "100644", ReasonLineTooLong, nil},
 			"link":         {"A", "000000", "120000", ReasonLink, nil},
 			"mode":         {"M", "100644", "100755", ReasonMode, &Counts{}},
@@ -172,10 +176,15 @@ func TestClassify(t *testing.T) {
 				info.Reason != w.reason || !reflect.DeepEqual(info.Counts, w.counts) {
 				t.Errorf("%q: got %+v, counts %+v, want %+v", p.Path, info, info.Counts, w)
 			}
-			if names[info.NewName] || info.NewName != DisplayPath([]byte(p.Path)) || info.Status == "R" && info.OldName != `"before\tname"` {
+			if names[info.NewName] || info.NewName != DisplayPath([]byte(p.Path)) || p.Path == "after\tname" && info.OldName != `"before\tname"` {
 				t.Errorf("wrong or duplicate display names: %+v", info)
 			}
 			names[info.NewName] = true
+			// Only unknown binary content gains sizes. Pure renames and mode changes of an image stay as they were.
+			if wantBinary := p.Path == "binary"; (info.Binary != nil) != wantBinary ||
+				wantBinary && (info.Binary.Old != nil || info.Binary.New == nil || *info.Binary.New.Size != 3 || info.Binary.New.Format != "") {
+				t.Errorf("%q: binary metadata %+v", p.Path, info.Binary)
+			}
 			if w.reason != "" {
 				if info.Kind != "summary" || p.Record != nil || p.Excerpt != nil || info.Changes != 0 {
 					t.Errorf("unexpected text in summary: %+v", p)
