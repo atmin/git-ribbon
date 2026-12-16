@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
+import { createReview } from "../../internal/report/comments.js";
 import { startReport } from "../../internal/report/page.js";
 import { mount } from "../viewer.js";
 import { fakeDom } from "./fake-dom.js";
@@ -41,7 +42,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1) {
     assert.equal(options.controls, false);
     assert.equal(options.keys, false);
     return mount(area, record, options);
-  });
+  }, createReview());
   t.after(() => {
     page.dispose();
     env.restore();

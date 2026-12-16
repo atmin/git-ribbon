@@ -84,6 +84,19 @@
 // It returns null for an invalid side, a missing line or a gap in the range.
 // Raw comparisons have no range text.
 //
+// # Optional line actions
+//
+// For prepared input, set onLineAction(ranges) and lineActionLabel to add a
+// keyboard and pointer action to the gutter. Each range gives side, first and
+// last line numbers, and order in the comparison. Unified context can give
+// two choices. An invalid selection gives an empty array. The host chooses
+// a range and reads its text with rangeText. focusLine(side, line) returns
+// focus to the action after the host closes its controls.
+//
+// setMarkers([{side, line, element}]) replaces the host's gutter markers.
+// Each element stays with the same line across layout changes. The host owns
+// the markers and their listeners.
+//
 // # Summaries
 //
 // The host shows a summary directly, without calling mount. A summary has no

@@ -7,7 +7,7 @@ import { fakeDom } from "./fake-dom.js";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const { Index, Records } = JSON.parse(source("./packed.json"));
-const moduleText = source("../viewer.js") + "\n" + source("../../internal/report/page.js");
+const moduleText = ["../viewer.js", "../../internal/report/comments.js", "../../internal/report/page.js"].map(source).join("\n");
 const loadModule = (text) => import("data:text/javascript;base64," + Buffer.from(text).toString("base64"));
 const report = await loadModule(moduleText);
 

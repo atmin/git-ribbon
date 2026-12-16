@@ -122,7 +122,7 @@ function modeLabel(info) {
 
 // Only the selected record needs a read. The surrounding page keeps its
 // controls when the comparison changes, including after a damaged record.
-export function startReport(doc, mount) {
+export function startReport(doc, mount, review = createReview()) {
   const root = doc.getElementById("ribbon");
   function element(tag, name, text) {
     const node = doc.createElement(tag);
@@ -263,12 +263,17 @@ export function startReport(doc, mount) {
     const label = active < 0 ? `${total} ${total === 1 ? "change" : "changes"}` : `${before + active + 1} / ${total}`;
     counter.replaceChildren(label);
     counter.setAttribute("aria-label", active < 0 ? label : `Change ${before + active + 1} of ${total}`);
-    setDisabled(previous, before + Math.max(active, 0) === 0);
-    setDisabled(next, before + (active < 0 ? files[selected].changes : active + 1) === total);
+    setDisabled(previous, !!review.draft || before + Math.max(active, 0) === 0);
+    setDisabled(next, !!review.draft || before + (active < 0 ? files[selected].changes : active + 1) === total);
   }
 
   // Keep the requested file and change current even while the next file inflates.
   function selectFile(index, backwards = false) {
+    if (review.draft) {
+      picker.value = String(selected);
+      return;
+    }
+    invalid.remove();
     const info = files[index];
     if (!info) return;
     const id = ++request;
@@ -282,6 +287,7 @@ export function startReport(doc, mount) {
       view: wantedView, controls: false, keys: false, trackScroll: true,
       stickyInset: () => header.getBoundingClientRect().height,
       onViewChange: showView, onActiveChange: showChange,
+      lineActionLabel: "Add comment", onLineAction: openEditor,
     }).then((viewer) => {
       if (id !== request) return null;
       handle = viewer;
@@ -307,7 +313,15 @@ export function startReport(doc, mount) {
   }
 
   function keydown(event) {
-    if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.defaultPrevented || event.isComposing) return;
+    if (review.draft) {
+      if (event.key === "Escape") finishEditor(false);
+      else if (event.target === draft && event.key === "Enter" && (event.metaKey || event.ctrlKey)) finishEditor(true);
+      else return;
+      event.preventDefault();
+      return;
+    }
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
     if (target !== doc && target !== doc.body && target !== doc.documentElement && target !== area) return;
     const selection = doc.getSelection();
@@ -333,6 +347,116 @@ export function startReport(doc, mount) {
       if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
     });
   }
+  const win = doc.defaultView;
+  const editor = element("section", "editor");
+  editor.setAttribute("role", "dialog");
+  editor.setAttribute("aria-label", "Add comment");
+  const location = element("div", "location");
+  const sideButtons = ["old", "new"].map((side) => {
+    const node = element("button", side + "-side");
+    node.setAttribute("type", "button");
+    listen(node, "click", () => {
+      chooseSide(side);
+      draft.focus({ preventScroll: true });
+    });
+    return node;
+  });
+  const draft = element("textarea", "draft");
+  draft.setAttribute("aria-label", "Comment");
+  draft.setAttribute("placeholder", "Write a comment…");
+  draft.setAttribute("autocomplete", "off");
+  draft.setAttribute("spellcheck", "false");
+  const lifetime = element("p", "lifetime", "Comments stay in this tab. Closing or reloading can erase them without warning.");
+  lifetime.setAttribute("id", "ribbon-lifetime");
+  draft.setAttribute("aria-describedby", "ribbon-lifetime");
+  const actions = element("div", "actions");
+  const cancel = element("button", "cancel", "Cancel");
+  const save = element("button", "save", "Save");
+  save.setAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
+  save.setAttribute("title", "Save (⌘ or Ctrl + Enter)");
+  actions.append(cancel, save);
+  editor.append(location, draft, lifetime, actions);
+  const invalid = element("p", "invalid", "Select consecutive lines on one side.");
+  invalid.setAttribute("role", "alert");
+  let choices = [];
+
+  function warn(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  function syncReview() {
+    if (review.dirty) win.addEventListener("beforeunload", warn);
+    else win.removeEventListener("beforeunload", warn);
+    save.disabled = !review.draft?.text.trim();
+    if (picker.disabled !== !!review.draft) {
+      picker.disabled = !!review.draft;
+      showChange(active);
+    }
+  }
+
+  function describe({ side, first, last }) {
+    const name = side === "old" ? "Old" : "New";
+    return name + (first === last ? " line " + first : ` lines ${first}–${last}`);
+  }
+
+  function chooseSide(side) {
+    const choice = choices.find((c) => c.side === side);
+    const start = { ordinal: selected, side, line: choice.first, order: choice.order };
+    const attach = review.draft ? review.switchSide : review.begin;
+    if (!attach(start, { ...start, line: choice.last }, handle.rangeText)) return false;
+    for (const [i, node] of sideButtons.entries()) {
+      node.setAttribute("aria-pressed", String(side === (i ? "new" : "old")));
+    }
+    syncReview();
+    return true;
+  }
+
+  function openEditor(ranges) {
+    invalid.remove();
+    if (review.draft || !handle) return;
+    choices = ranges;
+    if (!ranges.length || !chooseSide(ranges[0].side)) {
+      choices = [];
+      root.append(invalid);
+      return;
+    }
+    draft.value = "";
+    if (ranges.length > 1) {
+      for (const [i, node] of sideButtons.entries()) {
+        node.replaceChildren(describe(ranges.find((c) => c.side === (i ? "new" : "old"))));
+      }
+      location.replaceChildren(...sideButtons);
+    } else {
+      location.replaceChildren(describe(ranges[0]));
+    }
+    editor.classList.toggle("ribbon-left", review.draft.side === "new" && handle.view === "split");
+    const row = handle.lineAt(review.draft.side, review.draft.first);
+    editor.classList.toggle("ribbon-above", row.getBoundingClientRect().top > win.innerHeight / 2);
+    root.append(editor);
+    doc.getSelection()?.removeAllRanges?.();
+    draft.focus({ preventScroll: true });
+  }
+
+  function finishEditor(keep) {
+    const { side, first } = review.draft;
+    if (keep && !review.save()) return;
+    if (!keep) review.cancel();
+    choices = [];
+    editor.remove();
+    draft.value = "";
+    syncReview();
+    if (!handle.focusLine(side, first)) area.focus({ preventScroll: true });
+  }
+
+  listen(draft, "input", () => {
+    review.write(draft.value);
+    syncReview();
+  });
+  listen(cancel, "click", () => finishEditor(false));
+  listen(save, "click", () => finishEditor(true));
+  listen(doc, "selectionchange", () => invalid.remove());
+
   let pointer = false;
   listen(picker, "pointerdown", () => { pointer = true; });
   listen(picker, "keydown", () => { pointer = false; });
@@ -357,6 +481,7 @@ export function startReport(doc, mount) {
     },
     dispose() {
       request++;
+      win.removeEventListener("beforeunload", warn);
       for (const remove of listeners) remove();
       loader.dispose();
       handle = null;

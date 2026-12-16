@@ -13,10 +13,21 @@ export function createReview() {
       (a.side === b.side ? a.id - b.id : a.side === "old" ? -1 : 1));
   }
 
+  function begin(from, to, rangeText) {
+    return !draft && setRange(from, to, rangeText, "");
+  }
+
+  // A context row may have two addresses. Keep the current draft until
+  // the other side has supplied its excerpt.
+  function switchSide(from, to, rangeText) {
+    if (draft?.id !== null || draft.ordinal !== from?.ordinal || draft.order !== from.order) return false;
+    return setRange(from, to, rangeText, draft.text);
+  }
+
   // The host supplies the first row's order in the comparison. The viewer
   // checks that every line on this side is present, even in numbered excerpts.
-  function begin(from, to, rangeText) {
-    if (draft || !from || !to) return false;
+  function setRange(from, to, rangeText, text) {
+    if (!from || !to) return false;
     const { ordinal, side, line: first, order } = from;
     const last = to.line;
     if (ordinal !== to.ordinal || side !== to.side || (side !== "old" && side !== "new") ||
@@ -25,7 +36,7 @@ export function createReview() {
     const excerpt = rangeText(side, first, last);
     if (typeof excerpt !== "string" || !excerpt) return false;
     // A selected string can be a slice backed by the whole source file.
-    draft = Object.freeze({ id: null, ordinal, side, first, last, order, excerpt: structuredClone(excerpt), text: "" });
+    draft = Object.freeze({ id: null, ordinal, side, first, last, order, excerpt: structuredClone(excerpt), text });
     return true;
   }
 
@@ -80,7 +91,7 @@ export function createReview() {
   }
 
   return {
-    begin, edit, write, save, cancel, remove, list, snapshot, acknowledge,
+    begin, switchSide, edit, write, save, cancel, remove, list, snapshot, acknowledge,
     get draft() { return draft; },
     get count() { return saved.size; },
     get canCopy() { return saved.size > 0 && !draft; },

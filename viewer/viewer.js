@@ -956,6 +956,155 @@ function contentWidth(el) {
   return Math.max(0, width - px(style && style.paddingLeft) - px(style && style.paddingRight));
 }
 
+// Each visible pane has one native button. Moving it within the gutter keeps
+// long files out of the tab order. Source order always follows the prepared ops,
+// including when the two sides scroll at different speeds in a split layout.
+function lineActions(root, handle, model, options, viewport) {
+  const doc = root.ownerDocument;
+  const rows = new Map();
+  const panes = new Map();
+  const unified = handle.view === "unified";
+  function address(side, line, order) {
+    const row = handle.lineAt(side, line);
+    const name = unified ? "both" : side;
+    if (!panes.has(name)) panes.set(name, { lines: [] });
+    const pane = panes.get(name);
+    if (!rows.has(row)) {
+      rows.set(row, { pane, row, order, index: pane.lines.length });
+      pane.lines.push(rows.get(row));
+    }
+    rows.get(row)[side] = line;
+  }
+  let old = 1;
+  let next = 1;
+  model.ops.forEach((op, order) => {
+    if (op.kind === "gap") {
+      old = op.oldStart;
+      next = op.newStart;
+      return;
+    }
+    if (op.kind !== "+") address("old", old++, order);
+    if (op.kind !== "-") address("new", next++, order);
+  });
+
+  function at(node) {
+    const point = handle.locate(node);
+    return point && rows.get(handle.lineAt(point.side, point.line));
+  }
+
+  // A DOM range can end just before the first character on the next line.
+  // Offset zero inside a later word highlight still belongs to that line.
+  function startsLine(node) {
+    while (node && !node.classList?.contains("gr-text")) {
+      if (node.previousSibling) return false;
+      node = node.parentElement;
+    }
+    return !!node;
+  }
+
+  function ranges(current) {
+    let a = current;
+    let b = current;
+    const selection = doc.getSelection();
+    if (hasSelection(selection) && selection.rangeCount) {
+      const range = selection.getRangeAt(0);
+      const start = at(range.startContainer);
+      const end = at(range.endContainer);
+      if (start || end) {
+        if (!start || !end || start.pane !== end.pane) return [];
+        if (start.pane === current.pane && start.index <= current.index && current.index <= end.index) {
+          // order counts gap records. The pane index counts only visible lines.
+          if (unified && end.order - start.order !== end.index - start.index) return [];
+          a = start;
+          b = start !== end && range.endOffset === 0 && startsLine(range.endContainer)
+            ? end.pane.lines[end.index - 1] : end;
+        }
+      }
+    }
+    const choices = [];
+    for (const side of ["new", "old"]) {
+      // A Unified selection must not silently skip omitted or opposite-side rows.
+      if (a[side] && b[side] && (!unified || b[side] - a[side] === b.order - a.order)) {
+        choices.push({ side, first: a[side], last: b[side], order: a.order });
+      }
+    }
+    return choices;
+  }
+
+  function place(point) {
+    const { pane, row } = point;
+    if (point === pane.current) return;
+    pane.current = point;
+    const location = point.new ? "new line " + point.new : "old line " + point.old;
+    const label = (options.lineActionLabel || "Line action") + " on " + location;
+    pane.button.setAttribute("aria-label", label);
+    pane.button.setAttribute("title", label + " · ↑ ↓ to move");
+    pane.button.remove();
+    row.append(pane.button);
+  }
+
+  function hover(event) {
+    if (event.buttons) return;
+    const point = at(event.target);
+    if (!point) return;
+    // Scrolling can send pointerover without a pointer move. Reparenting
+    // the focused button then would lose the keyboard position.
+    if (event.type === "pointerover" && doc.activeElement === point.pane.button) return;
+    place(point);
+  }
+
+  function move(event) {
+    const step = keyStep(event, doc.getSelection());
+    if (!step) return;
+    event.preventDefault();
+    const { pane, index } = at(event.target);
+    const point = pane.lines[index + step];
+    if (!point) return;
+    place(point);
+    pane.button.focus({ preventScroll: true });
+  }
+
+  function reveal({ currentTarget }) {
+    const [top, bottom] = viewport();
+    const rect = currentTarget.getBoundingClientRect();
+    if (rect.top < top || rect.bottom > bottom) currentTarget.scrollIntoView({ block: "center" });
+  }
+
+  const preserve = (event) => event.preventDefault();
+  const open = (event) => options.onLineAction(ranges(at(event.currentTarget)));
+  for (const pane of panes.values()) {
+    pane.button = build(doc, "button", { class: "gr-action", type: "button", "aria-keyshortcuts": "ArrowUp ArrowDown" });
+    if (model.digits > 5) pane.button.style.insetInlineStart = `calc(${2 * model.digits}ch + 14px)`;
+    pane.button.addEventListener("focus", reveal);
+    pane.button.addEventListener("mousedown", preserve);
+    pane.button.addEventListener("click", open);
+    pane.button.addEventListener("keydown", move);
+    place(pane.lines[0]);
+  }
+  const events = ["pointerover", "pointermove", "pointerup"];
+  for (const event of events) root.addEventListener(event, hover);
+
+  return {
+    focus(row) {
+      const point = rows.get(row);
+      if (!point) return false;
+      place(point);
+      point.pane.button.focus({ preventScroll: true });
+      return true;
+    },
+    dispose() {
+      for (const event of events) root.removeEventListener(event, hover);
+      for (const { button } of panes.values()) {
+        button.removeEventListener("focus", reveal);
+        button.removeEventListener("mousedown", preserve);
+        button.removeEventListener("click", open);
+        button.removeEventListener("keydown", move);
+        button.remove();
+      }
+    },
+  };
+}
+
 // mount shows a comparison in container. It compares two raw texts { oldName, newName, oldText, newText } itself.
 // Prepared edits { oldName, newName, original, edits } and numbered excerpts (see doc.go) keep the supplied changes.
 // The options:
@@ -973,6 +1122,9 @@ function contentWidth(el) {
 // Unified a kept row is on both sides: lineAt gives it for either, and locate names the new line and adds oldLine. They
 // return false or null elsewhere. changes counts the blocks on show. Excerpts always use Unified. For prepared edits
 // and excerpts, rangeText(side, first, last) gives the exact lines in an inclusive range, or null across a gap.
+// With prepared input, onLineAction(ranges) adds a gutter button with lineActionLabel. Each choice is
+// { side, first, last, order }. Unified context can offer both sides. A mixed or broken range gives no choices.
+// focusLine(side, line) returns focus to the button. setMarkers([{ side, line, element }]) replaces host markers.
 export function mount(container, comparison, options = {}) {
   const c = comparison;
   const prepared = c.original !== undefined || c.edits !== undefined;
@@ -1096,6 +1248,24 @@ export function mount(container, comparison, options = {}) {
   let splitButton = null;
   let unifiedButton = null;
 
+  let actions;
+  let markers = [];
+  let holders = [];
+
+  function drawMarkers() {
+    root.classList.toggle("gr-annotated", !!actions || markers.length > 0);
+    for (const holder of holders) holder.remove();
+    holders = [];
+    for (const { side, line, element } of markers) {
+      const row = handle.lineAt(side, line);
+      if (!row) continue;
+      const holder = build(doc, "span", { class: "gr-marker gr-marker-" + side }, [element]);
+      if (model.digits > 5 && side === "new") holder.style.insetInlineStart = `calc(${model.digits}ch + 12px)`;
+      row.append(holder);
+      holders.push(holder);
+    }
+  }
+
   function update() {
     const next = viewFor(state);
     if (splitButton) {
@@ -1112,9 +1282,16 @@ export function mount(container, comparison, options = {}) {
       splitButton.setAttribute("aria-pressed", String(view === "split"));
       unifiedButton.setAttribute("aria-pressed", String(view === "unified"));
     }
+    actions?.dispose();
     if (split) split.ctrl.dispose();
     split = null;
     uni = null;
+    render(anchor);
+    if (model && options.onLineAction) actions = lineActions(root, handle, model, options, () => visibleBounds(win, scroller, inset));
+    drawMarkers();
+  }
+
+  function render(anchor) {
     if (view === "unified") {
       if (!model) {
         content.replaceChildren(unifiedView(doc, { oldName: c.oldName, newName: c.newName, oldText, newText }));
@@ -1167,7 +1344,6 @@ export function mount(container, comparison, options = {}) {
   }
   root.append(content);
   container.append(root);
-  update();
 
   if (track) {
     win.addEventListener("scroll", unifiedScroll, { passive: true });
@@ -1182,7 +1358,15 @@ export function mount(container, comparison, options = {}) {
     observer.observe(container);
   }
 
-  return {
+  const handle = {
+    focusLine(side, line) {
+      return actions?.focus(handle.lineAt(side, line)) ?? false;
+    },
+    setMarkers(entries) {
+      if (!model || disposed) return;
+      markers = entries;
+      drawMarkers();
+    },
     get view() {
       return view;
     },
@@ -1241,6 +1425,10 @@ export function mount(container, comparison, options = {}) {
       if (disposed) return;
       disposed = true;
       if (observer) observer.disconnect();
+      actions?.dispose();
+      actions = null;
+      markers = [];
+      drawMarkers();
       if (track) {
         win.removeEventListener("scroll", unifiedScroll);
         scroller?.removeEventListener("scroll", unifiedScroll);
@@ -1256,4 +1444,6 @@ export function mount(container, comparison, options = {}) {
       root.remove();
     },
   };
+  update();
+  return handle;
 }

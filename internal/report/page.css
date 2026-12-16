@@ -84,3 +84,36 @@ body { margin: 0; }
   .ribbon-choice, .ribbon-header button { box-sizing: border-box; min-height: 44px; }
   .ribbon-header button { min-width: 44px; }
 }
+
+.ribbon-invalid, .ribbon-editor {
+  position: fixed;
+  z-index: 2;
+  right: 16px;
+  bottom: 16px;
+  width: min(390px, 100% - 32px);
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 6px 28px #0002, 0 1px 5px #0001;
+  background: var(--paper);
+}
+.ribbon-editor.ribbon-left { left: 16px; right: auto; }
+.ribbon-editor.ribbon-above { top: 16px; bottom: auto; }
+.ribbon-location, .ribbon-actions { display: flex; align-items: center; gap: 6px; }
+.ribbon-location { font: 500 13px/1.6 var(--mono); }
+.ribbon-actions { justify-content: flex-end; }
+.ribbon-editor button { cursor: pointer; color: inherit; background: var(--bar); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font: 500 13px/1.4 system-ui, sans-serif; }
+.ribbon-editor .ribbon-save { background: var(--focus); color: var(--paper); border-color: transparent; }
+.ribbon-editor .ribbon-save:disabled { opacity: .5; cursor: default; }
+.ribbon-editor button:focus-visible, .ribbon-draft:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ribbon-location button { font: inherit; padding: 3px 7px; }
+.ribbon-location button[aria-pressed="true"] { border-color: var(--focus); color: var(--focus); background: var(--paper); }
+.ribbon-draft { display: block; width: 100%; box-sizing: border-box; height: 7em; resize: vertical; margin: 10px 0; border: 1px solid var(--border); border-radius: 6px; color: inherit; background: var(--paper); font: inherit; padding: 8px; }
+.ribbon-lifetime { font-size: 12px; color: var(--muted); margin: 8px 0; }
+@media (pointer: coarse) {
+  .ribbon-draft { font-size: 16px; }
+  .ribbon-editor button { min-height: 44px; }
+}

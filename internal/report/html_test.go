@@ -65,6 +65,13 @@ func TestWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if asset.tag == "script" {
+			comments, err := os.ReadFile("comments.js")
+			if err != nil {
+				t.Fatal(err)
+			}
+			host = append(append(comments, '\n'), host...)
+		}
 		_, after, found := strings.Cut(html, asset.start)
 		trusted, _, end := strings.Cut(after, "</"+asset.tag+">")
 		if !found || !end || strings.Count(html, asset.start) != 1 || trusted != string(source)+"\n"+string(host)+asset.tail {

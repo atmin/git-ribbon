@@ -47,5 +47,17 @@ The command warns above 32 MiB and still opens the complete review.
 
 Temporary files can disappear during system cleanup. Copy the file to keep it. Delete the temporary file when you finish.
 
+## Comment on lines
+
+Hover over a line and click **+**. To comment on several lines, select text on one side and click **+** on a selected line.
+Selections must stay on the same side and cannot cross a gap. In Unified, choose Old or New for unchanged lines.
+
+With the keyboard, Tab to the **+** button in either pane. Move it with Up and Down, then press Enter.
+Choose Save or press Command+Enter on macOS or Ctrl+Enter on Linux. Escape cancels the draft.
+Save or cancel before changing files.
+
+Comments stay in this tab. The HTML file stays unchanged.
+Closing or reloading the tab loses your work. The page asks the browser to warn you, but the browser can skip the warning.
+
 The [viewer package](viewer/doc.go) also supplies the JavaScript and CSS for embedding in another page.
 Read [the project conventions](AGENTS.md) before contributing.
