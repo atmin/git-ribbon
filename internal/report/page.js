@@ -201,7 +201,16 @@ export function startReport(doc, mount, review = createReview()) {
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
   bar.append(file, views, steps);
-  header.append(title, bar);
+  const heading = element("div", "heading");
+  const tools = element("div", "tools");
+  const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
+  const count = element("span", "count", "0");
+  comments.append(element("span", "caption", "Comments"), count);
+  comments.setAttribute("aria-expanded", "false");
+  comments.setAttribute("aria-haspopup", "dialog");
+  tools.append(comments);
+  heading.append(title, tools);
+  header.append(heading, bar);
   const area = element("section", "comparison");
   area.setAttribute("tabindex", "-1");
   area.setAttribute("aria-label", "File comparison");
@@ -251,6 +260,8 @@ export function startReport(doc, mount, review = createReview()) {
   let wantedView = "split";
   let request = 0;
   let ready;
+  let highlighted = null;
+  let pendingVisit = null;
 
   function setDisabled(button, disabled) {
     if (disabled && !button.disabled && doc.activeElement === button) area.focus({ preventScroll: true });
@@ -268,7 +279,7 @@ export function startReport(doc, mount, review = createReview()) {
   }
 
   // Keep the requested file and change current even while the next file inflates.
-  function selectFile(index, backwards = false) {
+  function selectFile(index, backwards = false, visit = null) {
     if (review.draft) {
       picker.value = String(selected);
       return;
@@ -276,6 +287,9 @@ export function startReport(doc, mount, review = createReview()) {
     invalid.remove();
     const info = files[index];
     if (!info) return;
+    closeList(false);
+    highlighted = null;
+    pendingVisit = visit;
     const id = ++request;
     selected = index;
     handle = null;
@@ -291,16 +305,24 @@ export function startReport(doc, mount, review = createReview()) {
     }).then((viewer) => {
       if (id !== request) return null;
       handle = viewer;
-      if (handle) handle.goTo(active);
-      else {
+      const visit = pendingVisit;
+      pendingVisit = null;
+      if (handle) {
+        handle.goTo(active);
+        if (visit) revealComment(visit);
+        else renderMarkers();
+      } else {
         showView(null, false);
         showChange(-1);
+        // A failed load already has an alert in the comparison.
+        if (visit) comments.focus({ preventScroll: true });
       }
       return handle;
     });
   }
 
   function step(direction) {
+    pendingVisit = null;
     const target = active + direction;
     if (active >= 0 && target >= 0 && target < files[selected].changes) {
       if (handle) handle.goTo(target);
@@ -314,6 +336,13 @@ export function startReport(doc, mount, review = createReview()) {
 
   function keydown(event) {
     if (event.defaultPrevented || event.isComposing) return;
+    if (root.contains(list)) {
+      if (event.key === "Escape") {
+        closeList();
+        event.preventDefault();
+      }
+      return;
+    }
     if (review.draft) {
       if (event.key === "Escape") finishEditor(false);
       else if (event.target === draft && event.key === "Enter" && (event.metaKey || event.ctrlKey)) finishEditor(true);
@@ -376,7 +405,7 @@ export function startReport(doc, mount, review = createReview()) {
   save.setAttribute("title", "Save (⌘ or Ctrl + Enter)");
   actions.append(cancel, save);
   editor.append(location, draft, lifetime, actions);
-  const invalid = element("p", "invalid", "Select consecutive lines on one side.");
+  const invalid = element("p", "invalid");
   invalid.setAttribute("role", "alert");
   let choices = [];
 
@@ -388,6 +417,7 @@ export function startReport(doc, mount, review = createReview()) {
   function syncReview() {
     if (review.dirty) win.addEventListener("beforeunload", warn);
     else win.removeEventListener("beforeunload", warn);
+    comments.disabled = !!review.draft;
     save.disabled = !review.draft?.text.trim();
     if (picker.disabled !== !!review.draft) {
       picker.disabled = !!review.draft;
@@ -415,13 +445,14 @@ export function startReport(doc, mount, review = createReview()) {
   function openEditor(ranges) {
     invalid.remove();
     if (review.draft || !handle) return;
+    closeList(false);
     choices = ranges;
     if (!ranges.length || !chooseSide(ranges[0].side)) {
       choices = [];
+      invalid.replaceChildren("Select consecutive lines on one side.");
       root.append(invalid);
       return;
     }
-    draft.value = "";
     if (ranges.length > 1) {
       for (const [i, node] of sideButtons.entries()) {
         node.replaceChildren(describe(ranges.find((c) => c.side === (i ? "new" : "old"))));
@@ -430,6 +461,12 @@ export function startReport(doc, mount, review = createReview()) {
     } else {
       location.replaceChildren(describe(ranges[0]));
     }
+    showEditor();
+  }
+
+  function showEditor() {
+    editor.setAttribute("aria-label", review.draft.id === null ? "Add comment" : "Edit comment");
+    draft.value = review.draft.text;
     editor.classList.toggle("ribbon-left", review.draft.side === "new" && handle.view === "split");
     const row = handle.lineAt(review.draft.side, review.draft.first);
     editor.classList.toggle("ribbon-above", row.getBoundingClientRect().top > win.innerHeight / 2);
@@ -440,8 +477,12 @@ export function startReport(doc, mount, review = createReview()) {
 
   function finishEditor(keep) {
     const { side, first } = review.draft;
-    if (keep && !review.save()) return;
-    if (!keep) review.cancel();
+    if (keep) {
+      const saved = review.save();
+      if (!saved) return;
+      highlighted = saved.id;
+      updateComments();
+    } else review.cancel();
     choices = [];
     editor.remove();
     draft.value = "";
@@ -456,6 +497,151 @@ export function startReport(doc, mount, review = createReview()) {
   listen(cancel, "click", () => finishEditor(false));
   listen(save, "click", () => finishEditor(true));
   listen(doc, "selectionchange", () => invalid.remove());
+
+  const list = element("section", "list");
+  list.setAttribute("role", "dialog");
+  list.setAttribute("aria-label", "Comments");
+  const listHead = element("div", "list-head");
+  const close = element("button", "close-comments", "Close");
+  const listTitle = element("strong", "list-title");
+  listHead.append(listTitle, close);
+  const items = element("ol", "items");
+  list.append(listHead, items);
+
+  function updateComments() {
+    count.replaceChildren(String(review.count));
+    comments.setAttribute("aria-label", `Comments (${review.count})`);
+    renderMarkers();
+  }
+
+  // Group only the starts of comments on the same side. A selected range
+  // gets a small continuation mark on every line, including unchanged rows.
+  function renderMarkers() {
+    if (!handle) return;
+    const marks = new Map();
+    function at(side, line) {
+      const key = side + line;
+      if (!marks.has(key)) marks.set(key, { side, line, ids: [], element: element("span", "mark") });
+      return marks.get(key);
+    }
+    for (const comment of review.list()) {
+      if (comment.ordinal !== selected) continue;
+      const { side, first, last, id } = comment;
+      at(side, first).ids.push(id);
+      if (id === highlighted) {
+        for (let line = first; line <= last; line++) {
+          const range = element("span", "range");
+          range.setAttribute("aria-hidden", "true");
+          at(side, line).element.append(range);
+        }
+      }
+    }
+    for (const mark of marks.values()) {
+      const n = mark.ids.length;
+      if (!n) continue;
+      const marker = element("button", "marker");
+      const atLine = describe({ side: mark.side, first: mark.line, last: mark.line });
+      const label = `${n} ${n === 1 ? "comment" : "comments"} on ${atLine}`;
+      marker.setAttribute("aria-label", label);
+      marker.setAttribute("title", label);
+      marker.setAttribute("data-id", mark.ids[0]);
+      marker.classList.toggle("ribbon-multiple", n > 1);
+      mark.element.append(marker);
+    }
+    handle.setMarkers([...marks.values()]);
+  }
+
+  function closeList(restore = true) {
+    if (!root.contains(list)) return;
+    list.remove();
+    items.replaceChildren();
+    comments.setAttribute("aria-expanded", "false");
+    if (restore) comments.focus({ preventScroll: true });
+  }
+
+  function openList(id, markerLabel) {
+    if (review.draft) return;
+    invalid.remove();
+    pendingVisit = null;
+    const saved = review.list();
+    const group = markerLabel && saved.find((c) => c.id === id);
+    listTitle.replaceChildren(markerLabel || "Comments");
+    items.replaceChildren();
+    let focus;
+    for (const comment of saved) {
+      const item = element("li", "item");
+      item.setAttribute("data-id", comment.id);
+      if (group && group.ordinal === comment.ordinal && group.side === comment.side && group.first === comment.first) {
+        item.classList.add("ribbon-match");
+      }
+      const jump = element("button", "revisit");
+      const name = fileLabel(files[comment.ordinal]);
+      jump.append(element("span", "comment-path", name), element("span", "comment-line", describe(comment)),
+        element("span", "comment-text", comment.text));
+      const edit = element("button", "edit", "Edit");
+      const remove = element("button", "delete", "Delete");
+      item.append(jump, edit, remove);
+      items.append(item);
+      if (!focus || comment.id === id) focus = jump;
+    }
+    if (!saved.length) items.append(element("li", "no-comments", "Use + on a line to add a comment."));
+    if (!root.contains(list)) root.append(list);
+    comments.setAttribute("aria-expanded", "true");
+    (focus || close).focus();
+  }
+
+  function revealComment({ comment, edit }) {
+    const { id, side, first } = comment;
+    const row = handle.lineAt(side, first);
+    if (!row || !handle.lineAt(side, comment.last)) {
+      invalid.replaceChildren(`Could not locate ${describe(comment)}. Your comment is still in Comments.`);
+      root.append(invalid);
+      comments.focus({ preventScroll: true });
+      renderMarkers();
+      return;
+    }
+    highlighted = id;
+    renderMarkers();
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    if (edit && review.edit(id)) {
+      location.replaceChildren(describe(comment));
+      syncReview();
+      showEditor();
+    } else handle.focusLine(side, first);
+  }
+
+  // Delegation keeps replaced items and markers free of listener closures.
+  listen(comments, "click", () => root.contains(list) ? closeList() : openList());
+  listen(close, "click", () => closeList());
+  listen(doc, "pointerdown", (event) => {
+    if (!list.contains(event.target) && !comments.contains(event.target)) closeList(false);
+  });
+  listen(area, "click", (event) => {
+    const marker = event.target.closest(".ribbon-marker");
+    if (marker) openList(Number(marker.getAttribute("data-id")), marker.getAttribute("aria-label"));
+  });
+  listen(list, "click", (event) => {
+    const item = event.target.closest(".ribbon-item");
+    if (!item || review.draft) return;
+    const id = Number(item.getAttribute("data-id"));
+    const saved = review.list();
+    const i = saved.findIndex((c) => c.id === id);
+    if (i < 0) return;
+    if (event.target.closest(".ribbon-delete")) {
+      review.remove(id);
+      if (id === highlighted) highlighted = null;
+      syncReview();
+      updateComments();
+      openList((saved[i + 1] || saved[i - 1])?.id);
+      return;
+    }
+    const edit = !!event.target.closest(".ribbon-edit");
+    if (!edit && !event.target.closest(".ribbon-revisit")) return;
+    closeList(false);
+    const visit = { comment: saved[i], edit };
+    if (handle && selected === saved[i].ordinal) revealComment(visit);
+    else selectFile(saved[i].ordinal, false, visit);
+  });
 
   let pointer = false;
   listen(picker, "pointerdown", () => { pointer = true; });
