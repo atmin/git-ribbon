@@ -75,6 +75,40 @@ test("Markdown groups by file, keeps both rename paths, orders tied sides and pr
   ].join("\n\n") + "\n");
 });
 
+test("file comments come first under their path, keep duplicates and verbatim text and carry no bytes", () => {
+  const review = createReview();
+  const note = (ordinal, text) => {
+    assert.ok(review.beginFile(ordinal));
+    review.write(text);
+    return review.save();
+  };
+  add(review, 1, "new", 2, 2, 0, "x\n", "line note");
+  note(2, "picture");
+  note(1, "same");
+  note(1, "same");
+  note(0, "  keep  \n\n**md**\n");
+  const files = [plain, { ordinal: 1, oldName: "old\nname", newName: "new``file" }, { ordinal: 2, oldName: "img.png", newName: "img.png" }];
+  const markdown = formatReview({ scope: commit, files }, review.snapshot().comments);
+  assert.equal(markdown, [
+    "# Review of bbbbbbb",
+    "From `" + left + "` to `" + right + "`.",
+    "## `lib/a.js`",
+    "### File comment",
+    "  keep  \n\n**md**\n",
+    '## `"old\\nname"` → ```"new``file"```',
+    "### File comment",
+    "same",
+    "### File comment",
+    "same",
+    "### New line 2",
+    "```\nx\n```",
+    "line note",
+    "## `img.png`",
+    "### File comment",
+    "picture",
+  ].join("\n\n") + "\n");
+});
+
 test("scope and paths distinguish working, staged, root, unborn and merge-base comparisons", () => {
   const review = createReview();
   add(review, 0, "old", 7, 7, 0, "text\n", "note");

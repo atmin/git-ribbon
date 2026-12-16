@@ -135,6 +135,61 @@ test("a copy acknowledges only the exact saved revision, never an unsaved edit",
   assert.equal(review.dirty, false);
 });
 
+const note = (review, ordinal, text) => {
+  assert.ok(review.beginFile(ordinal));
+  review.write(text);
+  return review.save();
+};
+
+test("a file comment has only a file target, shares the draft rules and sorts before its line comments", () => {
+  const review = createReview();
+  for (const bad of [-1, 1.5, "0", NaN, undefined, null]) assert.equal(review.beginFile(bad), false);
+  assert.equal(review.draft, null);
+  assert.ok(review.beginFile(2));
+  assert.deepEqual(review.draft, { id: null, ordinal: 2, file: true, text: "" });
+  assert.equal(review.dirty, false);
+  assert.equal(review.beginFile(2), false);
+  assert.equal(review.begin(first, first, () => "x"), false);
+  assert.equal(review.switchSide(point(2, "new", 1, 0), point(2, "new", 1, 0), () => "x"), false);
+  review.write("  ");
+  assert.equal(review.save(), null);
+  review.write("mine");
+  assert.equal(review.dirty, true);
+  review.cancel();
+  assert.deepEqual([review.count, review.dirty], [0, false]);
+
+  const a = note(review, 2, "one");
+  assert.deepEqual(a, { id: a.id, ordinal: 2, file: true, text: "one" });
+  assert.throws(() => { a.text = "changed"; }, TypeError);
+  const line = add(review, "line", point(2, "old", 1, 0));
+  const b = note(review, 2, "one");
+  const earlier = add(review, "earlier", point(1, "new", 9, 9));
+  const later = note(review, 3, "later");
+  assert.deepEqual(review.list().map((c) => c.id), [earlier.id, a.id, b.id, line.id, later.id]);
+  // Editing and unloading change neither the order nor the target. A deleted ID is never reused.
+  assert.ok(review.edit(a.id));
+  assert.equal(review.switchSide(point(2, "new", 1, 0), point(2, "new", 1, 0), () => "x"), false);
+  review.write("revised");
+  assert.deepEqual(review.save(), { ...a, text: "revised" });
+  assert.ok(review.remove(b.id));
+  assert.notEqual(note(review, 2, "again").id, b.id);
+  assert.deepEqual(review.list().map((c) => c.text), ["earlier", "revised", "again", "line", "later"]);
+});
+
+test("a copy of file comments is acknowledged only while its saved revision is current", () => {
+  const review = createReview();
+  const a = note(review, 0, "file");
+  const stale = review.snapshot();
+  assert.ok(review.edit(a.id));
+  review.write("edited");
+  assert.equal(review.snapshot(), null);
+  review.save();
+  assert.equal(review.acknowledge(stale), false);
+  assert.equal(review.dirty, true);
+  assert.ok(review.acknowledge(review.snapshot()));
+  assert.equal(review.dirty, false);
+});
+
 test("deletion invalidates a pending copy and removing the last comment clears the warning", () => {
   const review = createReview();
   const a = add(review, "first");

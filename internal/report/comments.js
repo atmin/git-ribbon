@@ -15,10 +15,18 @@ export function createReview() {
     return !draft && setRange(from, to, rangeText, "");
   }
 
+  // A file comment has no range, side, row or excerpt, so a binary file can
+  // carry one. Any number can share a file.
+  function beginFile(ordinal) {
+    if (draft || !Number.isSafeInteger(ordinal) || ordinal < 0) return false;
+    draft = Object.freeze({ id: null, ordinal, file: true, text: "" });
+    return true;
+  }
+
   // A context row may have two addresses. Keep the current draft until
   // the other side has supplied its excerpt.
   function switchSide(from, to, rangeText) {
-    if (draft?.id !== null || draft.ordinal !== from?.ordinal || draft.order !== from.order) return false;
+    if (draft?.id !== null || draft.file || draft.ordinal !== from?.ordinal || draft.order !== from.order) return false;
     return setRange(from, to, rangeText, draft.text);
   }
 
@@ -89,7 +97,7 @@ export function createReview() {
   }
 
   return {
-    begin, switchSide, edit, write, save, cancel, remove, list, snapshot, acknowledge,
+    begin, beginFile, switchSide, edit, write, save, cancel, remove, list, snapshot, acknowledge,
     get draft() { return draft; },
     get count() { return saved.size; },
     get canCopy() { return saved.size > 0 && !draft; },
@@ -99,9 +107,10 @@ export function createReview() {
   };
 }
 
+// File comments come first in creation order, then the line comments.
 function commentOrder(a, b) {
-  return a.ordinal - b.ordinal || a.order - b.order ||
-    (a.side === b.side ? a.id - b.id : a.side === "old" ? -1 : 1);
+  return a.ordinal - b.ordinal || !a.file - !b.file ||
+    (a.file ? a.id - b.id : a.order - b.order || (a.side === b.side ? a.id - b.id : a.side === "old" ? -1 : 1));
 }
 
 function backticks(text, minimum) {
@@ -139,6 +148,10 @@ export function formatReview({ scope, files }, comments) {
       ordinal = comment.ordinal;
       const { oldName, newName } = files[ordinal];
       sections.push("## " + (oldName === newName ? reviewName(newName) : reviewName(oldName) + " → " + reviewName(newName)));
+    }
+    if (comment.file) {
+      sections.push("### File comment", comment.text);
+      continue;
     }
     const { side, first, last, excerpt, text } = comment;
     const label = side === "old" ? "Old" : "New";
