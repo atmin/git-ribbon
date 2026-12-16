@@ -114,6 +114,88 @@ The original recordings use macOS on Apple silicon. System fonts can change the 
 Check `docs/review.gif` and `docs/comments.gif` in the README after each run.
 The left pane should pause during the insertion. The Markdown should include the selected lines and comment.
 
+## Check binary previews by hand
+
+Automated tests use doubles for the browser decoder, so decoding and playback need a real browser.
+Build the command into a temporary directory and create a repository with two commits.
+The first commit holds `docs/review.gif` and the second holds `docs/comments.gif`, both as `anim.gif`. The two recordings differ in size, length and timing.
+The other files are PNGs that only declare a size, a changed binary file, a pure rename and a mode change.
+
+```sh
+(
+  set -eu
+  root=$PWD
+  bin=$(mktemp -d)
+  CGO_ENABLED=0 go build -o "$bin/git-ribbon" ./cmd/git-ribbon
+  repo=$(mktemp -d)
+  echo "bin=$bin repo=$repo" >&2
+  cd "$repo"
+  git init --quiet
+  git config user.name Reviewer
+  git config user.email reviewer@example.invalid
+  # A valid signature and header with no pixel data. The browser cannot decode it.
+  png() {
+    node -e 'const z = require("node:zlib"), n = +process.argv[1], h = Buffer.alloc(17)
+h.write("IHDR"); h.writeUInt32BE(n, 4); h.writeUInt32BE(n, 8); h.set([8, 2], 12)
+const c = Buffer.alloc(4); c.writeUInt32BE(z.crc32(h))
+process.stdout.write(Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d", "hex"), h, c]))' "$1"
+  }
+  cp "$root/docs/review.gif" anim.gif
+  png 4 >broken.png
+  png 6 >moved.png
+  printf 'a\0one' >data.bin
+  printf 'a\0tool' >tool.bin
+  git add .
+  git commit --quiet -m before
+  cp "$root/docs/comments.gif" anim.gif
+  png 5 >broken.png
+  printf 'a\0two' >data.bin
+  git mv moved.png renamed.png
+  chmod +x tool.bin
+  git add .
+  git commit --quiet -m after
+  wc -c "$root/docs/review.gif" "$root/docs/comments.gif"
+  PATH="$bin:$PATH" git ribbon HEAD
+)
+```
+
+Open the printed report in Chromium with the network disabled in the developer tools. The command warns once on stderr about embedded originals.
+Delete the temporary directories afterwards.
+
+Check the native decode errors and the summary-only changes.
+
+- `broken.png` shows an alert that its preview is missing or damaged, with the formats and sizes of both sides. The header keeps File comment and the file buttons. The other files still open.
+- `data.bin` shows the reason `binary content` and separate Old and New lines with their sizes.
+- `renamed.png` shows `the file was renamed without text changes` and `tool.bin` shows `only the file mode changed`. Neither shows File comment, file buttons or sizes.
+- Left, Right and the picker reach all five files in order. Up and Down skip the summaries and stop at `anim.gif` and `broken.png`.
+
+Check the grouped byte delta and the independent GIF timing in `anim.gif`.
+
+- The header reads `GIF · OLD → NEW bytes · DELTA bytes (PERCENT%)`. The `wc -c` lines printed by the script give the old size for `review.gif` and the new size for `comments.gif`.
+  The delta is NEW − OLD with a true minus sign and the percentage is the delta over OLD rounded to tenths. For example 2,000 → 1,500 gives `−500 bytes (−25%)`. Thousands carry commas.
+- Both sides show their first frame and no animation runs. Press Play. Both recordings start together and each plays at its own pace and length. Watch that one finishing or repeating does not move the other.
+- Press Stop. Both return to their first frames. Press Play, then choose Old. Playback stops and only the old side shows.
+- Add a file comment to `anim.gif` and copy the review. The Markdown shows `### File comment` and your text under `anim.gif` and holds no image bytes.
+
+### Additional checks
+
+Add each case inside the script, after the second commit and before the closing parenthesis. The script prints `bin` and `repo` on stderr. Delete the temporary directories after the last check.
+Make one more commit per comparison. Run `PATH="$bin:$PATH" git ribbon HEAD` once for each. Use real images you have for the PNG, JPEG and WebP samples.
+
+- **Widths.** Resize the window to 320, 719 and 720 pixels. Expect one column at the first two widths and two at 720. Check the light and dark themes and forced colors.
+- **Single sides.** Add a transparent PNG as `logo.png` in one commit and delete it in the next. Each commit shows one image with no Both, Old or New choice. In the light and dark themes a checkerboard shows through the transparent areas.
+- **Formats.** Change a PNG, a JPEG, a WebP and an animated WebP. Expect the right format in each header and a still first frame for the animated WebP. An animated PNG stays still too.
+- **Unsupported and limits.** `data.bin` keeps the plain summary. Run `png 5000 >big.png` for a declared 25 million pixels and `{ png 4; head -c 5300000 /dev/zero; } >large.png` for a file over 5 MiB. Each gets a summary with the side and reason.
+- **Mixed comments.** In one comparison, change a JS file, `anim.gif` and `data.bin`. Add two line comments to the JS file. Add a file comment to `anim.gif`. The JS file has no File comment button. The Markdown holds the line comments under the JS path and `### File comment` under the image.
+- **Rapid switches.** Hold Left and Right across all files with a GIF playing. Expect no stale image, no console error and a stopped GIF after each switch.
+- **Comments.** Save a file comment and a line comment. Revisit and edit each from the Comments list. Copy the review with the clipboard working. Then stub `navigator.clipboard.writeText` in the console to reject and copy again. Expect the selected Markdown and the **I copied it** button. Copy the report to a folder outside the checkout and open it with the network off. Expect no comments after the reopen.
+- **Many pairs.** Commit 12 PNGs of exactly 2,097,152 bytes as the baseline. In a second commit, change all 12 and nothing else. Put incompressible data in a valid private ancillary chunk before `IEND`, with the correct length and CRC. The complete report is over 32 MiB, opens and prints both the image warning and the 32 MiB warning.
+- **Resources.** Go through all 12 files twice by hand and collect garbage after each pass. Expect no reads for unselected files and at most two live posters. Expect no stale blob URLs and no growth in retained image handles on the second pass.
+  Measure reads with a DevTools logpoint on the `page.js` callback that calls `getElementById` with `ribbon-file-` plus the ordinal. Expect one hit per selected file with a record. Summaries have no record.
+  Before and after each pass, collect garbage and take a heap snapshot. Filter it by `HTMLCanvasElement` and `ImageBitmap` and compare the counts.
+  Count outstanding blob URLs with logpoints on create and revoke. The difference returns to its starting value.
+- **Warnings.** The image warning prints once on stderr before the report opens. A report over 32 MiB prints the separate size warning and still opens complete.
+
 ## Release
 
 A release comes from a stable tag in the form `vX.Y.Z`. The following files control the release.

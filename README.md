@@ -85,6 +85,7 @@ Check the contents before sharing. The HTML contains the comparison alone. Comme
 
 **Image previews embed the original image files.** Each file can carry private metadata, such as locations and camera details.
 The command warns on stderr before it opens a report with previews. Check the images before you share the HTML.
+Sharing the HTML shares those originals. The Markdown from **Copy review** holds your comments, paths, comparison names, Git IDs and text excerpts. It never holds image bytes or embedded image metadata.
 
 ## Read the changes
 
@@ -94,11 +95,23 @@ The counter treats each uninterrupted run of added or removed lines as one chang
 At 720 pixels of comparison width or more, choose Split or Unified. Narrower views use Unified.
 
 A PNG, JPEG, WebP or GIF that changed shows its old and new versions side by side. Both sides stack below 720 pixels.
+An added or deleted image has a single side.
+Git Ribbon identifies images by their bytes and ignores file names. A side can hold up to 5 MiB and 16 million pixels.
 For a pair, Both, Old and New in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
-An animated GIF stays still until you press Play. Stop returns it to its first frame.
+Switching the view stops any playing GIF.
+
+An animated GIF stays still until you press Play. Play starts every visible GIF at once and each one keeps its own frame timing.
+Stop returns each GIF to its first frame. Animated PNG and WebP images stay still and show their first frame.
+
 Every binary change adds Previous file and Next file buttons beside the picker. The header shows the known formats and sizes.
-It also shows the exact change in bytes, except when a present side has an unknown size.
-A side can hold up to 5 MiB and 16 million pixels. A pair that fails a check gets a summary that names the reason.
+Sizes use thousands separators. The header also shows the exact change in bytes and a percentage of the old size.
+It omits the change when a present side has an unknown size and omits the percentage when the old size is zero or the image is added or deleted.
+
+An image pair that fails a check gets a summary that names the side and the reason. The reasons include an invalid header, too many pixels and a file over the size limit.
+A side that is not a supported image keeps the plain binary summary.
+If the browser cannot decode an image, the file keeps its place, the page shows the sizes it knows and the other files stay usable.
+Git LFS pointer files are small text, so they stay text. Git Ribbon reads a changed binary working file as it is on disk and checks it against the content that Git reports.
+A clean filter can turn a working file into a text pointer. If Git reports a binary change and the file bytes fail the check, the file may get a summary.
 
 One outline surrounds each change. The active change has a blue outline.
 In Split, yellow shading pairs each old line with its replacement. Green marks extra new lines and red marks extra old lines.
@@ -121,6 +134,7 @@ In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code uni
 
 If the excerpts also exceed a limit, the file picker keeps the file and the page explains why it shows only a summary.
 Other binary files, invalid UTF-8, symlinks, submodules, file type changes and changes to a name or mode alone also get summaries.
+A summary for a binary file lists the known formats, dimensions and sizes of each side. A pure rename or a mode-only change keeps its plain summary.
 Visible text changes and image comparisons count toward the total. Above 32 MiB of HTML, the command warns and still opens the complete report.
 
 ## Comment on lines
@@ -137,7 +151,8 @@ Save or cancel before changing files.
 Choose **Comments** to revisit, edit or delete a comment. A marker beside a line opens the list at that line.
 
 An image or other binary file has no lines to select. Choose **File comment** in the header to comment on the whole file.
-The button appears for every binary change, including a preview that failed to load. A file can hold several file comments.
+The button appears for every binary change, including a preview that failed to load. A pure rename or a mode-only change has no button.
+A file can hold several file comments. Comments stay in the tab, and the shared HTML never carries them.
 The editor works as it does for lines. While it is open, the file picker and every change and file control stay off, and the image view and playback controls keep working.
 After you save, cancel or revisit a file comment, focus returns to **File comment**.
 
@@ -146,7 +161,7 @@ After you save, cancel or revisit a file comment, focus returns to **File commen
 Choose **Copy review** after saving at least one comment and closing the editor.
 The Markdown identifies the comparison and its resolved Git IDs. It groups comments by file and source order.
 Each line comment includes the path, side, line range and selected source. A rename includes both paths.
-A file comment appears first under its path with a **File comment** heading and your text. The Markdown never includes image bytes.
+A file comment appears first under its path with a **File comment** heading and your text. The Markdown never includes image bytes or metadata.
 Check the excerpts for secrets before sharing.
 
 If the browser blocks clipboard access or takes longer than three seconds to confirm, Git Ribbon selects the same Markdown for you.
