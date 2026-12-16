@@ -1,0 +1,466 @@
+package gitdiff
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type gotSection struct {
+	header []string
+	binary bool
+	body   string
+}
+
+type gotFile struct {
+	File
+	sections []gotSection
+}
+
+// readAll reads every file and every section body.
+func readAll(t *testing.T, s Scope) []gotFile {
+	t.Helper()
+	var files []gotFile
+	err := Read(context.Background(), s, func(f *File) error {
+		g := gotFile{File: *f}
+		for {
+			sec, err := f.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			body, err := io.ReadAll(sec.Body)
+			if err != nil {
+				return err
+			}
+			g.sections = append(g.sections, gotSection{sec.Header, sec.Binary, string(body)})
+		}
+		files = append(files, g)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	return files
+}
+
+func (r *testRepo) scope(args ...string) Scope {
+	r.t.Helper()
+	s, err := Resolve(context.Background(), r.runner(), args)
+	if err != nil {
+		r.t.Fatalf("Resolve: %v", err)
+	}
+	return s
+}
+
+// cacheinfo stages a blob at any path, including names the file system would
+// refuse.
+func (r *testRepo) cacheinfo(mode, path, content string) {
+	r.t.Helper()
+	out, errOut, err := r.gitRaw(r.Dir, []byte(content), "hash-object", "-w", "--stdin")
+	if err != nil {
+		r.t.Fatalf("hash-object: %v\n%s", err, errOut)
+	}
+	r.git("update-index", "--add", "--cacheinfo", mode, strings.TrimSpace(string(out)), path)
+}
+
+func TestRead(t *testing.T) {
+	zero := strings.Repeat("0", 40)
+
+	t.Run("modify add delete in path order", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"a.txt": "one\ntwo\n", "b.txt": "gone\n", "c.txt": "keep\n"})
+		r.write("a.txt", "one\nTWO\n")
+		r.write("b.txt", "")
+		os.Remove(filepath.Join(r.Dir, "b.txt"))
+		r.write("d.txt", "new\n")
+		r.git("add", "-A")
+		files := readAll(t, r.scope("--staged"))
+		if len(files) != 3 {
+			t.Fatalf("got %d files", len(files))
+		}
+		wantStatus := "MDA"
+		wantPath := []string{"a.txt", "b.txt", "d.txt"}
+		for i, f := range files {
+			if f.Ordinal != i || f.Status != wantStatus[i] || string(f.NewPath) != wantPath[i] && f.Status != 'D' || len(f.sections) != 1 {
+				t.Errorf("file %d: %+v", i, f.File)
+			}
+			if f.sections[0].header[0] != "diff --git a/"+wantPath[i]+" b/"+wantPath[i] {
+				t.Errorf("header %q", f.sections[0].header)
+			}
+		}
+		if got, want := files[0].sections[0].body, "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n"; got != want {
+			t.Errorf("body %q want %q", got, want)
+		}
+		if files[1].NewMode != "000000" || files[2].OldMode != "000000" || files[2].OldID != zero {
+			t.Errorf("modes %+v %+v", files[1].File, files[2].File)
+		}
+		if got, want := files[2].sections[0].body, "@@ -0,0 +1 @@\n+new\n"; got != want {
+			t.Errorf("added body %q want %q", got, want)
+		}
+	})
+
+	t.Run("unusual names", func(t *testing.T) {
+		r := newRepo(t)
+		base := r.commit("base", map[string]string{"keep": "k\n"})
+		_ = base
+		wantHeaders := map[string]string{
+			"tab\there":                     `diff --git "a/tab\there" "b/tab\there"`,
+			"line\ndiff --git a/x b/x\nend": `diff --git "a/line\ndiff --git a/x b/x\nend" "b/line\ndiff --git a/x b/x\nend"`,
+			"quote\"back\\slash":            `diff --git "a/quote\"back\\slash" "b/quote\"back\\slash"`,
+		}
+		names := []string{
+			"tab\there",
+			"line\ndiff --git a/x b/x\nend",
+			"x diff --git y",
+			"quote\"back\\slash",
+			"café ‮",
+			"bad\xff\xfename",
+			"sp ace",
+		}
+		for _, n := range names {
+			r.cacheinfo("100644", n, "content of "+n+"\n")
+		}
+		files := readAll(t, r.scope("--staged"))
+		if len(files) != len(names) {
+			t.Fatalf("got %d files for %d names", len(files), len(names))
+		}
+		seen := map[string]bool{}
+		display := map[string]bool{}
+		for _, f := range files {
+			seen[string(f.NewPath)] = true
+			d := DisplayPath(f.NewPath)
+			if display[d] {
+				t.Errorf("display %q is ambiguous", d)
+			}
+			display[d] = true
+			if len(f.sections) != 1 || !strings.Contains(f.sections[0].body, "content of") {
+				t.Errorf("%q: sections %+v", f.NewPath, f.sections)
+			}
+			if want, ok := wantHeaders[string(f.NewPath)]; ok {
+				if len(f.sections) == 1 {
+					first := f.sections[0].header[0]
+					if first != want {
+						t.Errorf("header %q want %q", first, want)
+					}
+					if strings.Contains(first, "\n") || strings.ContainsAny(first, "\t\r") {
+						t.Errorf("header holds a literal control character: %q", first)
+					}
+				}
+				delete(wantHeaders, string(f.NewPath))
+			}
+		}
+		for _, n := range names {
+			if !seen[n] {
+				t.Errorf("missing %q", n)
+			}
+		}
+		if got := DisplayPath([]byte("tab\there")); got != `"tab\there"` {
+			t.Errorf("display %s", got)
+		}
+		if got := DisplayPath([]byte("plain/café.txt")); got != "plain/café.txt" {
+			t.Errorf("display %s", got)
+		}
+		if got := DisplayPath([]byte("bad\xff")); got != `"bad\377"` {
+			t.Errorf("display %s", got)
+		}
+	})
+
+	t.Run("body lines that look like headers stay in the body", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"a": "x\n"})
+		r.write("a", "x\ndiff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n")
+		r.write("z", "last\n")
+		r.git("add", "-A")
+		files := readAll(t, r.scope("--staged"))
+		if len(files) != 2 || len(files[0].sections) != 1 || len(files[1].sections) != 1 {
+			t.Fatalf("%+v", files)
+		}
+		want := "@@ -1 +1,5 @@\n x\n+diff --git a/a b/a\n+--- a/a\n++++ b/a\n+@@ -1 +1 @@\n"
+		if files[0].sections[0].body != want {
+			t.Errorf("body %q", files[0].sections[0].body)
+		}
+	})
+
+	t.Run("renames, modes, binary and type change", func(t *testing.T) {
+		r := newRepo(t)
+		long := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n"
+		r.commit("base", map[string]string{
+			"mv.txt": long, "edit.txt": long + "tail\n", "mode.sh": "echo\n",
+			"bin": "plain\n", "tc": "was a file\n", "zz": "z\n",
+		})
+		r.git("mv", "mv.txt", "renamed.txt")
+		r.write("bin", "a\x00b\n")
+		r.write("zz", "z2\n")
+		r.git("add", "-A")
+		r.git("mv", "edit.txt", "renamed-edit.txt")
+		r.write("renamed-edit.txt", long+"tail changed\n")
+		r.git("add", "renamed-edit.txt")
+		r.git("update-index", "--chmod=+x", "mode.sh")
+		r.git("rm", "-q", "--cached", "tc")
+		r.cacheinfo("120000", "tc", "target")
+		files := readAll(t, r.scope("--staged"))
+		by := map[string]gotFile{}
+		for i, f := range files {
+			if f.Ordinal != i {
+				t.Errorf("ordinal %d at %d", f.Ordinal, i)
+			}
+			by[string(f.NewPath)] = f
+		}
+		if len(files) != 6 {
+			for _, f := range files {
+				t.Logf("%c %q %q", f.Status, f.OldPath, f.NewPath)
+			}
+			t.Fatalf("got %d files", len(files))
+		}
+		pure := by["renamed.txt"]
+		if pure.Status != 'R' || pure.Score != 100 || string(pure.OldPath) != "mv.txt" || len(pure.sections) != 1 || pure.sections[0].body != "" {
+			t.Errorf("pure rename %+v", pure)
+		}
+		ed := by["renamed-edit.txt"]
+		if ed.Status != 'R' || ed.Score >= 100 || string(ed.OldPath) != "edit.txt" || !strings.HasPrefix(ed.sections[0].body, "@@") {
+			t.Errorf("rename edit %+v", ed)
+		}
+		mode := by["mode.sh"]
+		if mode.OldMode != "100644" || mode.NewMode != "100755" || mode.sections[0].body != "" || mode.sections[0].binary {
+			t.Errorf("mode only %+v", mode)
+		}
+		bin := by["bin"]
+		if !bin.sections[0].binary || bin.sections[0].body != "" {
+			t.Errorf("binary %+v", bin)
+		}
+		tc := by["tc"]
+		if tc.Status != 'T' || len(tc.sections) != 2 {
+			t.Fatalf("type change %+v", tc)
+		}
+		if !strings.Contains(strings.Join(tc.sections[0].header, "\n"), "deleted file mode 100644") ||
+			!strings.Contains(strings.Join(tc.sections[1].header, "\n"), "new file mode 120000") {
+			t.Errorf("type change sections %+v", tc.sections)
+		}
+		if got := by["zz"]; len(got.sections) != 1 || !strings.Contains(got.sections[0].body, "+z2") {
+			t.Errorf("file after a type change %+v", got)
+		}
+	})
+
+	t.Run("working tree side has zero IDs", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"a": "1\n", "b": "2\n"})
+		r.write("a", "changed\n")
+		os.Remove(filepath.Join(r.Dir, "b"))
+		files := readAll(t, r.scope())
+		if len(files) != 2 {
+			t.Fatalf("got %d", len(files))
+		}
+		a := files[0]
+		if a.Status != 'M' || a.NewID != zero || a.OldID == zero || !strings.Contains(a.sections[0].body, "+changed") {
+			t.Errorf("a %+v", a.File)
+		}
+		if files[1].Status != 'D' || files[1].NewID != zero {
+			t.Errorf("b %+v", files[1].File)
+		}
+	})
+
+	t.Run("unmerged path is rejected", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"f": "base\n"})
+		r.git("checkout", "-q", "-b", "side")
+		r.commit("side", map[string]string{"f": "side\n"})
+		r.git("checkout", "-q", "main")
+		r.commit("main", map[string]string{"f": "main\n"})
+		if _, _, err := r.gitRaw(r.Dir, nil, "merge", "side"); err == nil {
+			t.Fatal("merge should conflict")
+		}
+		err := Read(context.Background(), r.scope("--staged"), func(*File) error { return nil })
+		if !errors.Is(err, ErrUnmerged) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("git failure", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"f": "x\n"})
+		s := r.scope()
+		s.Left = strings.Repeat("1", 40)
+		err := Read(context.Background(), s, func(*File) error { return nil })
+		var ge *GitError
+		if !errors.As(err, &ge) || ge.ExitCode == 0 {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("unconsumed sections are drained and errors stop the read", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"a": "1\n", "b": "1\n", "c": "1\n"})
+		for _, n := range []string{"a", "b", "c"} {
+			r.write(n, "2\n")
+		}
+		var seen []int
+		err := Read(context.Background(), r.scope(), func(f *File) error {
+			seen = append(seen, f.Ordinal)
+			return nil
+		})
+		if err != nil || len(seen) != 3 {
+			t.Fatalf("seen %v err %v", seen, err)
+		}
+		stop := errors.New("stop")
+		err = Read(context.Background(), r.scope(), func(f *File) error { return stop })
+		if !errors.Is(err, stop) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("reading leaves the index bytes alone", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"f": "x\n", "g": "y\n"})
+		path := filepath.Join(r.Dir, "f")
+		old := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		index := filepath.Join(r.Dir, ".git", "index")
+		before, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readAll(t, r.scope())
+		after, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Error("index changed")
+		}
+	})
+
+	t.Run("gitlink and changed gitlink target", func(t *testing.T) {
+		r := newRepo(t)
+		first, second := strings.Repeat("1", 40), strings.Repeat("2", 40)
+		r.commit("base", map[string]string{"keep": "k\n"})
+		r.git("update-index", "--add", "--cacheinfo", "160000,"+first+",sub")
+		r.git("commit", "--quiet", "-m", "add gitlink")
+		r.git("update-index", "--cacheinfo", "160000,"+second+",sub")
+		files := readAll(t, r.scope("--staged"))
+		if len(files) != 1 {
+			t.Fatalf("got %d files", len(files))
+		}
+		f := files[0]
+		if string(f.NewPath) != "sub" || f.Status != 'M' || f.OldMode != "160000" || f.NewMode != "160000" ||
+			f.OldID != first || f.NewID != second || len(f.sections) != 1 {
+			t.Fatalf("gitlink %+v", f.File)
+		}
+		want := "@@ -1 +1 @@\n-Subproject commit " + first + "\n+Subproject commit " + second + "\n"
+		if f.sections[0].body != want {
+			t.Errorf("body %q want %q", f.sections[0].body, want)
+		}
+	})
+
+	t.Run("user config that disables the index refresh adds no raw-only rows", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"touched": "same\n", "edited": "1\n"})
+		r.git("config", "diff.autoRefreshIndex", "false")
+		old := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(filepath.Join(r.Dir, "touched"), old, old); err != nil {
+			t.Fatal(err)
+		}
+		r.write("edited", "2\n")
+		files := readAll(t, r.scope())
+		if len(files) != 1 || string(files[0].NewPath) != "edited" || len(files[0].sections) != 1 {
+			t.Fatalf("got %+v", files)
+		}
+	})
+
+	t.Run("stream", testReadStream)
+	t.Run("bounded body", testReadBoundedBody)
+}
+
+// stream is a hand-written output of the diff command.
+func raw(status, path string) string {
+	oid := strings.Repeat("a", 40)
+	return ":100644 100644 " + oid + " " + oid + " " + status + "\x00" + path + "\x00"
+}
+
+func testReadStream(t *testing.T) {
+	run := func(in string) error {
+		return readStream(strings.NewReader(in), func(f *File) error {
+			for {
+				sec, err := f.Next()
+				if err == io.EOF {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if _, err := io.Copy(io.Discard, sec.Body); err != nil {
+					return err
+				}
+			}
+		})
+	}
+	hdr := "diff --git a/f b/f\nindex " + strings.Repeat("a", 40) + ".." + strings.Repeat("a", 40) + " 100644\n--- a/f\n+++ b/f\n"
+	if err := run(raw("M", "f") + "\x00" + hdr + "@@ -1 +1 @@\n-a\n+b\n"); err != nil {
+		t.Fatalf("valid stream: %v", err)
+	}
+	if err := run(""); err != nil {
+		t.Fatalf("empty stream: %v", err)
+	}
+	bad := map[string]string{
+		"raw record cut":        raw("M", "f")[:30],
+		"raw path cut":          raw("M", "f")[:len(raw("M", "f"))-1],
+		"missing section":       raw("M", "f") + "\x00",
+		"header cut":            raw("M", "f") + "\x00diff --git a/f b/f\nindex",
+		"body cut":              raw("M", "f") + "\x00" + hdr + "@@ -1 +1 @@\n-a\n+b",
+		"wrong path":            raw("M", "f") + "\x00diff --git a/g b/g\n--- a/g\n+++ b/g\n",
+		"wrong id":              raw("M", "f") + "\x00diff --git a/f b/f\nindex " + strings.Repeat("b", 40) + ".." + strings.Repeat("a", 40) + " 100644\n--- a/f\n+++ b/f\n",
+		"extra section":         raw("M", "f") + "\x00" + hdr + "diff --git a/f b/f\n--- a/f\n+++ b/f\n",
+		"unquoted odd path":     raw("M", "t\tb") + "\x00diff --git a/t\tb b/t\tb\n--- a/t\tb\n+++ b/t\tb\n",
+		"type change one patch": raw("T", "f") + "\x00" + hdr,
+		"unknown status":        raw("X", "f") + "\x00" + hdr,
+	}
+	for name, in := range bad {
+		if err := run(in); err == nil {
+			t.Errorf("%s: no error", name)
+		} else if !errors.Is(err, ErrTruncated) && !errors.Is(err, ErrMismatch) {
+			t.Errorf("%s: unclassified error %v", name, err)
+		}
+	}
+	if err := run(raw("U", "f") + "\x00* Unmerged path f\n"); !errors.Is(err, ErrUnmerged) {
+		t.Errorf("unmerged: %v", err)
+	}
+}
+
+func testReadBoundedBody(t *testing.T) {
+	// A single enormous line streams through a small reader without being
+	// held in memory by the reader.
+	oid := strings.Repeat("a", 40)
+	big := strings.Repeat("x", 3<<20)
+	in := raw("M", "f") + "\x00diff --git a/f b/f\nindex " + oid + ".." + oid + " 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n+" + big + "\n\\ No newline at end of file\n"
+	var total int
+	err := readStream(strings.NewReader(in), func(f *File) error {
+		sec, err := f.Next()
+		if err != nil {
+			return err
+		}
+		buf := make([]byte, 100)
+		for {
+			n, err := sec.Body.Read(buf)
+			total += n
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	})
+	if err != nil || total < len(big) {
+		t.Fatalf("total %d err %v", total, err)
+	}
+}

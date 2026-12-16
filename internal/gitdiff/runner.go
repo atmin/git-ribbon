@@ -51,6 +51,8 @@ func (e *GitError) Error() string {
 type Runner struct {
 	Git string
 	Dir string
+	// Env holds extra KEY=value settings for each call, after the fixed ones.
+	Env []string
 }
 
 // Command builds a Git call with an argument list. The caller owns starting it
@@ -62,7 +64,7 @@ func (r Runner) Command(ctx context.Context, args ...string) *exec.Cmd {
 	}
 	cmd := exec.CommandContext(ctx, bin, append([]string{"--no-lazy-fetch"}, args...)...)
 	cmd.Dir = r.Dir
-	cmd.Env = sanitizedEnv(os.Environ())
+	cmd.Env = append(sanitizedEnv(os.Environ()), r.Env...)
 	return cmd
 }
 
