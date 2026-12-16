@@ -65,7 +65,13 @@ body { margin: 0; }
 .ribbon-views button { min-height: 25px; padding-inline: 8px; }
 .ribbon-views svg { width: 15px; height: 15px; }
 .ribbon-views button[aria-pressed="true"] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px #0001; }
-.ribbon-views[hidden], .ribbon-slot[hidden] { display: none; }
+.ribbon-filenav { display: flex; gap: 2px; }
+.ribbon-filenav svg { width: 15px; height: 15px; }
+.ribbon-file-binary { flex-basis: 0; }
+.ribbon-slot .ribbon-image-tools { gap: 4px 8px; }
+.ribbon-slot .ribbon-image-tools button { min-height: 25px; padding: 0 8px; }
+.ribbon-delta.ribbon-binary { display: block; white-space: normal; overflow-wrap: anywhere; }
+.ribbon-views[hidden], .ribbon-slot[hidden], .ribbon-filenav[hidden] { display: none; }
 .ribbon-slot { margin-left: auto; }
 .ribbon-slot .ribbon-image-tools { margin: 0; }
 .ribbon-steps { gap: 2px; }

@@ -416,6 +416,45 @@ test("a pointer click in the image tools returns focus to the comparison but key
   assert.equal(area.focused, 1);
 });
 
+test("file buttons appear only for binary entries, stop at the ends and keep their keys and focus", async (t) => {
+  const { page, env, get, button, key, state, root } = setup(t, [1, 0, 1, 1], -1, { 0: "image", 1: "binary", 2: "image" });
+  await page.ready;
+  const [prev, next, area] = [button("Previous file"), button("Next file"), get("comparison")];
+  assert.deepEqual([get("filenav").hidden, prev.disabled, next.disabled, prev.getAttribute("aria-keyshortcuts"), next.getAttribute("aria-keyshortcuts")],
+    [false, true, false, "ArrowLeft", "ArrowRight"]);
+  assert.equal(root.byTag("button").filter((b) => b.getAttribute("aria-label") === "Next file").length, 1);
+  next.click();
+  next.click();
+  await page.ready;
+  assert.deepEqual([state()[0], prev.disabled, next.disabled], ["2", false, false]);
+  key("ArrowLeft");
+  await page.ready;
+  assert.equal(state()[0], "1");
+  // Keyboard activation keeps its focus unless the button goes away, so a text file hands it to the comparison.
+  next.click();
+  next.click();
+  await page.ready;
+  assert.deepEqual([state()[0], get("filenav").hidden, next.disabled], ["3", true, true]);
+  env.doc.activeElement = prev;
+  key("ArrowLeft");
+  await page.ready;
+  assert.deepEqual([state()[0], get("filenav").hidden], ["2", false]);
+  env.doc.activeElement = next;
+  next.fire("click", { detail: 0 });
+  await page.ready;
+  assert.deepEqual([state()[0], get("filenav").hidden, area.focused > 0], ["3", true, true]);
+});
+
+test("a focused file button at the end hands focus on before it is disabled", async (t) => {
+  const { page, env, get, button } = setup(t, [1, 1], -1, { 0: "image", 1: "image" });
+  await page.ready;
+  const [next, area] = [button("Next file"), get("comparison")];
+  env.doc.activeElement = next;
+  next.fire("click", { detail: 0 });
+  await page.ready;
+  assert.deepEqual([next.disabled, area.focused, button("Previous file").disabled], [true, 1, false]);
+});
+
 test("hiding a focused text or image control first returns focus to the comparison", async (t) => {
   const { page, env, get, button, key, tools } = setup(t, [1, 1], -1, { 1: "image" });
   await page.ready;

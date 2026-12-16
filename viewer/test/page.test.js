@@ -231,7 +231,8 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
   assert.deepEqual(await shown(2), [true, true, 0, "# changes"]);
   assert.match(get("comparison").textContent, /preview.*damaged/);
   assert.deepEqual(await shown(3), [true, true, 0, "# changes"]);
-  assert.equal(get("comparison").textContent, "binary content");
+  assert.equal(get("comparison").textContent, "binary contentOld: 0 bytesNew: 7 bytes");
+  assert.equal(get("delta").textContent, "0 → 7 bytes · +7 bytes");
   assert.deepEqual(await shown(4), [false, true, 0, "# / #"]);
   assert.deepEqual(root.byClass("gr-syntax-keyword").map((el) => el.textContent), ["const", "const"]);
   assert.equal(get("slot").children.length, 0);
@@ -239,6 +240,55 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
   assert.deepEqual(await shown(6), [false, true, 0, "# / #"]);
   assert.match(get("comparison").textContent, /Reduced context/);
   assert.deepEqual(read, ["ribbon-file-0", "ribbon-file-1", "ribbon-file-2", "ribbon-file-4", "ribbon-file-6"]);
+});
+
+test("binary files show their format, known sizes and exact byte change, wrapped under a long path", async (t) => {
+  const pic = (size, format = "png") => ({ size, format, width: 4, height: 3, ...(format === "gif" && { frames: 2 }) });
+  // Each case has the binary sides, the header text and, where given, the exact breakdown in the body.
+  const cases = [
+    [{ old: { size: 1000 }, new: { size: 1003 } }, "1,000 → 1,003 bytes · +3 bytes (+0.3%)", "Old: 1,000 bytesNew: 1,003 bytes"],
+    [{ old: { size: 3 }, new: { size: 2 } }, "3 → 2 bytes · −1 byte (−33.3%)"],
+    [{ old: { size: 4 }, new: { size: 5 } }, "4 → 5 bytes · +1 byte (+25%)"],
+    [{ old: { size: 5 }, new: { size: 5 } }, "5 → 5 bytes · 0 bytes (0%)"],
+    [{ old: { size: 0 }, new: { size: 4 } }, "0 → 4 bytes · +4 bytes"],
+    [{ old: null, new: pic(9) }, "PNG · 9 bytes · +9 bytes", "New: PNG, 4 × 3 px, 9 bytes"],
+    [{ old: pic(9), new: null }, "PNG · 9 bytes · −9 bytes", "Old: PNG, 4 × 3 px, 9 bytes"],
+    [{ old: {}, new: { size: 7 } }, "New 7 bytes", "New: 7 bytes"],
+    [{ old: { size: 7 }, new: {} }, "Old 7 bytes"],
+    [{ old: {}, new: {} }, "", ""],
+    // The ratio rounds to tenths exactly, with halves away from zero.
+    [{ old: { size: 80 }, new: { size: 103 } }, "80 → 103 bytes · +23 bytes (+28.8%)"],
+    [{ old: { size: 80 }, new: { size: 57 } }, "80 → 57 bytes · −23 bytes (−28.8%)"],
+    [{ old: { size: 2000 }, new: { size: 2001 } }, "2,000 → 2,001 bytes · +1 byte (+0.1%)"],
+    [{ old: { size: 2000 }, new: { size: 1999 } }, "2,000 → 1,999 bytes · −1 byte (−0.1%)"],
+    // A format that only one side has says which side it is, in both directions.
+    [{ old: pic(10), new: { size: 12 } }, "Old PNG · 10 → 12 bytes · +2 bytes (+20%)", "Old: PNG, 4 × 3 px, 10 bytesNew: 12 bytes"],
+    [{ old: { size: 12 }, new: pic(10) }, "New PNG · 12 → 10 bytes · −2 bytes (−16.7%)"],
+    [{ old: pic(156314, "gif"), new: pic(154260, "gif") }, "GIF · 156,314 → 154,260 bytes · −2,054 bytes (−1.3%)"],
+    [{ old: pic(5, "jpeg"), new: pic(6, "webp") }, "JPEG → WebP · 5 → 6 bytes · +1 byte (+20%)"],
+  ];
+  const long = "bin/" + "long-".repeat(30);
+  const files = cases.map(([binary], ordinal) => ({
+    ordinal, kind: "summary", changes: 0, reason: "binary content", counts: null, binary,
+    status: binary.old && binary.new ? "M" : binary.new ? "A" : "D",
+    oldMode: binary.old ? "100644" : "000000", newMode: binary.new ? "100644" : "000000",
+    oldName: long + ordinal, newName: long + ordinal,
+  }));
+  const { page, root } = setup(t, Buffer.from(JSON.stringify({ scope: { title: "Work" }, files })).toString("base64"), {});
+  const [picker] = root.byTag("select");
+  for (const [ordinal, [, text, breakdown]] of cases.entries()) {
+    picker.value = String(ordinal);
+    picker.fire("change");
+    await page.ready;
+    const delta = root.byClass("ribbon-delta")[0];
+    assert.equal(delta.textContent, text);
+    assert.equal(delta.hasClass("ribbon-binary"), true);
+    // The body gives the reason and a breakdown by side, never the change again.
+    const body = root.byClass("ribbon-comparison")[0].textContent;
+    assert.doesNotMatch(body, /→|\(.*%\)/);
+    if (breakdown !== undefined) assert.equal(body, "binary content" + breakdown);
+    assert.ok(root.byClass("ribbon-path")[0].textContent.includes(long + ordinal));
+  }
 });
 
 test("a damaged index explains the failure without mounting a viewer", (t) => {

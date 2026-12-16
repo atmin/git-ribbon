@@ -77,13 +77,46 @@ export async function inflateRecord(encoded, signal) {
   return reportJSON(await new Response(stream).arrayBuffer());
 }
 
-// The known formats and sizes of a binary file, for when its preview fails.
-function binarySummary({ old, new: added }) {
-  const side = (label, s) => s && `${label}: ${[
-    s.format && `${s.format} ${s.width} × ${s.height}`,
-    s.size === undefined ? "size unknown" : `${s.size} ${s.size === 1 ? "byte" : "bytes"}`,
-  ].filter(Boolean).join(", ")}.`;
-  return [side("Old", old), side("New", added)].filter(Boolean).join(" ");
+const grouped = (n) => n.toLocaleString("en-US");
+const bytesText = (n) => `${grouped(n)} ${n === 1 ? "byte" : "bytes"}`;
+const formatNames = { png: "PNG", jpeg: "JPEG", gif: "GIF", webp: "WebP" };
+
+// The change as a percentage of the base, rounded to tenths with halves away
+// from zero. Integers keep the ratio exact.
+function percentText(diff, base) {
+  const tenths = (BigInt(Math.abs(diff)) * 2000n + BigInt(base)) / (2n * BigInt(base));
+  const sign = tenths === 0n ? "" : diff < 0 ? "−" : "+";
+  return `${sign}${grouped(tenths / 10n)}${tenths % 10n ? "." + tenths % 10n : ""}%`;
+}
+
+// The header line of a binary file: the formats, the known sizes and the exact
+// byte change. An absent side counts as zero bytes for the change alone, and an
+// unknown size is never subtracted. A percentage needs a base that exists and is
+// not zero, so a deletion has none. Unavailable values are left out.
+function binaryText({ old, new: added }) {
+  const sides = [["Old", old], ["New", added]].filter(([, s]) => s);
+  const named = sides.filter(([, s]) => s.format);
+  let format = [...new Set(named.map(([, s]) => formatNames[s.format]))].join(" → ");
+  // A format that only one of two sides has must say which.
+  if (sides.length === 2 && named.length === 1) format = `${named[0][0]} ${format}`;
+  const sized = sides.filter(([, s]) => s.size !== undefined);
+  const sizes = sized.length === 2 ? `${grouped(sized[0][1].size)} → ${bytesText(sized[1][1].size)}`
+    : sized.map(([label, s]) => sides.length === 1 ? bytesText(s.size) : `${label} ${bytesText(s.size)}`).join(" · ");
+  const parts = [format, sizes];
+  const [from, to] = [old, added].map((s) => s ? s.size : 0);
+  if (from !== undefined && to !== undefined) {
+    const sign = to > from ? "+" : to < from ? "−" : "";
+    parts.push(sign + bytesText(Math.abs(to - from)) + (old && added && from > 0 ? ` (${percentText(to - from, from)})` : ""));
+  }
+  return parts.filter(Boolean).join(" · ");
+}
+
+// What the body of a summary or a damaged preview says of each side that has details.
+function binaryBreakdown({ old, new: added }) {
+  return [["Old", old], ["New", added]].map(([label, s]) => {
+    const details = s && [formatNames[s.format], s.width && `${s.width} × ${s.height} px`, s.size !== undefined && bytesText(s.size)].filter(Boolean);
+    return details?.length ? `${label}: ${details.join(", ")}` : "";
+  }).filter(Boolean);
 }
 
 // A loader owns the comparison container alone. The picker remains usable after
@@ -119,8 +152,9 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
   async function loadFile(info, options = {}) {
     if (disposed) return null;
     clear();
+    const known = info.binary ? binaryBreakdown(info.binary).map((text) => note(text, "status")) : [];
     if (info.kind === "summary") {
-      message(info.reason, "status");
+      message(info.reason, "status", ...known);
       return null;
     }
     message("Loading file…", "status");
@@ -156,7 +190,6 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
       if (task.signal.aborted) return null;
       clear();
       const noGzip = error instanceof GzipUnavailable || error?.gzipUnavailable;
-      const known = info.kind === "image" && info.binary ? [note(binarySummary(info.binary), "status")] : [];
       message(noGzip ? error.message : `The ${info.kind === "image" ? "preview" : "comparison"} for this file is missing or damaged.`, "alert", ...known);
       return null;
     } finally {
@@ -244,10 +277,18 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     picker.append(option);
   }
   choice.append(ordinal, path, icon("m5 8 5 5 5-5"), picker);
+  // Binary entries step between files here, as text entries step between changes.
+  const fileNav = element("div", "filenav");
+  fileNav.hidden = true;
+  const previousFile = button("Previous file", "previous-file", "m12 5-5 5 5 5");
+  const nextFile = button("Next file", "next-file", "m8 5 5 5-5 5");
+  previousFile.setAttribute("aria-keyshortcuts", "ArrowLeft");
+  nextFile.setAttribute("aria-keyshortcuts", "ArrowRight");
+  fileNav.append(previousFile, nextFile);
   const status = element("span", "status");
   const mode = element("span", "mode");
   const delta = element("span", "delta");
-  file.append(choice, status, mode, delta);
+  file.append(choice, fileNav, status, mode, delta);
 
   const views = element("div", "views");
   const split = button("Side by side", "split", "M3 3h14v14H3zM10 3v14");
@@ -311,7 +352,11 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     const label = modeLabel(info);
     mode.hidden = !label;
     mode.replaceChildren(label);
-    if (info.counts) {
+    delta.classList.toggle("ribbon-binary", !!info.binary);
+    file.classList.toggle("ribbon-file-binary", !!info.binary);
+    if (info.binary) {
+      delta.replaceChildren(binaryText(info.binary));
+    } else if (info.counts) {
       delta.replaceChildren(element("span", "added", "+" + info.counts.additions), element("span", "removed", "−" + info.counts.removals));
     } else {
       delta.replaceChildren("Line counts unavailable");
@@ -349,6 +394,12 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     setDisabled(next, !!review.draft || before + (active < 0 ? files[selected].changes : active + 1) === total);
   }
 
+  function showFiles() {
+    fileNav.hidden = !files[selected].binary;
+    setDisabled(previousFile, !!review.draft || selected === 0);
+    setDisabled(nextFile, !!review.draft || selected === files.length - 1);
+  }
+
   // Keep the requested file and change current even while the next file inflates.
   function selectFile(index, backwards = false, visit = null) {
     if (review.draft) {
@@ -365,10 +416,11 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     selected = index;
     handle = null;
     // Focus must not fall to the page when a focused control goes away.
-    if (slot.contains(doc.activeElement) || info.binary && views.contains(doc.activeElement)) area.focus({ preventScroll: true });
+    if (slot.contains(doc.activeElement) || (info.binary ? views : fileNav).contains(doc.activeElement)) area.focus({ preventScroll: true });
     views.hidden = !!info.binary;
     slot.hidden = true;
     showFile(info);
+    showFiles();
     showView(null, false);
     showChange(backwards || !info.changes ? info.changes - 1 : 0);
     root.scrollIntoView({ block: "start" });
@@ -507,6 +559,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     if (picker.disabled !== !!review.draft) {
       picker.disabled = !!review.draft;
       showChange(active);
+      showFiles();
     }
   }
 
@@ -834,6 +887,8 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   listen(slot, "click", (event) => {
     if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
   });
+  click(previousFile, () => selectFile(selected - 1, true));
+  click(nextFile, () => selectFile(selected + 1));
   click(previous, () => step(-1));
   click(next, () => step(1));
   for (const [node, view] of [[split, "split"], [unified, "unified"]]) {

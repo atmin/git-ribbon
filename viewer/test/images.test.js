@@ -408,7 +408,7 @@ test("the loader attaches the real handle and replaces it without leaks, even wh
   const first = await loader.loadFile(files[0]);
   assert.deepEqual([first.changes, c.byClass("ribbon-image").length, env.live().length], [1, 1, 1]);
   assert.equal(await loader.loadFile(files[3]), null);
-  assert.deepEqual([first.changes, c.byClass("ribbon-image").length, c.textContent], [0, 0, "binary content"]);
+  assert.deepEqual([first.changes, c.byClass("ribbon-image").length, c.textContent], [0, 0, "binary contentOld: 0 bytesNew: 7 bytes"]);
   balanced(log, env);
 
   const gates = [];

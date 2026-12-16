@@ -234,7 +234,7 @@ test("only the selected image record is read and no text viewer mounts for it", 
   const pair = await loader.loadFile(imageFiles[0]);
   assert.deepEqual([pair.changes, c.textContent, pair.record.old.length, pair.record.new.length], [1, "preview pic.png", 86, 94]);
   assert.equal(await loader.loadFile(imageFiles[3]), null);
-  assert.deepEqual([pair.disposed, c.textContent, reads], [true, "binary content", [0]]);
+  assert.deepEqual([pair.disposed, c.textContent, reads], [true, "binary contentOld: 0 bytesNew: 7 bytes", [0]]);
   assert.equal((await loader.loadFile(imageFiles[2])).record.new, null);
   assert.equal((await loader.loadFile(imageFiles[1])).record.old, null);
   assert.deepEqual([reads, disposed], [[0, 2, 1], [0, 2]]);
@@ -350,13 +350,16 @@ test("a damaged image shows an alert and the known formats and sizes", async (t)
   const { c, loader } = setup(t, { read: (i) => i === 0 ? bad.encoded : packed.Records[i], images: stubImages() });
   assert.equal(await loader.loadFile(bad.info), null);
   assert.match(c.textContent, /damaged/);
-  assert.deepEqual(c.children.map((p) => p.getAttribute("role")), ["alert", "status"]);
-  assert.equal(c.children[1].textContent, "Old: png 2 × 2, 86 bytes. New: png 3 × 2, 94 bytes.");
+  assert.deepEqual(c.children.map((p) => p.getAttribute("role")), ["alert", "status", "status"]);
+  assert.deepEqual(c.children.slice(1).map((p) => p.textContent), ["Old: PNG, 2 × 2 px, 86 bytes", "New: PNG, 3 × 2 px, 94 bytes"]);
   const gone = { ...imageFiles[1], binary: { old: null, new: { size: 1, format: "gif", width: 1, height: 1, frames: 1 } } };
   assert.equal(await loader.loadFile(gone), null);
-  assert.equal(c.children[1].textContent, "New: gif 1 × 1, 1 byte.");
+  assert.deepEqual(c.children.slice(1).map((p) => p.textContent), ["New: GIF, 1 × 1 px, 1 byte"]);
   assert.equal(await loader.loadFile({ ...imageFiles[2], binary: { old: { size: 0 }, new: null } }), null);
-  assert.equal(c.children[1].textContent, "Old: 0 bytes.");
+  assert.deepEqual(c.children.slice(1).map((p) => p.textContent), ["Old: 0 bytes"]);
+  const summary = { kind: "summary", reason: "binary content", binary: { old: { size: 2 }, new: { size: 1234567 } } };
+  assert.equal(await loader.loadFile(summary), null);
+  assert.deepEqual(c.children.map((p) => p.textContent), ["binary content", "Old: 2 bytes", "New: 1,234,567 bytes"]);
   assert.equal((await loader.loadFile(imageFiles[2])).changes, 1);
   assert.doesNotMatch(c.textContent, /damaged/);
   const wrong = { ...stubImages(), mount: async () => ({ changes: 2, attach() {}, dispose() { wrong.disposed = true; } }) };
@@ -379,7 +382,7 @@ test("images without a mount or without gzip show an alert and keep summaries", 
     assert.equal(await gzip.loader.loadFile(imageFiles[0]), null);
     assert.match(gzip.c.textContent, /browser.*gzip/i);
     assert.equal(await gzip.loader.loadFile(imageFiles[3]), null);
-    assert.equal(gzip.c.textContent, "binary content");
+    assert.equal(gzip.c.textContent, "binary contentOld: 0 bytesNew: 7 bytes");
   } finally {
     Object.defineProperty(globalThis, "DecompressionStream", saved);
   }
@@ -408,7 +411,7 @@ test("a late image mount cannot replace a newer file, a summary or a disposed pa
   assert.equal(await loader.loadFile(imageFiles[3]), null);
   mounts[1].reject(new Error("old error"));
   assert.equal(await failed, null);
-  assert.equal(c.textContent, "binary content");
+  assert.equal(c.textContent, "binary contentOld: 0 bytesNew: 7 bytes");
 
   const last = loader.loadFile(imageFiles[2]);
   await until(() => mounts.length === 3);
