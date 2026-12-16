@@ -158,6 +158,10 @@ async function setup(t, writeText) {
   const root = env.container();
   const files = [plain, { ordinal: 1, oldName: "b.txt", newName: "b.txt" }].map((f) =>
     ({ ...f, kind: "full", changes: 1, status: "M" }));
+  files.push({
+    ordinal: 2, oldName: "pic.bin", newName: "pic.bin", kind: "summary", changes: 0, status: "M", reason: "binary content",
+    oldMode: "100644", newMode: "100644", binary: { old: { size: 1 }, new: { size: 3 } },
+  });
   const index = { scope: commit, files };
   const encoded = Buffer.from(JSON.stringify(index)).toString("base64");
   const reads = [];
@@ -227,6 +231,36 @@ test("copy is disabled while empty or editing, copies retained excerpts once, th
   await open("new", "an edit");
   assert.ok(warns());
   get("cancel").click();
+  assert.equal(warns(), false);
+});
+
+test("a file comment warns, copies and falls back to manual copy like a line comment", async (t) => {
+  const { get, page, copy, warns, review, index } = await setup(t, async () => { throw new Error("denied"); });
+  get("picker").value = "2";
+  get("picker").fire("change");
+  await page.ready;
+  get("file-comment").click();
+  assert.ok(get("copy").disabled);
+  get("draft").value = "  whole file  ";
+  get("draft").fire("input");
+  assert.ok(warns());
+  get("save").click();
+  assert.equal(get("file-comment").focused, 1);
+  const expected = formatReview(index, review.list());
+  assert.match(expected, /^## `pic\.bin`\n\n### File comment\n\n {2}whole file {2}\n$/m);
+  await copy();
+  assert.equal(get("markdown").textContent, expected);
+  assert.ok(warns(), "showing the text alone keeps the warning");
+  get("confirm-copy").click();
+  assert.equal(warns(), false);
+  // An edit that is still open when the page goes away leaves no warning behind.
+  get("comments").click();
+  get("list").fire("click", { target: get("edit") });
+  assert.equal(get("editor").getAttribute("aria-label"), "Edit file comment");
+  get("draft").value = "changed";
+  get("draft").fire("input");
+  assert.ok(warns());
+  page.dispose();
   assert.equal(warns(), false);
 });
 

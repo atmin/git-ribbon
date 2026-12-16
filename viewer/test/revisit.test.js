@@ -7,7 +7,14 @@ import { createReview } from "../../internal/report/comments.js";
 import { startReport } from "../../internal/report/page.js";
 import { fakeDom } from "./fake-dom.js";
 
-async function setup(t) {
+// Binary entries follow the text files. Their previews load nothing, so a summary stays and an image fails.
+const side = { size: 1, format: "png", width: 1, height: 1 };
+const binaries = [
+  { oldName: "a.bin", newName: "a.bin", kind: "summary", changes: 0, reason: "binary content", binary: { old: { size: 1 }, new: { size: 2 } } },
+  { oldName: "p.png", newName: "p.png", kind: "image", changes: 1, binary: { old: side, new: side } },
+];
+
+async function setup(t, extra = []) {
   const env = fakeDom();
   const { doc } = env;
   const root = env.container();
@@ -20,6 +27,7 @@ async function setup(t) {
   const files = records.map(({ oldName, newName, excerpts }, ordinal) => ({
     oldName, newName, ordinal, kind: excerpts ? "excerpt" : "full", changes: 1, status: ordinal ? "M" : "R",
   }));
+  files.push(...extra.map((b, i) => ({ ordinal: files.length + i, status: "M", oldMode: "100644", newMode: "100644", ...b })));
   const index = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files })).toString("base64");
   const encoded = records.map((r) => gzipSync(JSON.stringify(r)).toString("base64"));
   doc.getElementById = (id) => {
@@ -231,6 +239,58 @@ test("a missing row reports the failed revisit and lets the reader reopen Commen
   choose(0);
   assert.equal(get("invalid"), undefined);
   assert.equal(review.count, 1);
+});
+
+test("file comments on a summary and a failed preview mix with line comments through every kind of visit", async (t) => {
+  const { add, get, all, choose, file, type, review, page } = await setup(t, binaries);
+  let field;
+  const mark = (ordinal, text) => {
+    get("file-comment").click();
+    field = get("draft");
+    type(text);
+    get("save").click();
+    assert.deepEqual([review.list().at(-1).ordinal, get("editor")], [ordinal, undefined]);
+  };
+  await add("old", 2, "line");
+  for (const [ordinal, text] of [[2, "summary note"], [3, "image note"]]) {
+    assert.equal(await file(ordinal), null);
+    mark(ordinal, text);
+  }
+  assert.equal(get("count").textContent, "3");
+  assert.equal(get("file-comment").focused, 2);
+  get("comments").click();
+  assert.equal(all("item").length, 3);
+  assert.match(all("item")[1].textContent, /a\.bin.*File comment.*summary note/);
+  assert.match(all("item")[2].textContent, /p\.png.*File comment.*image note/);
+
+  // A revisit of a file comment leaves the loader's null result and returns to File comment.
+  choose(1);
+  assert.equal(await page.ready, null);
+  assert.deepEqual([get("picker").value, review.draft, get("file-comment").focused], ["2", null, 3]);
+  // Editing a failed preview, then cancelling, keeps the saved comment and the focus.
+  const focused = field.focused;
+  choose(2, "edit");
+  assert.equal(await page.ready, null);
+  assert.equal(get("editor").getAttribute("aria-label"), "Edit file comment");
+  assert.match(get("location").textContent, /File comment/);
+  assert.deepEqual([get("draft").value, get("draft").focused, get("comments").disabled], ["image note", focused + 1, true]);
+  type("changed");
+  get("cancel").click();
+  assert.deepEqual([review.list()[2].text, get("file-comment").focused, get("editor")], ["image note", 4, undefined]);
+  // A later choice supersedes an unfinished edit visit.
+  choose(1, "edit");
+  const late = page.ready;
+  choose(0);
+  assert.ok(await page.ready);
+  assert.equal(await late, null);
+  assert.deepEqual([get("picker").value, review.draft, get("editor")], ["0", null, undefined]);
+
+  // Deleting one comment at a time ends with the hint for both kinds of target.
+  choose(2, "delete");
+  choose(1, "delete");
+  choose(0, "delete");
+  assert.equal(get("count").textContent, "0");
+  assert.equal(get("no-comments").textContent, "Use + on a line or File comment on a binary file to add a comment.");
 });
 
 test("a short line range wraps as a unit after a long path", () => {

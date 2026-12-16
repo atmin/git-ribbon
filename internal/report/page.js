@@ -284,7 +284,10 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   const nextFile = button("Next file", "next-file", "m8 5 5 5-5 5");
   previousFile.setAttribute("aria-keyshortcuts", "ArrowLeft");
   nextFile.setAttribute("aria-keyshortcuts", "ArrowRight");
-  fileNav.append(previousFile, nextFile);
+  // A file comment needs no row, so every entry with binary metadata takes one, even after a failed preview.
+  const fileComment = button("File comment", "file-comment", "M5 3h10v14H5zM8 7h4M8 11h4");
+  fileComment.append(element("span", "file-label", "File comment"));
+  fileNav.append(previousFile, nextFile, fileComment);
   const status = element("span", "status");
   const mode = element("span", "mode");
   const delta = element("span", "delta");
@@ -398,6 +401,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     fileNav.hidden = !files[selected].binary;
     setDisabled(previousFile, !!review.draft || selected === 0);
     setDisabled(nextFile, !!review.draft || selected === files.length - 1);
+    setDisabled(fileComment, !!review.draft);
   }
 
   // Keep the requested file and change current even while the next file inflates.
@@ -440,11 +444,14 @@ export function startReport(doc, mount, review = createReview(), images = null) 
         handle.goTo(active);
         if (visit) revealComment(visit);
         else renderMarkers();
-      } else if (!viewer) {
-        showView(null, false);
-        showChange(-1);
-        // A failed load already has an alert in the comparison.
-        if (visit) comments.focus({ preventScroll: true });
+      } else {
+        if (!viewer) {
+          showView(null, false);
+          showChange(-1);
+        }
+        // A file comment needs no viewer. A failed load already has an alert in the comparison.
+        if (visit?.comment.file) revealComment(visit);
+        else if (visit && !viewer) comments.focus({ preventScroll: true });
       }
       return viewer;
     });
@@ -563,7 +570,8 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     }
   }
 
-  function describe({ side, first, last }) {
+  function describe({ file, side, first, last }) {
+    if (file) return "File comment";
     const name = side === "old" ? "Old" : "New";
     return name + (first === last ? " line " + first : ` lines ${first}–${last}`);
   }
@@ -602,30 +610,43 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     showEditor();
   }
 
+  // A file comment has no row to sit beside, so it keeps the default corner.
+  function openFileEditor() {
+    invalid.remove();
+    if (!files[selected].binary || !review.beginFile(selected)) return;
+    closeList(false);
+    pendingVisit = null;
+    choices = [];
+    location.replaceChildren(describe(review.draft));
+    syncReview();
+    showEditor();
+  }
+
   function showEditor() {
-    editor.setAttribute("aria-label", review.draft.id === null ? "Add comment" : "Edit comment");
-    draft.value = review.draft.text;
-    editor.classList.toggle("ribbon-left", review.draft.side === "new" && handle.view === "split");
-    const row = handle.lineAt(review.draft.side, review.draft.first);
-    editor.classList.toggle("ribbon-above", row.getBoundingClientRect().top > win.innerHeight / 2);
+    const { id, file, side, first, text } = review.draft;
+    editor.setAttribute("aria-label", `${id === null ? "Add" : "Edit"} ${file ? "file comment" : "comment"}`);
+    draft.value = text;
+    editor.classList.toggle("ribbon-left", !file && side === "new" && handle.view === "split");
+    editor.classList.toggle("ribbon-above", !file && handle.lineAt(side, first).getBoundingClientRect().top > win.innerHeight / 2);
     root.append(editor);
     doc.getSelection()?.removeAllRanges?.();
     draft.focus({ preventScroll: true });
   }
 
   function finishEditor(keep) {
-    const { side, first } = review.draft;
+    const { file, side, first } = review.draft;
     if (keep) {
       const saved = review.save();
       if (!saved) return;
-      highlighted = saved.id;
+      if (!file) highlighted = saved.id;
       updateComments();
     } else review.cancel();
     choices = [];
     editor.remove();
     draft.value = "";
     syncReview();
-    if (!handle.focusLine(side, first)) area.focus({ preventScroll: true });
+    if (file) fileComment.focus({ preventScroll: true });
+    else if (!handle.focusLine(side, first)) area.focus({ preventScroll: true });
   }
 
   listen(draft, "input", () => {
@@ -663,7 +684,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
       return marks.get(key);
     }
     for (const comment of review.list()) {
-      if (comment.ordinal !== selected) continue;
+      if (comment.ordinal !== selected || comment.file) continue;
       const { side, first, last, id } = comment;
       at(side, first).ids.push(id);
       if (id === highlighted) {
@@ -697,6 +718,13 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     if (restore) comments.focus({ preventScroll: true });
   }
 
+  // The empty list names the targets that this report offers.
+  const lines = files.some((f) => f.kind === "full" || f.kind === "excerpt");
+  const whole = files.some((f) => f.binary);
+  const hint = lines && whole ? "Use + on a line or File comment on a binary file to add a comment."
+    : whole ? "Use File comment to add a comment on a binary file."
+    : lines ? "Use + on a line to add a comment." : "No files in this review support comments.";
+
   function openList(id, markerLabel) {
     if (review.draft) return;
     invalid.remove();
@@ -722,7 +750,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
       items.append(item);
       if (!focus || comment.id === id) focus = jump;
     }
-    if (!saved.length) items.append(element("li", "no-comments", "Use + on a line to add a comment."));
+    if (!saved.length) items.append(element("li", "no-comments", hint));
     if (!root.contains(list)) root.append(list);
     comments.setAttribute("aria-expanded", "true");
     (focus || close).focus();
@@ -730,6 +758,14 @@ export function startReport(doc, mount, review = createReview(), images = null) 
 
   function revealComment({ comment, edit }) {
     const { id, side, first } = comment;
+    if (comment.file) {
+      if (edit && review.edit(id)) {
+        location.replaceChildren(describe(comment));
+        syncReview();
+        showEditor();
+      } else fileComment.focus({ preventScroll: true });
+      return;
+    }
     const row = handle.lineAt(side, first);
     if (!row || !handle.lineAt(side, comment.last)) {
       invalid.replaceChildren(`Could not locate ${describe(comment)}. Your comment is still in Comments.`);
@@ -777,7 +813,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     if (!edit && !event.target.closest(".ribbon-revisit")) return;
     closeList(false);
     const visit = { comment: saved[i], edit };
-    if (handle && selected === saved[i].ordinal) revealComment(visit);
+    if ((handle || saved[i].file) && selected === saved[i].ordinal) revealComment(visit);
     else selectFile(saved[i].ordinal, false, visit);
   });
 
@@ -887,6 +923,8 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   listen(slot, "click", (event) => {
     if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
   });
+  // The editor takes focus itself, so a pointer click must not move it afterwards.
+  listen(fileComment, "click", openFileEditor);
   click(previousFile, () => selectFile(selected - 1, true));
   click(nextFile, () => selectFile(selected + 1));
   click(previous, () => step(-1));

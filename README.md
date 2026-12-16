@@ -136,11 +136,17 @@ Save or cancel before changing files.
 
 Choose **Comments** to revisit, edit or delete a comment. A marker beside a line opens the list at that line.
 
+An image or other binary file has no lines to select. Choose **File comment** in the header to comment on the whole file.
+The button appears for every binary change, including a preview that failed to load. A file can hold several file comments.
+The editor works as it does for lines. While it is open, the file picker and every change and file control stay off, and the image view and playback controls keep working.
+After you save, cancel or revisit a file comment, focus returns to **File comment**.
+
 ## Copy the review
 
 Choose **Copy review** after saving at least one comment and closing the editor.
 The Markdown identifies the comparison and its resolved Git IDs. It groups comments by file and source order.
-Each comment includes the path, side, line range and selected source. A rename includes both paths.
+Each line comment includes the path, side, line range and selected source. A rename includes both paths.
+A file comment appears first under its path with a **File comment** heading and your text. The Markdown never includes image bytes.
 Check the excerpts for secrets before sharing.
 
 If the browser blocks clipboard access or takes longer than three seconds to confirm, Git Ribbon selects the same Markdown for you.

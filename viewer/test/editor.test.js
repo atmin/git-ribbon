@@ -90,6 +90,18 @@ test("hover opens a floating editor and Escape restores the line action", async 
   assert.deepEqual(action.focusOptions, { preventScroll: true });
 });
 
+test("a text report has no file comment and keeps its line hint and editor layout", async (t) => {
+  const { get, hover, review } = await setup(t);
+  assert.equal(get("filenav").hidden, true);
+  get("comments").click();
+  assert.equal(get("no-comments").textContent, "Use + on a line to add a comment.");
+  get("close-comments").click();
+  hover("new", 1).click();
+  assert.equal(get("editor").getAttribute("aria-label"), "Add comment");
+  assert.equal(review.draft.file, undefined);
+  assert.match(get("location").textContent, /New line 1/);
+});
+
 test("one keyboard stop per pane moves between lines, saves, and cleans up", async (t) => {
   const { root, get, type, review, warns, env, page, viewer } = await setup(t);
   const actions = root.byClass("gr-action");

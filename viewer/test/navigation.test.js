@@ -1,6 +1,7 @@
 // The report owns navigation. The viewer reports changes without knowing about other files.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { createReview } from "../../internal/report/comments.js";
 import { startReport } from "../../internal/report/page.js";
@@ -16,6 +17,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
   const records = {};
   const reads = [];
   const tools = new Set();
+  const review = createReview();
   const images = {
     inflate: async () => ({}),
     async mount(_, info) {
@@ -70,7 +72,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
     assert.equal(options.controls, false);
     assert.equal(options.keys, false);
     return mount(area, record, options);
-  }, createReview(), images);
+  }, review, images);
   t.after(() => {
     page.dispose();
     env.restore();
@@ -79,7 +81,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
   const button = (label) => root.byTag("button").find((b) => b.getAttribute("aria-label") === label);
   const key = (key, extra = {}) => doc.fire("keydown", { key, ...extra }).defaultPrevented;
   const state = () => [get("picker").value, get("counter").textContent];
-  return { env, page, root, get, button, key, state, reads, tools };
+  return { env, page, root, get, button, key, state, reads, tools, review };
 }
 
 test("the header, arrows and picker agree across files and skip summaries only for changes", async (t) => {
@@ -467,4 +469,89 @@ test("hiding a focused text or image control first returns focus to the comparis
   key("ArrowLeft");
   await page.ready;
   assert.equal(area.focused, 2);
+});
+
+test("File comment exists exactly for binary entries and blocks every route but the image tools while editing", async (t) => {
+  const { page, env, get, button, key, state, tools, review } = setup(t, [1, 1, 0, 0], -1, { 1: "image", 2: "binary" });
+  await page.ready;
+  assert.equal(get("filenav").hidden, true, "text files keep their header");
+  key("ArrowRight");
+  await page.ready;
+  const fileComment = button("File comment");
+  assert.equal(get("filenav").hidden, false);
+  fileComment.click();
+  assert.deepEqual([review.draft.ordinal, review.draft.file], [1, true]);
+  assert.equal(get("editor").getAttribute("aria-label"), "Add file comment");
+  assert.deepEqual([get("draft").focused, get("save").disabled, get("comments").disabled, fileComment.disabled], [1, true, true, true]);
+  for (const label of ["Previous change", "Next change", "Previous file", "Next file"]) assert.equal(button(label).disabled, true, label);
+  assert.equal(get("picker").disabled, true);
+  for (const name of ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"]) key(name);
+  assert.equal(state()[0], "1");
+
+  // The image tools and the typed text are untouched by the editor.
+  const [playback] = [...tools][0].byTag("button");
+  get("draft").value = "keep";
+  get("draft").fire("input");
+  playback.click();
+  assert.deepEqual([playback.disabled, review.draft.text, get("save").disabled], [false, "keep", false]);
+  env.doc.fire("keydown", { key: "Escape", target: get("draft") });
+  assert.deepEqual([get("editor"), review.count, fileComment.focused], [undefined, 0, 1]);
+
+  fileComment.click();
+  get("draft").value = "whole file";
+  get("draft").fire("input");
+  env.doc.fire("keydown", { key: "Enter", ctrlKey: true, target: get("draft") });
+  assert.deepEqual([get("editor"), review.count, fileComment.focused, get("count").textContent], [undefined, 1, 2, "1"]);
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual([state()[0], get("filenav").hidden, button("File comment").disabled], ["2", false, false]);
+  key("ArrowRight");
+  await page.ready;
+  assert.deepEqual([state()[0], get("filenav").hidden], ["3", true]);
+});
+
+test("a file comment can start while the preview loads and stays through a failed load", async (t) => {
+  const { page, get, button, key, state, review } = setup(t, [1, 1, 0], 1, { 1: "image", 2: "binary" });
+  await page.ready;
+  key("ArrowRight");
+  button("File comment").click();
+  assert.equal(review.draft.file, true);
+  assert.equal(await page.ready, null);
+  assert.deepEqual([state(), get("filenav").hidden, button("Next change").disabled, review.draft.ordinal], [["1", "2 changes"], false, true, 1]);
+  assert.match(get("comparison").textContent, /preview.*damaged/);
+  get("draft").value = "damaged image";
+  get("draft").fire("input");
+  get("save").click();
+  assert.deepEqual([review.list().map((c) => c.text), button("Next file").disabled, button("File comment").focused], [["damaged image"], false, 1]);
+  key("ArrowRight");
+  await page.ready;
+  assert.equal(button("File comment").disabled, false, "a binary summary takes file comments too");
+});
+
+test("a report with nothing to comment on says so, and the File comment label is not a hideable caption", async (t) => {
+  const none = setup(t, [0, 0]);
+  await none.page.ready;
+  none.get("comments").click();
+  assert.equal(none.get("no-comments").textContent, "No files in this review support comments.");
+  const { page, button, get } = setup(t, [0], -1, { 0: "binary" });
+  await page.ready;
+  const label = button("File comment");
+  assert.deepEqual([label.byClass("ribbon-caption").length, label.byClass("ribbon-file-label")[0].textContent], [0, "File comment"]);
+  const css = readFileSync(new URL("../../internal/report/page.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /\.ribbon-file-label[^{]*\{[^}]*display:\s*none/);
+  assert.equal(get("filenav").hidden, false);
+});
+
+test("a binary-only report names its target, and disposal releases an open file draft", async (t) => {
+  const { page, env, root, get, button, review } = setup(t, [0], -1, { 0: "binary" });
+  await page.ready;
+  get("comments").click();
+  assert.equal(get("no-comments").textContent, "Use File comment to add a comment on a binary file.");
+  get("close-comments").click();
+  button("File comment").click();
+  get("draft").value = "unsaved";
+  get("draft").fire("input");
+  assert.equal(env.win.fire("beforeunload").defaultPrevented, true);
+  page.dispose();
+  assert.deepEqual([root.children.length, env.doc.listenerCount(), env.win.fire("beforeunload").defaultPrevented, review.draft.text], [0, 0, false, "unsaved"]);
 });

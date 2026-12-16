@@ -67,6 +67,7 @@ body { margin: 0; }
 .ribbon-views button[aria-pressed="true"] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px #0001; }
 .ribbon-filenav { display: flex; gap: 2px; }
 .ribbon-filenav svg { width: 15px; height: 15px; }
+.ribbon-file-comment { white-space: nowrap; }
 .ribbon-file-binary { flex-basis: 0; }
 .ribbon-slot .ribbon-image-tools { gap: 4px 8px; }
 .ribbon-slot .ribbon-image-tools button { min-height: 25px; padding: 0 8px; }
@@ -121,6 +122,7 @@ body { margin: 0; }
   .ribbon-header .ribbon-copy { min-width: 88px; padding-inline: 7px; }
   .ribbon-copy svg { display: none; }
   .ribbon-tools { gap: 3px; padding-right: 8px; }
+  .ribbon-file-comment svg { display: none; }
   .ribbon-title { padding: 8px 12px; flex-wrap: wrap; gap: 4px 8px; }
   .ribbon-subject { width: 100%; font-size: 13px; }
   .ribbon-bar { padding-inline: 10px; }
