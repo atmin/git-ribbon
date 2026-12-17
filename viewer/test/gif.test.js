@@ -124,7 +124,7 @@ const pixels = (labels) => new Uint8ClampedArray([...labels].flatMap((key) => rg
 function canvasDecoder(t) {
   const log = { canvases: [], decoded: [], closed: 0, peak: 0, failure: "", wait: null };
   function canvas() {
-    const node = { width: 0, height: 0, getContext: () => ctx };
+    const node = Object.assign(new EventTarget(), { width: 0, height: 0, getContext: () => ctx });
     log.canvases.push(node);
     const ctx = {
       canvas: node,
@@ -263,6 +263,35 @@ test("an obsolete seek cannot publish one side or race a replacement", async (t)
   released(log);
 });
 
+test("queued seek progress includes time spent waiting for an obsolete decode", async (t) => {
+  const log = canvasDecoder(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const progress = [];
+  const controller = reportGIF.controller({ old }, { progress: (ms) => progress.push(ms) });
+  for (const wait of [80, 160]) {
+    const first = Promise.withResolvers(), last = Promise.withResolvers();
+    const started = Promise.withResolvers(), resumed = Promise.withResolvers();
+    log.wait = () => { started.resolve(); return first.promise; };
+    const stale = controller.seek(100);
+    await started.promise;
+    log.wait = () => { resumed.resolve(); return last.promise; };
+    const latest = controller.seek(0);
+    t.mock.timers.tick(wait);
+    if (wait > 150) assert.deepEqual(progress, [0]);
+    first.resolve();
+    await resumed.promise;
+    t.mock.timers.tick(160 - wait);
+    assert.deepEqual(progress, [0]);
+    last.resolve();
+    assert.equal(await stale, null);
+    assert.equal((await latest).time, 0);
+    t.mock.timers.tick(200);
+    assert.deepEqual(progress.splice(0), [0]);
+  }
+  controller.dispose();
+  released(log);
+});
+
 test("a slow seek reports progress, cancels and closes a late bitmap", async (t) => {
   const log = canvasDecoder(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -281,6 +310,19 @@ test("a slow seek reports progress, cancels and closes a late bitmap", async (t)
   held.resolve();
   assert.equal(await request, null);
   assert.equal(await controller.seek(0), null);
+  released(log);
+});
+
+test("a restored GIF canvas cannot supply erased pixels to a partial update", async (t) => {
+  const log = canvasDecoder(t);
+  const controller = reportGIF.controller({ old });
+  await controller.seek(0);
+  const [work] = log.canvases;
+  work.dispatchEvent(new Event("contextlost"));
+  work.data.fill(0);
+  work.dispatchEvent(new Event("contextrestored"));
+  assert.equal(work.getContext().isContextLost(), false);
+  await assert.rejects(controller.seek(100), /canvas/i);
   released(log);
 });
 

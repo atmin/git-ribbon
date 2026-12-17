@@ -112,7 +112,7 @@ function gifPatch(bytes, table, index) {
     Uint8Array.of(0x3b)], { type: "image/gif" });
 }
 
-function gifCanvas({ width, height }) {
+function gifCanvas({ width, height }, onLost) {
   const canvas = document.createElement("canvas");
   try {
     canvas.width = width;
@@ -126,6 +126,7 @@ function gifCanvas({ width, height }) {
       throw new Error("Unusable GIF canvas.");
     }
     ctx.clearRect(0, 0, 1, 1);
+    canvas.addEventListener("contextlost", onLost);
     return ctx;
   } catch (error) {
     canvas.width = canvas.height = 0;
@@ -159,6 +160,13 @@ function gifSide({ bytes, table }) {
   let work, display, saved, checkpoint;
   let current = -1, shown = -1, resume = -1;
   let canCheckpoint = true;
+  // Restoration recreates an empty surface. No stored frame index can
+  // establish which pixels survived, even when isContextLost() is false again.
+  let lost = false;
+  const onLost = () => { lost = true; };
+  function checkSurface() {
+    if (lost || work?.isContextLost?.()) throw new Error("Lost GIF canvas.");
+  }
 
   function disposeFrame(frame) {
     if (frame.disposal === 2) work.clearRect(frame.x, frame.y, frame.width, frame.height);
@@ -181,17 +189,19 @@ function gifSide({ bytes, table }) {
   }
 
   async function compose(target, signal) {
+    checkSurface();
     if (current === target) return;
-    work ??= gifCanvas(table);
+    work ??= gifCanvas(table, onLost);
     const start = startAt(target);
     current = -1;
     for (let i = start; i <= target; i++) {
       signal.throwIfAborted();
+      checkSurface();
       if (i > start) disposeFrame(frames[i - 1]);
       if (canCheckpoint && i > 0 && i % 8 === 0 && resume !== i) {
         // A checkpoint is optional. Replay if another surface will not fit.
         if (!checkpoint) {
-          try { checkpoint = gifCanvas(table); } catch { canCheckpoint = false; }
+          try { checkpoint = gifCanvas(table, onLost); } catch { canCheckpoint = false; }
         }
         if (checkpoint) {
           gifCopy(checkpoint, work, table);
@@ -200,14 +210,14 @@ function gifSide({ bytes, table }) {
       }
       const frame = frames[i];
       if (frame.disposal === 3) {
-        saved ??= gifCanvas(table);
+        saved ??= gifCanvas(table, onLost);
         gifCopy(saved, work, frame);
       }
       const bitmap = await createImageBitmap(gifPatch(bytes, table, i));
       try {
         signal.throwIfAborted();
         if (bitmap.width !== frame.width || bitmap.height !== frame.height) throw new Error("Unexpected GIF patch dimensions.");
-        if (work.isContextLost?.()) throw new Error("Lost GIF canvas.");
+        checkSurface();
         work.drawImage(bitmap, frame.x, frame.y);
       } finally {
         bitmap.close();
@@ -218,7 +228,8 @@ function gifSide({ bytes, table }) {
   }
 
   function publish() {
-    display ??= gifCanvas(table);
+    checkSurface();
+    display ??= gifCanvas(table, onLost);
     if (shown !== current) gifCopy(display, work, table);
     if (display.isContextLost?.() || work.isContextLost?.()) throw new Error("Lost GIF canvas.");
     shown = current;
@@ -227,7 +238,9 @@ function gifSide({ bytes, table }) {
 
   function dispose() {
     for (const ctx of [work, display, saved, checkpoint]) {
-      if (ctx) ctx.canvas.width = ctx.canvas.height = 0;
+      if (!ctx) continue;
+      ctx.canvas.removeEventListener("contextlost", onLost);
+      ctx.canvas.width = ctx.canvas.height = 0;
     }
   }
 
@@ -240,11 +253,12 @@ function gifController(input, { progress } = {}) {
   const timeline = gifTimeline(input.old?.table, input.new?.table);
   const sides = ["old", "new"].filter((key) => timeline[key].starts.length)
     .map((key) => ({ key, ...gifSide(input[key]) }));
-  let active, queued, timer, disposed = false;
+  let active, queued, disposed = false;
 
   function cancel() {
-    clearTimeout(timer);
-    active?.abort();
+    clearTimeout(active?.timer);
+    clearTimeout(queued?.timer);
+    active?.controller.abort();
     queued?.resolve(null);
     queued = null;
   }
@@ -257,11 +271,8 @@ function gifController(input, { progress } = {}) {
 
   async function run(request) {
     const { target, resolve, reject } = request;
-    active = new AbortController();
-    const { signal } = active;
-    timer = progress && setTimeout(() => {
-      if (!signal.aborted) progress(target.time);
-    }, 150);
+    active = request;
+    const { signal } = request.controller;
     const jobs = sides.map((side) => side.compose(target[side.key], signal));
     try {
       await Promise.all(jobs);
@@ -278,7 +289,7 @@ function gifController(input, { progress } = {}) {
         reject(error);
       }
     } finally {
-      clearTimeout(timer);
+      clearTimeout(request.timer);
       active = null;
       if (queued) {
         const next = queued;
@@ -291,11 +302,11 @@ function gifController(input, { progress } = {}) {
   function seek(ms) {
     if (disposed) return Promise.resolve(null);
     return new Promise((resolve, reject) => {
-      const request = { target: timeline.at(ms), resolve, reject };
-      if (active) {
-        cancel();
-        queued = request;
-      } else run(request);
+      if (active) cancel();
+      const request = { target: timeline.at(ms), resolve, reject, controller: new AbortController() };
+      if (progress) request.timer = setTimeout(() => progress(request.target.time), 150);
+      if (active) queued = request;
+      else run(request);
     });
   }
 
