@@ -93,3 +93,209 @@ test("coincident starts, short delays, stills and missing sides add no extra sto
   const empty = reportGIF.timeline(null, null);
   assert.deepEqual([empty.duration, empty.previous(0), empty.next(0)], [0, 0, 0]);
 });
+
+const old = { bytes: record.old, table: record.oldGIF };
+const next = { bytes: record.new, table: record.newGIF };
+
+test("isolated patches keep palettes, interlace, transparency and compressed sub-blocks", async () => {
+  const original = record.new.slice();
+  for (const [i, frame] of next.table.frames.entries()) {
+    const blob = reportGIF.patch(next.bytes, next.table, i);
+    const patch = new Uint8Array(await blob.arrayBuffer());
+    assert.equal(blob.type, "image/gif");
+    assert.deepEqual([...patch.slice(6, 10)], [frame.width, 0, frame.height, 0]);
+    assert.deepEqual(patch.slice(10, 19), original.slice(10, 19));
+    assert.deepEqual([...patch.slice(19, 27)], [33, 249, 4, frame.transparent < 0 ? 4 : 5, 0, 0, 0, 0]);
+    assert.deepEqual([...patch.slice(27, 32)], [44, 0, 0, 0, 0]);
+    assert.deepEqual(patch.slice(32, -1), original.slice(frame.start + 5, frame.end));
+    assert.equal(patch.at(-1), 0x3b);
+  }
+  assert.deepEqual(record.new, original);
+  const table = structuredClone(next.table);
+  table.frames[1].transparent = 1;
+  assert.equal(new Uint8Array(await reportGIF.patch(next.bytes, table, 1).arrayBuffer())[25], 1);
+});
+
+const rgba = { r: [255, 0, 0, 255], g: [0, 255, 0, 255], b: [0, 0, 255, 255], ".": [0, 0, 0, 0] };
+const pixels = (labels) => new Uint8ClampedArray([...labels].flatMap((key) => rgba[key]));
+
+// Each fixture patch has a distinct width. Supply its decoded samples and
+// implement just the unscaled copies and binary alpha that composition uses.
+function canvasDecoder(t) {
+  const log = { canvases: [], decoded: [], closed: 0, peak: 0, failure: "", wait: null };
+  function canvas() {
+    const node = { width: 0, height: 0, getContext: () => ctx };
+    log.canvases.push(node);
+    const ctx = {
+      canvas: node,
+      isContextLost: () => log.failure === "lost",
+      getImageData() { return { data: node.data.slice(0, 4) }; },
+      fillRect() {
+        node.data = new Uint8ClampedArray(node.width * node.height * 4);
+        if (log.failure === "silent" || log.canvases.length === log.failAt) return;
+        const hex = this.fillStyle.slice(1);
+        node.data.set([...Buffer.from(hex, "hex"), 255]);
+      },
+      clearRect(x, y, width, height) {
+        for (let j = y; j < y + height; j++) node.data.fill(0, 4 * (j * node.width + x), 4 * (j * node.width + x + width));
+      },
+      drawImage(source, ...args) {
+        const [sx, sy, w, h, dx, dy] = args.length === 2 ? [0, 0, source.width, source.height, ...args] : args;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const at = ((sy + y) * source.width + sx + x) * 4;
+            if (source.data[at + 3]) node.data.set(source.data.subarray(at, at + 4), ((dy + y) * node.width + dx + x) * 4);
+          }
+        }
+      },
+    };
+    return node;
+  }
+  async function decode(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const [width, height] = [bytes[6], bytes[8]];
+    log.decoded.push(width);
+    log.peak = Math.max(log.peak, log.decoded.length - log.closed);
+    await log.wait?.(width);
+    return {
+      width: log.failure === "size" ? width + 1 : width, height,
+      data: pixels(["", "b", "g.", "rrrrrr"][width]),
+      close() { log.closed++; },
+    };
+  }
+  for (const [key, value] of [["document", { createElement: canvas }], ["createImageBitmap", decode]]) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => saved ? Object.defineProperty(globalThis, key, saved) : delete globalThis[key]);
+  }
+  return log;
+}
+
+function released(log) {
+  assert.equal(log.closed, log.decoded.length);
+  assert.ok(log.canvases.every((c) => c.width === 0 && c.height === 0));
+}
+
+test("both sides compose transparent patches and hold their final frames through reverse seeks", async (t) => {
+  const log = canvasDecoder(t);
+  const controller = reportGIF.controller({ old, new: next });
+  for (const [time, before, after] of [[0, "rrrrrr", "rrrrrr"], [100, "rbrrrr", "rrrrrr"],
+    [150, "rbrrrr", "rrrgrr"], [250, "rbrrrr", "rrrrrb"], [450, "rbrrrr", "rrrrrb"],
+    [150, "rbrrrr", "rrrgrr"], [0, "rrrrrr", "rrrrrr"]]) {
+    const pair = await controller.seek(time);
+    assert.equal(pair.time, time);
+    assert.deepEqual(pair.old.data, pixels(before));
+    assert.deepEqual(pair.new.data, pixels(after));
+  }
+  assert.ok(log.peak <= 2 && log.canvases.length <= 8);
+  controller.dispose();
+  released(log);
+});
+
+test("disposal affects only the preceding patch before the following draw", async (t) => {
+  const log = canvasDecoder(t);
+  for (const [disposal, expected] of [[0, "rrrgrb"], [1, "rrrgrb"], [2, "rrr..b"], [3, "rrrrrb"]]) {
+    const table = structuredClone(next.table);
+    table.frames[1].disposal = disposal;
+    const controller = reportGIF.controller({ new: { bytes: next.bytes, table } });
+    assert.deepEqual((await controller.seek(250)).new.data, pixels(expected));
+    controller.dispose();
+  }
+  released(log);
+});
+
+test("reverse seeks use checkpoints after disposal, ignore future checkpoints and prefer later restarts", async (t) => {
+  const log = canvasDecoder(t);
+  const [red, green, blue] = next.table.frames;
+  const frames = Array.from({ length: 20 }, (_, i) => ({
+    ...(i === 0 || i === 12 ? red : i === 7 ? { ...green, disposal: 2 } : blue), delay: 10,
+  }));
+  const controller = reportGIF.controller({ new: { ...next, table: { ...next.table, frames } } });
+  for (const [index, patches, expected] of [[10, 11, "rrr..b"], [9, 2, "rrr..b"], [6, 7, "rrrrrb"],
+    [15, 4, "rrrrrb"], [13, 2, "rrrrrb"], [19, 6, "rrrrrb"], [17, 2, "rrrrrb"]]) {
+    const start = log.decoded.length;
+    assert.deepEqual((await controller.seek(index * 100)).new.data, pixels(expected));
+    assert.equal(log.decoded.length - start, patches, "seek to " + index);
+  }
+  assert.ok(log.canvases.length <= 4 && log.peak === 1);
+  controller.dispose();
+  released(log);
+});
+
+test("a missing checkpoint falls back to replay", async (t) => {
+  const log = canvasDecoder(t);
+  log.failAt = 2;
+  const frames = [next.table.frames[0], ...Array(10).fill(next.table.frames[2])];
+  const controller = reportGIF.controller({ new: { ...next, table: { ...next.table, frames } } });
+  const { starts } = controller.timeline;
+  await controller.seek(starts[10]);
+  const before = log.decoded.length;
+  assert.deepEqual((await controller.seek(starts[9])).new.data, pixels("rrrrrb"));
+  assert.equal(log.decoded.length - before, 10);
+  controller.dispose();
+  released(log);
+});
+
+test("an obsolete seek cannot publish one side or race a replacement", async (t) => {
+  const log = canvasDecoder(t);
+  const controller = reportGIF.controller({ old, new: next });
+  const shown = await controller.seek(0);
+  const started = Promise.withResolvers(), held = Promise.withResolvers();
+  log.wait = (width) => {
+    if (width === 2) {
+      started.resolve();
+      return held.promise;
+    }
+  };
+  const first = controller.seek(150);
+  await started.promise;
+  assert.deepEqual(shown.old.data, pixels("rrrrrr"));
+  const skipped = Array.from({ length: 20 }, () => controller.seek(250));
+  const latest = controller.seek(100);
+  held.resolve();
+  assert.equal(await first, null);
+  assert.ok((await Promise.all(skipped)).every((result) => result === null));
+  const pair = await latest;
+  assert.deepEqual(pair.old.data, pixels("rbrrrr"));
+  assert.deepEqual(pair.new.data, pixels("rrrrrr"));
+  assert.ok(log.peak <= 2);
+  controller.dispose();
+  released(log);
+});
+
+test("a slow seek reports progress, cancels and closes a late bitmap", async (t) => {
+  const log = canvasDecoder(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers(), held = Promise.withResolvers();
+  log.wait = () => { started.resolve(); return held.promise; };
+  const progress = [];
+  const controller = reportGIF.controller({ old }, { progress: (ms) => progress.push(ms) });
+  const request = controller.seek(100);
+  await started.promise;
+  t.mock.timers.tick(149);
+  assert.deepEqual(progress, []);
+  t.mock.timers.tick(2);
+  assert.deepEqual(progress, [100]);
+  controller.cancel();
+  controller.dispose();
+  held.resolve();
+  assert.equal(await request, null);
+  assert.equal(await controller.seek(0), null);
+  released(log);
+});
+
+test("silent allocation failure and wrong patch dimensions release all advanced surfaces", async (t) => {
+  const log = canvasDecoder(t);
+  for (const failure of ["silent", "size"]) {
+    log.failure = failure;
+    const controller = reportGIF.controller({ old, new: next });
+    await assert.rejects(controller.seek(0), /canvas|dimensions/i);
+    released(log);
+  }
+  log.failure = "";
+  const controller = reportGIF.controller({ old });
+  await controller.seek(0);
+  log.failure = "lost";
+  await assert.rejects(controller.seek(50), /canvas/i);
+  released(log);
+});
