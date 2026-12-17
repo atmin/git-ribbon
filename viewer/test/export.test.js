@@ -7,7 +7,7 @@ import { createReview, formatReview } from "../../internal/report/comments.js";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const moduleText = [
-  "../viewer.js", "../../internal/report/comments.js", "../../internal/report/images.js", "../../internal/report/page.js",
+  "../viewer.js", "../../internal/report/comments.js", "../../internal/report/gif.js", "../../internal/report/images.js", "../../internal/report/page.js",
 ].map(source).join("\n");
 const report = await import("data:text/javascript;base64," + Buffer.from(moduleText).toString("base64"));
 const left = "a".repeat(40);

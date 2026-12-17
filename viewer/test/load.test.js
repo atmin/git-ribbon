@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { createFileLoader, decodeIndex, inflateRecord } from "../../internal/report/page.js";
+import { reportGIF } from "../../internal/report/gif.js";
 import { reportImages } from "../../internal/report/images.js";
 import { mount } from "../viewer.js";
 import { fakeDom } from "./fake-dom.js";
@@ -234,6 +235,11 @@ test("GIF frame tables preserve ordinary image loading and file navigation", asy
   await loader.loadFile(imageFiles[3]);
   assert.ok(pair.disposed);
   assert.match(c.textContent, /binary content/);
+  const images = { ...stubImages(), gif: reportGIF };
+  const withTables = createFileLoader(c, { images, read: () => gif.Records[0] });
+  const animated = await withTables.loadFile(info);
+  assert.deepEqual(animated.record.newGIF.frames.map((f) => f.delay), [15, 10, 20]);
+  withTables.dispose();
 });
 
 test("only the selected image record is read and no text viewer mounts for it", async (t) => {

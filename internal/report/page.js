@@ -121,7 +121,7 @@ function binaryBreakdown({ old, new: added }) {
 
 // A loader owns the comparison container alone. The picker remains usable after
 // a bad record. Each load releases the previous viewer and cancels pending work.
-// The optional images supply inflate(encoded, info, signal), which validates the
+// The optional images supply inflate(encoded, info, signal, gif), which validates the
 // record, and mount(record, info, signal). Mount resolves to a prepared handle
 // with changes, attach(container) and dispose(). Nothing is attached after a
 // newer load, so a late result is disposed.
@@ -163,7 +163,7 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
     try {
       if (info.kind === "image") {
         if (!images?.mount) throw new Error("Image previews are unavailable.");
-        const record = await images.inflate(read(info.ordinal), info, task.signal);
+        const record = await images.inflate(read(info.ordinal), info, task.signal, images.gif);
         if (task.signal.aborted) return null;
         const prepared = await images.mount(record, info, task.signal);
         if (task.signal.aborted) {

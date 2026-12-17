@@ -75,7 +75,7 @@ function imageSide(encoded, side) {
   return bytes;
 }
 
-function checkImageRecord(record, info) {
+function checkImageRecord(record, info, gif) {
   if (!record || typeof record !== "object" || record.ordinal !== info.ordinal ||
       record.oldName !== info.oldName || record.newName !== info.newName || !info.binary) {
     throw new Error("The record does not match the file index.");
@@ -85,6 +85,10 @@ function checkImageRecord(record, info) {
     const side = info.binary[key];
     if (!side && record[key] !== undefined) throw new Error("Unexpected image bytes");
     result[key] = side ? imageSide(record[key], side) : null;
+    if (gif && side?.format === "gif" && side.frames > 1) {
+      const name = key + "GIF";
+      result[name] = gif.validate(record[name], result[key], side);
+    }
   }
   return result;
 }
@@ -92,7 +96,7 @@ function checkImageRecord(record, info) {
 // Resolves to the validated names and the bytes of each present side, or null
 // for an absent one. The encoded text and the expanded JSON are capped, and the
 // stream stops as soon as it passes the cap.
-async function inflateImage(encoded, info, signal) {
+async function inflateImage(encoded, info, signal, gif) {
   if (typeof encoded !== "string" || !encoded || encoded.length > imageLimits.encoded) {
     throw new Error("The image record is missing or over the limit.");
   }
@@ -121,7 +125,7 @@ async function inflateImage(encoded, info, signal) {
     json.set(chunk, at);
     at += chunk.length;
   }
-  return checkImageRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)), info);
+  return checkImageRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)), info, gif);
 }
 
 const imageMime = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
