@@ -159,8 +159,9 @@ process.stdout.write(Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d", "hex
 )
 ```
 
-Open the printed report in Chromium with the network disabled in the developer tools. The command warns once on stderr about embedded originals.
-Delete the temporary directories afterwards.
+Open the printed file offline in Chromium, Firefox and WebKit. Record the browser versions and any checks you could not run.
+Keep any extra Playwright browsers, probes and screenshots in a temporary directory. Expect no network requests or policy violations.
+The command warns once on stderr about embedded originals. Delete the temporary files and directories after the checks.
 
 Check the native decode errors and the summary-only changes.
 
@@ -169,25 +170,47 @@ Check the native decode errors and the summary-only changes.
 - `renamed.png` shows `the file was renamed without text changes` and `tool.bin` shows `only the file mode changed`. Neither shows File comment, file buttons or sizes.
 - Left, Right and the picker reach all five files in order. Up and Down skip the summaries and stop at `anim.gif` and `broken.png`.
 
-Check the grouped byte delta and the independent GIF timing in `anim.gif`.
+Check the grouped byte delta and the shared timeline in `anim.gif`.
 
 - The header reads `GIF · OLD → NEW bytes · DELTA bytes (PERCENT%)`. The `wc -c` lines printed by the script give the old size for `review.gif` and the new size for `comments.gif`.
   The delta is NEW − OLD with a true minus sign and the percentage is the delta over OLD rounded to tenths. For example 2,000 → 1,500 gives `−500 bytes (−25%)`. Thousands carry commas.
-- Both sides show their first frame and no animation runs. Press Play. Both recordings start together and each plays at its own pace and length. Watch that one finishing or repeating does not move the other.
-- Press Stop. Both return to their first frames. Press Play, then choose Old. Playback stops and only the old side shows.
-- Add a file comment to `anim.gif` and copy the review. The Markdown shows `### File comment` and your text under `anim.gif` and holds no image bytes.
+- Both recordings start paused at zero. Press Play and switch through Old, New, Divider and Both. The clock keeps running for both sides.
+  With the checked-in recordings, New holds frame 203 after 10.150 seconds. Old finishes on frame 240 at 12.000 seconds. Check Replay, Pause and Stop.
+- Press Stop, then Next twice and Previous once. Both sides return to frame 2 at 0.050 seconds. Compare the visible pixels with the first step.
+  Play and hide the tab. Expect paused playback when you return.
+- Enter Difference during playback. Expect a pause and counts for the displayed pair. Seek and step there.
+  Previous counts disappear while a new pair loads. Only the final pair gets a map. Cancel a slow seek and check that the displayed pair stays put.
+- Save a file comment in each view. Revisit the comments and copy the review. Expect `### File comment` and your text under `anim.gif`.
+  The views share one change and add no image data, counts, times or frame numbers to Markdown.
+
+To compare both README demos before and after syntax highlighting, use the same executable to review commit `86f6d50` in a checkout with that history.
+Check the same instant in Divider and Difference for each recording. Record byte sizes, dimensions and frame counts for any new recordings.
+If a recording exceeds a timeline limit, check native playback instead.
 
 ### Additional checks
 
-Add each case inside the script, after the second commit and before the closing parenthesis. The script prints `bin` and `repo` on stderr. Delete the temporary directories after the last check.
-Make one more commit per comparison. Run `PATH="$bin:$PATH" git ribbon HEAD` once for each. Use real images you have for the PNG, JPEG and WebP samples.
+For cases that need more files, add them inside the script after the second commit and before the closing parenthesis.
+Use real images for the PNG, JPEG and WebP samples. Make one commit per comparison and run `PATH="$bin:$PATH" git ribbon HEAD` for each.
 
-- **Widths.** Resize the window to 320, 719 and 720 pixels. Expect one column at the first two widths and two at 720. Check the light and dark themes and forced colors.
+- **Divider.** Compare two one-pixel grids at comparison widths of 320, 719 and 720 pixels and device scale factors 1 and 2.
+  In Both, expect one column at the first two widths and two at 720. Drag the divider to each end and the middle.
+  Check Home for New, End for Old and one percent per arrow press.
+  Check grid alignment and the divider position after resizing. Repeat in light and dark themes and forced colors.
+- **Difference.** Compare identical pixels in different encodings, a single opaque pixel edit, low opacity, 16-bit PNGs and a JPEG rotated by orientation metadata.
+  Check the legend and counts against the rendered pixels in each theme and forced colors. Two solid images of the same color at 2 × 3 and 3 × 2 pixels
+  give 4 unchanged, 2 added and 2 removed. The empty corner stays blank. Try 5,000 × 1 and 1 × 5,000 pixels to disable Divider and Difference.
+- **Fallback.** In developer tools, pause before `gif.validate` and set `record[name].frames[0][0]` to zero. Resume and check Native playback.
+  Play runs visible GIFs independently. Choosing Old stops playback. Divider and Difference show the first frames.
+  Reload, then make the next canvas allocation fail by returning `null` from `getContext` after the posters load.
+  Try Next and Difference on separate loads. Expect native controls for the failed seek and Both with an explanation for the failed map.
 - **Single sides.** Add a transparent PNG as `logo.png` in one commit and delete it in the next. Each commit shows one image with no Both, Old or New choice. In the light and dark themes a checkerboard shows through the transparent areas.
 - **Formats.** Change a PNG, a JPEG, a WebP and an animated WebP. Expect the right format in each header and a still first frame for the animated WebP. An animated PNG stays still too.
 - **Unsupported and limits.** `data.bin` keeps the plain summary. Run `png 5000 >big.png` for a declared 25 million pixels and `{ png 4; head -c 5300000 /dev/zero; } >large.png` for a file over 5 MiB. Each gets a summary with the side and reason.
-- **Mixed comments.** In one comparison, change a JS file, `anim.gif` and `data.bin`. Add two line comments to the JS file. Add a file comment to `anim.gif`. The JS file has no File comment button. The Markdown holds the line comments under the JS path and `### File comment` under the image.
-- **Rapid switches.** Hold Left and Right across all files with a GIF playing. Expect no stale image, no console error and a stopped GIF after each switch.
+- **Mixed comments.** In one comparison, change a JS file, `anim.gif` and `data.bin`. Add two line comments in reverse order to the JS file. Add a file comment to `anim.gif`. The JS file has no File comment button. Check the selected excerpts in source order under the JS path and `### File comment` under the image.
+- **Rapid switches.** Seek repeatedly, switch views and change files during playback and pixel comparison. Check file and change totals.
+  Expect no stale image or counts, no console error and a paused GIF at zero on return.
+  Record frame times, animation callback counts and peak live surfaces in developer tools. Expect at most one pending playback callback and none after leaving the file.
+  Each animated side uses at most five canvases and one decoded bitmap regardless of frame count. Difference adds one canvas.
 - **Comments.** Save a file comment and a line comment. Revisit and edit each from the Comments list. Copy the review with the clipboard working. Then stub `navigator.clipboard.writeText` in the console to reject and copy again. Expect the selected Markdown and the **I copied it** button. Copy the report to a folder outside the checkout and open it with the network off. Expect no comments after the reopen.
 - **Many pairs.** Commit 12 PNGs of exactly 2,097,152 bytes as the baseline. In a second commit, change all 12 and nothing else. Put incompressible data in a valid private ancillary chunk before `IEND`, with the correct length and CRC. The complete report is over 32 MiB, opens and prints both the image warning and the 32 MiB warning.
 - **Resources.** Go through all 12 files twice by hand and collect garbage after each pass. Expect no reads for unselected files and at most two live posters. Expect no stale blob URLs and no growth in retained image handles on the second pass.

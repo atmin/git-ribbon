@@ -95,12 +95,17 @@ Up and Down move between changes across files and skip files with only a summary
 The counter treats each uninterrupted run of added or removed lines as one change. Each image comparison counts as one change.
 At 720 pixels of comparison width or more, choose Split or Unified. Narrower views use Unified.
 
+### Images and binary files
+
 A PNG, JPEG, WebP or GIF that changed shows its old and new versions side by side. Both sides stack below 720 pixels.
 An added or deleted image has a single side.
 Git Ribbon identifies images by their bytes and ignores file names. A side can hold up to 5 MiB and 16 million pixels.
 For a pair, Both, Old, New, Divider and Difference in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
 
-Choose **Divider** to align both images at the top left at the same scale. Drag the line or tap the image.
+**Divider** and **Difference** align the top left corners at the same scale.
+If the greater width times the greater height exceeds 16 million pixels, use Both, Old or New.
+
+Choose **Divider** and drag the line or tap the image.
 Old appears on the left and New on the right. With the divider focused, use the arrow keys to move it by one percent.
 Home shows only New and End shows only Old. The divider starts halfway across and keeps its position until you change files.
 
@@ -108,20 +113,23 @@ Choose **Difference** to compare the pixels your browser renders at native resol
 Amber diagonal stripes mark a change in opacity or visible color. Green vertical stripes mark pixels present only in New.
 Red horizontal stripes mark pixels present only in Old. Gray marks unchanged pixels.
 The total counts each position in either image once, including transparent borders. Two fully transparent pixels always match.
+Positions outside both images stay blank and add nothing to the total.
 
-Difference compares 8-bit sRGB samples. Color conversion and rounding can hide differences in the original files.
+Difference compares 8-bit sRGB samples. Color conversion and rounding can make files with different bytes render identical pixels.
 The browser can also restrict or alter pixel access. Git Ribbon checks a few known pixels and restores Both if the check fails.
 The check cannot detect every alteration.
-If the aligned rectangle exceeds 16 million pixels, use Both, Old or New.
 
-Animated GIFs start paused. **Play** runs both versions on one timeline, even when Old or New hides one side.
+Animated GIFs start paused. **Play** runs one pass on a shared timeline, even when Old or New hides one side.
+Git Ribbon uses each frame's recorded delay. Missing delays and delays below 20 ms count as 100 ms.
 The shorter GIF holds its last frame until the longer one finishes. **Replay** starts both again. **Stop** returns to the first frames.
-Pause, drag the time slider or use Previous and Next to step to a frame change on either side.
-Divider keeps the same time. Difference pauses playback and compares the current frames. You can still seek or step there.
+
+**Pause** holds the displayed frames. Drag the time slider to seek, or use **Previous** and **Next** to step to a frame change on either side.
+Seeking, stepping and hiding the tab pause playback. Divider keeps the same time.
+Difference pauses playback and compares the current frames. You can still seek or step there. Changing files resets the timeline.
 
 The timeline supports up to 4 million pixels per side and 4,096 frames per GIF.
-For larger images or when frame selection fails, **Native playback** plays the visible GIFs independently.
-Changing views stops native playback. Divider and Difference then show the first frames.
+The header shows **Native playback** if a preview exceeds either limit, the frame index is unavailable or the browser cannot decode an individual frame.
+Play then runs the visible GIFs independently. Changing views stops them. Divider and Difference use their first frames.
 Animated PNG and WebP images stay still and show their first frame.
 
 Every binary change adds Previous file and Next file buttons beside the picker. The header shows the known formats and sizes.
@@ -133,6 +141,8 @@ A side that is not a supported image keeps the plain binary summary.
 If the browser cannot decode an image, the file keeps its place, the page shows the sizes it knows and the other files stay usable.
 Git LFS pointer files are small text, so they stay text. Git Ribbon reads a changed binary working file as it is on disk and checks it against the content that Git reports.
 A clean filter can turn a working file into a text pointer. If Git reports a binary change and the file bytes fail the check, the file may get a summary.
+
+### Text files and summaries
 
 One outline surrounds each change. The active change has a blue outline.
 In Split, yellow shading pairs each old line with its replacement. Green marks extra new lines and red marks extra old lines.
@@ -171,7 +181,7 @@ Save or cancel before changing files.
 
 Choose **Comments** to revisit, edit or delete a comment. A marker beside a line opens the list at that line.
 
-An image or other binary file has no lines to select. Choose **File comment** in the header to comment on the whole file.
+An image or other binary file has no lines to select. In any view, choose **File comment** in the header to comment on the whole file.
 The button appears for every binary change, including a preview that failed to load. A pure rename or a mode-only change has no button.
 A file can hold several file comments. Comments stay in the tab, and the shared HTML never carries them.
 The editor works as it does for lines. While it is open, the file picker and every change and file control stay off, and the image view and playback controls keep working.
@@ -182,7 +192,8 @@ After you save, cancel or revisit a file comment, focus returns to **File commen
 Choose **Copy review** after saving at least one comment and closing the editor.
 The Markdown identifies the comparison and its resolved Git IDs. It groups comments by file and source order.
 Each line comment includes the path, side, line range and selected source. A rename includes both paths.
-A file comment appears first under its path with a **File comment** heading and your text. The Markdown never includes image bytes or metadata.
+A file comment appears first under its path with a **File comment** heading and your text.
+Git Ribbon never adds image bytes, metadata, pixel counts, playback times or frame numbers to the Markdown.
 Check the excerpts for secrets before sharing.
 
 If the browser blocks clipboard access or takes longer than three seconds to confirm, Git Ribbon selects the same Markdown for you.
