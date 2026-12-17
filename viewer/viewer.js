@@ -811,7 +811,16 @@ const clamp = (value, limit) => Math.min(Math.max(0, limit), Math.max(0, value))
 // splitOffsets gives the column translations for the visible interval in shared coordinates.
 export function splitOffsets(layout, start, end) {
   const visible = end - start;
-  return splitPositions(layout, start + visible / 2).map((position, side) => start - clamp(position - visible / 2, layout.heights[side] - visible));
+  const last = layout.spans.at(-1);
+  return splitPositions(layout, start + visible / 2).map((position, side) => {
+    const height = layout.heights[side];
+    if (last?.from[side] === height && last.start < end) {
+      // Follow the start of the final unpaired lines until the end marker reaches the top.
+      const bottom = Math.max(start, last.start);
+      return Math.min(start, bottom - height);
+    }
+    return start - clamp(position - visible / 2, height - visible);
+  });
 }
 
 // splitDestination returns the shared viewport top that centers a block where possible, or null if absent.

@@ -124,6 +124,17 @@ test("the geometry of the bands and the shared distance is that of memcore", () 
   assert.equal(splitSelection(layout, 0, 1000, 40), 40);
 });
 
+test("extra lines after a changed last line leave matching space in the opposite pane", () => {
+  const kept = "same\n".repeat(7);
+  const old = lines(kept + "last");
+  const newer = lines("first\n" + kept + "last\nextra\nmore\n");
+  const add = splitLayout(changeBlocks(old, newer), [marks(8), marks(11)], [160, 220]);
+  const del = splitLayout(changeBlocks(newer, old), [marks(11), marks(8)], [220, 160]);
+  // Only the earlier insertion shifts the shared lines.
+  assert.deepEqual(splitOffsets(add, 100, 220), [20, 0]);
+  assert.deepEqual(splitOffsets(del, 100, 220), [0, 20]);
+});
+
 test("a change with an empty side anchors at the line index, even at the end of the text", () => {
   const blocks = changeBlocks(lines("a\n"), lines("a\nb\n"));
   assert.deepEqual(blocks.map((b) => [b.kind, b.old, b.new]), [["add", { from: 1, to: 1 }, { from: 1, to: 2 }]]);
@@ -478,6 +489,28 @@ test("scrolling keeps the perimeter and marker attached", () => {
     scroll(320);
     assert.equal(c.rows("old").at(-1).getBoundingClientRect().bottom, 120);
     assert.equal(c.rows("new").at(-1).getBoundingClientRect().bottom, 120);
+  });
+});
+
+test("appended lines scroll the old pane up to one viewport past its end", () => {
+  for (const panel of [false, true]) withEnv((env) => {
+    env.top = 20;
+    env.win.innerHeight = 120;
+    const scroller = panel ? env.makeScroller(100, 20) : null;
+    const old = "same\n".repeat(10);
+    const c = open(env, [old, old + "extra\n".repeat(12)], { scroller, stickyInset: 20 });
+    const last = c.rows("old").at(-1);
+    const firstAdded = c.rows("new")[10];
+    for (const start of [100, 160, 200, 340, 140]) {
+      if (panel) scroller.scrollTop = start;
+      else env.win.scrollY = start;
+      (scroller || env.win).fire("scroll");
+      env.flush();
+      const top = firstAdded.getBoundingClientRect().top;
+      assert.equal(top, 220 - start);
+      assert.equal(last.getBoundingClientRect().bottom, Math.max(20, top));
+      assert.equal(c.markers()[0].getAttribute("d"), `M0 ${Math.max(start, 200) + 0.5}H100`);
+    }
   });
 });
 

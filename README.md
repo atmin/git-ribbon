@@ -3,6 +3,7 @@
 Run `git ribbon` to review local Git changes in your browser. Read one file at a time, comment on lines, then copy one Markdown review.
 In Split view, curved ribbons connect changes across the two sides. Linked scrolling keeps related lines aligned near the center of the screen.
 During a long insertion, the old side can pause while you read the new lines.
+At the end of a file, the opposite pane leaves up to one viewport of blank space beside added or removed lines.
 
 Git Ribbon leaves the working tree, index and refs unchanged.
 
