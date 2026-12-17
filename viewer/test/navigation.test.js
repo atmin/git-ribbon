@@ -72,7 +72,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
     assert.equal(options.controls, false);
     assert.equal(options.keys, false);
     return mount(area, record, options);
-  }, review, images);
+  }, review, images, { filesOpen: false });
   t.after(() => {
     page.dispose();
     env.restore();

@@ -23,7 +23,7 @@ export class FakeEl {
     this.listeners = new Map();
     this.clientWidth = 0;
     this.disabled = false;
-    this.style = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
     this.focused = 0;
     this.scrolled = [];
     const self = this;
@@ -143,6 +143,7 @@ export function fakeDom() {
   const win = new FakeEl("#window", doc);
   Object.assign(win, {
     innerHeight: 800,
+    matchMedia: () => ({ matches: false }),
     scrollY: 0,
     scrollBy(_x, y) {
       this.scrollY += y;

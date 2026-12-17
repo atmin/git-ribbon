@@ -82,6 +82,141 @@ body { margin: 0; }
 .ribbon-comparison > p, .ribbon-error { margin: 0; padding: 22px 16px; overflow-wrap: anywhere; }
 .ribbon-comparison > p[role="status"] { color: var(--muted); }
 
+/* The document scrolls through the comparisons. Only the file tree has its own scrollbar. */
+.ribbon-file[hidden], .ribbon-tree[hidden] { display: none; }
+.ribbon-header .ribbon-files { gap: 6px; padding-inline: 8px; border: 1px solid var(--border); }
+.ribbon-files svg { width: 16px; }
+.ribbon-file-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ribbon-header .ribbon-files[aria-expanded="true"] { color: var(--focus); border-color: currentColor; background: var(--paper); }
+.ribbon-browsing {
+  display: grid;
+  grid-template-columns: 225px minmax(0, 1fr);
+  align-items: start;
+  isolation: isolate;
+  overflow-anchor: none;
+}
+.ribbon-tree {
+  position: sticky;
+  top: var(--ribbon-header-height);
+  z-index: 2;
+  height: calc(100dvh - var(--ribbon-header-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 8px 6px;
+  border-right: 1px solid var(--border);
+  background: var(--paper);
+}
+.ribbon-tree button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 90px;
+  padding: 5px;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: 12px/1.5 var(--mono);
+  text-align: left;
+}
+.ribbon-tree button:hover { background: var(--bar); }
+.ribbon-tree button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ribbon-tree svg, .ribbon-section-head .ribbon-file-comment svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+.ribbon-tree svg { color: var(--muted); }
+.ribbon-tree .ribbon-folder { font-weight: 500; }
+.ribbon-folder svg:first-child { width: 13px; stroke-width: 2; }
+.ribbon-folder[aria-expanded="true"] svg:first-child { transform: rotate(90deg); }
+.ribbon-branch { margin-left: 10px; padding-left: 5px; border-left: 1px solid var(--border); }
+.ribbon-basename { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.ribbon-code { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--muted); }
+.ribbon-code[data-status="A"] { color: var(--added); }
+.ribbon-code[data-status="D"] { color: var(--removed); }
+.ribbon-code[data-status="R"], .ribbon-code[data-status="C"] { color: var(--comment); }
+.ribbon-code[data-status="M"] { color: var(--focus); }
+.ribbon-tree .ribbon-leaf[aria-current] {
+  background: color-mix(in srgb, var(--focus) 12%, var(--paper));
+  color: var(--focus);
+  font-weight: 600;
+  box-shadow: inset 2px 0 var(--focus);
+}
+.ribbon-leaf[aria-current] svg { color: inherit; }
+
+.ribbon-section:last-child { min-height: calc(100dvh - var(--ribbon-inset)); }
+.ribbon-section-head {
+  position: sticky;
+  top: var(--ribbon-inset);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  max-height: 25dvh;
+  overflow: auto;
+  padding: 6px 12px;
+  background: var(--bar);
+  border-block: 1px solid var(--border);
+}
+.ribbon-section:first-child .ribbon-section-head { border-top: 0; }
+.ribbon-section-head .ribbon-path { flex: 1 1 130px; min-width: 0; }
+.ribbon-section-head .ribbon-delta { margin-left: auto; }
+.ribbon-section-head .ribbon-slot { flex: 1 1 100%; min-width: 0; }
+.ribbon-section-head .ribbon-file-comment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-inline: 7px;
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--paper);
+  font: 500 12px system-ui, sans-serif;
+  cursor: pointer;
+}
+.ribbon-section-head .ribbon-file-comment:focus-visible { outline: 2px solid var(--focus); }
+.ribbon-section-head .ribbon-file-comment:enabled:hover { background: var(--border); }
+.ribbon-section-head .ribbon-file-comment:disabled { opacity: .4; cursor: default; }
+.ribbon-section .gr-head { display: none; }
+/* All viewers track their nearest change. Only the current file highlights it. */
+.ribbon-section :is(.gr-band-add, .gr-block-add) { --ribbon-outline: var(--gr-add-stroke); }
+.ribbon-section :is(.gr-band-del, .gr-block-del) { --ribbon-outline: var(--gr-del-stroke); }
+.ribbon-section :is(.gr-band-change, .gr-block-change) { --ribbon-outline: var(--gr-chg-stroke); }
+.ribbon-section:not(.ribbon-current) .gr-band.gr-active { stroke: var(--ribbon-outline); stroke-width: 1px; }
+.ribbon-section:not(.ribbon-current) .gr-urow.gr-active::before { border-color: var(--ribbon-outline); border-width: 1px; }
+.ribbon-section .gr-unified { border-radius: 0; }
+.ribbon-body > p { margin: 0; padding: 12px; overflow-wrap: anywhere; }
+.ribbon-body > p[role="status"] { color: var(--muted); }
+.ribbon-body > p + p { padding-top: 0; }
+
+@media (max-width: 700px) {
+  .ribbon-browsing { display: block; }
+  .ribbon-tree { height: min(20dvh, 150px); border-right: none; border-bottom: 1px solid var(--border); }
+  .ribbon-section-head { gap: 3px 8px; padding-inline: 10px; }
+  .ribbon-section-head .ribbon-path { flex-basis: 110px; }
+  .ribbon-header .ribbon-files { gap: 4px; padding-inline: 5px; }
+}
+
+@media (pointer: coarse) {
+  .ribbon-tree button, .ribbon-section-head .ribbon-file-comment { min-height: 40px; }
+}
+
+@media (forced-colors: active) {
+  .ribbon-section:not(.ribbon-current) .gr-active { --ribbon-outline: CanvasText; }
+  .ribbon-tree .ribbon-leaf[aria-current], .ribbon-header .ribbon-files[aria-expanded="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+
 /* Image previews. The checks show transparency. A canvas or image never grows past its pixels. */
 .ribbon-image { box-sizing: border-box; padding: 14px 16px; overflow-x: clip; font-family: system-ui, sans-serif; }
 .ribbon-image-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }

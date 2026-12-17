@@ -13,10 +13,16 @@ const moduleText = [
 ].map(source).join("\n");
 const loadModule = (text) => import("data:text/javascript;base64," + Buffer.from(text).toString("base64"));
 const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, { ...reportImages, gif: reportGIF });";
-// Expose the result of the same entry point so tests can wait for file changes.
-const report = await loadModule(moduleText + "\nexport const openReport = document => " + entry);
+const report = await loadModule(moduleText);
 
-function setup(t, index = Index, records = Records, start = report.startReport) {
+// Exercise the picker and single-file loading with the same bundled assets.
+function openSingleFile(doc) {
+  return report.startReport(doc, (container, record, options) =>
+    report.mount(container, record, { ...options, prism: report.reportPrism }),
+    undefined, { ...report.reportImages, gif: report.reportGIF }, { filesOpen: false });
+}
+
+function setup(t, index = Index, records = Records, start = openSingleFile) {
   const env = fakeDom();
   const root = env.container();
   const read = [];
@@ -26,7 +32,7 @@ function setup(t, index = Index, records = Records, start = report.startReport) 
     read.push(id);
     return { textContent: records[id.slice("ribbon-file-".length)] };
   };
-  const page = start(env.doc, report.mount);
+  const page = start(env.doc);
   t.after(() => {
     page?.dispose();
     env.restore();
@@ -47,7 +53,9 @@ test("the complete inline module starts the report", async (t) => {
   try {
     // TestWrite checks that the generated module is exactly this source, including the entry point.
     await loadModule(moduleText + "\n" + entry + "\n");
-    assert.equal(root.byClass("ribbon-comparison")[0].textContent, "binary content");
+    assert.equal(root.byClass("ribbon-files")[0].getAttribute("aria-expanded"), "true");
+    assert.equal(root.byClass("ribbon-leaf")[0].getAttribute("aria-current"), "true");
+    assert.equal(root.byClass("ribbon-body")[0].textContent, "binary content");
   } finally {
     if (saved) Object.defineProperty(globalThis, "document", saved);
     else delete globalThis.document;
@@ -80,7 +88,7 @@ test("the inline report colors only the selected source", async (t) => {
     return tokenize(text, grammar);
   };
   t.after(() => { report.reportPrism.tokenize = tokenize; });
-  const { page, root, read } = setup(t, index, records, report.openReport);
+  const { page, root, read } = setup(t, index, records);
   const [picker] = root.byTag("select");
   async function select(ordinal) {
     picker.value = String(ordinal);
@@ -224,7 +232,7 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
       Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
       t.after(() => delete globalThis[key]);
     }
-    return report.openReport(doc);
+    return openSingleFile(doc);
   };
   const { page, root, read, env } = setup(t, index, records, start);
   const [picker] = root.byTag("select");
@@ -285,7 +293,7 @@ test("the inline report loads GIF timing per selection and copies only a whole-f
     };
     globalThis.document = doc;
     globalThis.createImageBitmap = async () => ({ width: 3, height: 2, close() {} });
-    return report.openReport(doc);
+    return openSingleFile(doc);
   });
   t.after(() => { delete globalThis.document; delete globalThis.createImageBitmap; });
   await page.ready;

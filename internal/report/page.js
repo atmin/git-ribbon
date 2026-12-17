@@ -1,5 +1,5 @@
 // The report and the viewer share a module in the offline page. The host supplies
-// mount and reads the inert element for a file only when the reader selects it.
+// mount and reads the inert element for a file only when it needs to display it.
 function reportBytes(encoded) {
   if (typeof encoded !== "string" || !encoded) throw new Error("Missing data");
   const binary = atob(encoded);
@@ -216,9 +216,8 @@ function modeLabel(info) {
   return info.kind === "summary" ? `Mode ${info.newMode}` : "";
 }
 
-// Only the selected record needs a read. The surrounding page keeps its
-// controls when the comparison changes, including after a damaged record.
-export function startReport(doc, mount, review = createReview(), images = null) {
+// The page keeps the controls and review across files, including after a damaged record.
+export function startReport(doc, mount, review = createReview(), images = null, { filesOpen = true } = {}) {
   const root = doc.getElementById("ribbon");
   function element(tag, name, text) {
     const node = doc.createElement(tag);
@@ -263,6 +262,10 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   title.append(icon("M1 10h4.5a4.5 4.5 0 1 1 9 0a4.5 4.5 0 1 1-9 0M14.5 10H19"), element("span", "scope", scopeText));
   if (scope.subject) title.append(element("span", "subject", scope.subject));
   const bar = element("div", "bar");
+  const filesButton = button(`Files (${files.length})`, "files", "M2 3h16v14H2zM8 3v14");
+  filesButton.append("Files", element("span", "file-count", String(files.length)));
+  filesButton.setAttribute("aria-expanded", "false");
+  filesButton.setAttribute("aria-controls", "ribbon-tree");
   const file = element("div", "file");
   const choice = element("label", "choice");
   const ordinal = element("span", "ordinal");
@@ -285,8 +288,12 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   previousFile.setAttribute("aria-keyshortcuts", "ArrowLeft");
   nextFile.setAttribute("aria-keyshortcuts", "ArrowRight");
   // A file comment needs no row, so every entry with binary metadata takes one, even after a failed preview.
-  const fileComment = button("File comment", "file-comment", "M5 3h10v14H5zM8 7h4M8 11h4");
-  fileComment.append(element("span", "file-label", "File comment"));
+  function commentButton() {
+    const node = button("File comment", "file-comment", "M5 3h10v14H5zM8 7h4M8 11h4");
+    node.append(element("span", "file-label", "File comment"));
+    return node;
+  }
+  const fileComment = commentButton();
   fileNav.append(previousFile, nextFile, fileComment);
   const status = element("span", "status");
   const mode = element("span", "mode");
@@ -310,7 +317,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   previous.setAttribute("aria-keyshortcuts", "ArrowUp");
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
-  bar.append(file, views, slot, steps);
+  bar.append(filesButton, file, views, slot, steps);
   const heading = element("div", "heading");
   const tools = element("div", "tools");
   const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
@@ -329,12 +336,13 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   area.setAttribute("tabindex", "-1");
   area.setAttribute("aria-label", "File comparison");
   area.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
-  root.replaceChildren(header, area);
-  const loader = createFileLoader(area, {
-    mount,
-    images,
-    read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
-  });
+  const workspace = element("div", "workspace");
+  const tree = element("nav", "tree");
+  tree.setAttribute("id", "ribbon-tree");
+  tree.setAttribute("aria-label", "Changed files");
+  tree.hidden = true;
+  workspace.append(tree, area);
+  root.replaceChildren(header, workspace);
 
   function button(label, name, d) {
     const node = element("button", name);
@@ -345,18 +353,76 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     return node;
   }
 
-  function showFile(info) {
-    picker.value = String(info.ordinal);
-    ordinal.replaceChildren(`${info.ordinal + 1} / ${files.length}`);
+  // Group adjacent paths in report order. A file and a folder can share a name
+  // when a comparison replaces one with the other.
+  const leaves = [];
+  function buildTree() {
+    const entries = [];
+    for (const info of files) {
+      const parts = info.newName.split("/");
+      const name = parts.pop();
+      let items = entries;
+      for (const part of parts) {
+        const last = items.at(-1);
+        if (!last?.items || last.name !== part) items.push({ name: part, items: [] });
+        items = items.at(-1).items;
+      }
+      items.push({ name, info });
+    }
+
+    function branch(parent, entries, ancestors) {
+      for (let { name, items, info } of entries) {
+        if (info) {
+          const label = fileLabel(info) + " · " + statusNames[info.status];
+          const leaf = button(label, "leaf", "M5 2h7l4 4v12H5zM12 2v5h4");
+          const code = element("span", "code", info.status);
+          code.setAttribute("data-status", info.status);
+          leaf.append(element("span", "basename", name), code);
+          click(leaf, () => selectFile(info.ordinal));
+          leaves[info.ordinal] = { leaf, ancestors };
+          parent.append(leaf);
+          continue;
+        }
+        while (items.length === 1 && items[0].items) {
+          name += "/" + items[0].name;
+          items = items[0].items;
+        }
+        const folder = button(name, "folder", "m6 3 7 7-7 7");
+        folder.append(icon("M2 5h6l2 2h8v10H2z"), element("span", "basename", name));
+        const group = element("div", "branch");
+        function expand(open) {
+          group.hidden = !open;
+          folder.setAttribute("aria-expanded", String(open));
+        }
+        expand(true);
+        listen(folder, "click", () => expand(group.hidden));
+        parent.append(folder, group);
+        branch(group, items, [...ancestors, expand]);
+      }
+    }
+    branch(tree, entries, []);
+  }
+
+  function showLeaf(index) {
+    const { leaf, ancestors } = leaves[index];
+    for (const expand of ancestors) expand(true);
+    leaf.setAttribute("aria-current", "true");
+    const box = tree.getBoundingClientRect();
+    const row = leaf.getBoundingClientRect();
+    if (row.top < box.top) tree.scrollTop += row.top - box.top;
+    else if (row.bottom > box.bottom) tree.scrollTop += row.bottom - box.bottom;
+  }
+
+  function describeFile(info, path, status, mode, delta) {
     const slash = info.newName.lastIndexOf("/") + 1;
     path.replaceChildren(element("span", "directory", info.newName.slice(0, slash)), element("strong", "name", info.newName.slice(slash)));
     if (info.oldName !== info.newName) path.append(` (was ${info.oldName})`);
+    path.setAttribute("title", fileLabel(info));
     status.replaceChildren(statusNames[info.status]);
     const label = modeLabel(info);
     mode.hidden = !label;
     mode.replaceChildren(label);
     delta.classList.toggle("ribbon-binary", !!info.binary);
-    file.classList.toggle("ribbon-file-binary", !!info.binary);
     if (info.binary) {
       delta.replaceChildren(binaryText(info.binary));
     } else if (info.counts) {
@@ -364,6 +430,17 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     } else {
       delta.replaceChildren("Line counts unavailable");
     }
+  }
+
+  function showFile(info) {
+    picker.value = String(info.ordinal);
+    if (browsing) {
+      showLeaf(info.ordinal);
+      return;
+    }
+    ordinal.replaceChildren(`${info.ordinal + 1} / ${files.length}`);
+    file.classList.toggle("ribbon-file-binary", !!info.binary);
+    describeFile(info, path, status, mode, delta);
   }
 
   function showView(view, canSplit) {
@@ -404,46 +481,321 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     setDisabled(fileComment, !!review.draft);
   }
 
-  // Keep the requested file and change current even while the next file inflates.
-  function selectFile(index, backwards = false, visit = null) {
-    if (review.draft) {
-      picker.value = String(selected);
-      return;
+  // A light section stands in for each distant file. Only sections near the
+  // viewport and the owner of an open editor need a loader and a viewer.
+  const live = new Map();
+  const expanded = new Map();
+  let sections = [];
+  let browsing = false;
+  let frame;
+  let observer;
+  let inset = 0;
+  let position;
+  let lastScroll;
+  let destination = null;
+
+  function measureHeader() {
+    const height = header.getBoundingClientRect().height;
+    workspace.style.setProperty("--ribbon-header-height", height + "px");
+    const stacked = win.matchMedia("(max-width: 700px)").matches;
+    inset = height + (stacked ? tree.getBoundingClientRect().height : 0);
+    workspace.style.setProperty("--ribbon-inset", inset + "px");
+  }
+
+  function sectionTop(index) {
+    return sections[index].getBoundingClientRect().top;
+  }
+
+  // A correction to the document scroll leaves the reading line in place.
+  // Record the new scroll position before the viewer tracks the next frame.
+  function rememberChange() {
+    if (!destination) live.get(selected)?.text?.activate(active);
+  }
+
+  // Keep the document offset of the current file, separate from the user's
+  // scroll. A late load or a resize above this file can change that offset.
+  function offset() {
+    return sectionTop(selected) + win.scrollY - inset;
+  }
+
+  function compensate(before = win.scrollY) {
+    if (!browsing || position === undefined) return;
+    const delta = offset() - position;
+    if (Math.abs(delta) < 0.5) return;
+    position += delta;
+    // At the end, shrinking a section can clamp the scroll before the
+    // observer runs. Count that movement toward the correction.
+    if (delta < 0 && before < lastScroll && win.scrollY + win.innerHeight >= doc.documentElement.scrollHeight - 1) {
+      before = Math.min(lastScroll, before - delta);
     }
-    invalid.remove();
+    const distance = before + delta - win.scrollY;
+    if (Math.abs(distance) >= 0.5) win.scrollBy(0, distance);
+    if (before === lastScroll) {
+      rememberChange();
+      lastScroll = win.scrollY;
+    }
+  }
+
+  function release(entry) {
+    const { index, node, loader, comment } = entry;
+    live.delete(index);
+    if (node) {
+      observer.unobserve(node);
+      if (entry.loaded) node.style.height = node.getBoundingClientRect().height + "px";
+      comment?.removeEventListener("click", openFileEditor);
+    }
+    loader.dispose();
+    node?.replaceChildren();
+  }
+
+  function sectionHeader(entry, info) {
+    const head = element("div", "section-head");
+    const path = element("span", "path");
+    const status = element("span", "status");
+    const mode = element("span", "mode");
+    const delta = element("span", "delta");
+    describeFile(info, path, status, mode, delta);
+    head.append(element("span", "ordinal", String(info.ordinal + 1)), path, status, mode, delta);
+    if (info.binary) {
+      entry.comment = commentButton();
+      entry.comment.disabled = !!review.draft;
+      entry.comment.addEventListener("click", openFileEditor);
+      head.append(entry.comment);
+    }
+    if (info.kind === "image") {
+      entry.slot = element("div", "slot");
+      entry.slot.hidden = true;
+      head.append(entry.slot);
+    }
+    return head;
+  }
+
+  function load(index) {
+    if (live.has(index)) return live.get(index);
     const info = files[index];
-    if (!info) return;
-    closeList(false);
-    highlighted = null;
-    pendingVisit = visit;
+    const node = sections[index];
+    const body = node ? element("div", "body") : area;
+    const entry = { index, node, body, slot: node ? null : slot };
+    live.set(index, entry);
+    if (node) {
+      entry.head = sectionHeader(entry, info);
+      node.inert = !!review.draft && index !== selected;
+      node.replaceChildren(entry.head, body);
+      observer.observe(node);
+      if (!expanded.has(index)) expanded.set(index, new Set());
+    }
+    const current = () => live.get(index) === entry;
+    const ownsScroll = () => current() && selected === index;
+    entry.loader = createFileLoader(body, {
+      mount,
+      images,
+      read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
+    });
+    entry.ready = entry.loader.loadFile(info, {
+      view: wantedView, controls: false, keys: false, trackScroll: true, host: entry.slot, ownsScroll,
+      fold: node && { expanded: expanded.get(index) },
+      stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
+      onViewChange(view, canSplit) {
+        entry.view = view;
+        entry.canSplit = canSplit;
+        if (ownsScroll()) showView(view, canSplit);
+      },
+      onActiveChange(change) {
+        if (ownsScroll() && !destination) showChange(change);
+      },
+      lineActionLabel: "Add comment",
+      onLineAction(ranges) {
+        if (!current() || review.draft) return;
+        if (!ownsScroll()) follow(index);
+        openEditor(ranges);
+      },
+    }).then((viewer) => {
+      if (!current()) return null;
+      entry.loaded = true;
+      entry.viewer = viewer;
+      entry.text = info.kind === "image" ? null : viewer;
+      if (entry.slot) entry.slot.hidden = !entry.slot.children.length;
+      if (entry.text) {
+        entry.text.setView(wantedView);
+        renderMarkers(entry);
+      }
+      if (node) {
+        const before = win.scrollY;
+        node.style.height = "";
+        compensate(before);
+        schedule();
+      }
+      return viewer;
+    });
+    return entry;
+  }
+
+  // Find the last header that has reached a given vertical position. Search
+  // the section boxes, since sticky headers move within them.
+  function fileAt(y) {
+    let low = 0;
+    let high = files.length;
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (sectionTop(mid) <= y) low = mid;
+      else high = mid;
+    }
+    return low;
+  }
+
+  function trimWindow() {
+    const margin = win.innerHeight / 2;
+    const first = fileAt(-margin);
+    const last = fileAt(win.innerHeight + margin);
+    for (const entry of live.values()) {
+      if (entry.index !== selected && (entry.index < first || entry.index > last)) release(entry);
+    }
+    return { first, last };
+  }
+
+  function updateWindow() {
+    frame = undefined;
+    if (disposed || !browsing) return;
+    compensate();
+    if (lastScroll !== win.scrollY && !review.draft) {
+      // A resize can round several section heights to fractional pixels.
+      // Keep the current header until a sliver of the previous file is visible.
+      const index = fileAt(inset + 0.5);
+      if (index > selected || index < selected && sectionTop(selected) > inset + 2) follow(index);
+    }
+    if (!review.draft) lastScroll = win.scrollY;
+    const { first, last } = trimWindow();
+    for (let i = first; i <= last; i++) load(i);
+  }
+
+  function schedule() {
+    if (browsing && frame === undefined) frame = win.requestAnimationFrame(updateWindow);
+  }
+
+  function clearWindow() {
+    for (const entry of live.values()) release(entry);
+    observer?.disconnect();
+    if (frame !== undefined) win.cancelAnimationFrame(frame);
+    frame = position = undefined;
+    sections = [];
+    area.replaceChildren();
+  }
+
+  function toggleFiles() {
+    if (review.draft) return;
+    const anchor = handle?.anchor() ?? destination?.anchor;
+    const first = !browsing && !highlighted && anchor && handle?.lineAt(anchor.side, 1)?.getBoundingClientRect();
+    const atFirst = first && first.top >= header.getBoundingClientRect().height - 1 && first.top < win.innerHeight;
+    const box = live.get(selected)?.body.getBoundingClientRect();
+    const start = !browsing && win.scrollY <= 1;
+    const fits = box?.height > 0 && box.bottom <= win.innerHeight + 1;
+    const change = active;
+    clearWindow();
+    setFilesOpen(!browsing);
+    selectFile(selected, false, null, { anchor, change, atFirst, start: start && fits });
+  }
+
+  function setFilesOpen(open) {
+    browsing = open;
+    filesButton.setAttribute("aria-expanded", String(browsing));
+    workspace.classList.toggle("ribbon-browsing", browsing);
+    file.hidden = picker.hidden = browsing;
+    tree.hidden = !browsing;
+    if (browsing) {
+      if (!leaves.length) buildTree();
+      sections = files.map((info) => {
+        const node = element("section", "section");
+        node.setAttribute("data-index", info.ordinal);
+        node.setAttribute("aria-label", fileLabel(info));
+        node.style.height = (info.kind === "image" ? 420 : info.kind === "summary" ? 110 : 220) + "px";
+        area.append(node);
+        return node;
+      });
+      observer = new ResizeObserver(() => {
+        if (disposed || !browsing) return;
+        measureHeader();
+        compensate();
+        schedule();
+      });
+      observer.observe(header);
+      observer.observe(tree);
+    }
+  }
+
+  // Centering a line near the start of a short file can put the previous
+  // file back under the header. Clamp the jump to this file's start.
+  function pin(start = false) {
+    if (!browsing) return;
+    const distance = sectionTop(selected) - inset;
+    if ((start && distance < 0) || distance > 0) {
+      win.scrollBy(0, distance);
+      rememberChange();
+    }
+    lastScroll = win.scrollY;
+    schedule();
+  }
+
+  // Scroll and controls inside a neighbor can make it current without any jump.
+  function follow(index, target = null) {
+    const info = files[index];
     const id = ++request;
+    const former = live.get(selected);
+    if (index !== selected) {
+      former?.viewer?.pause?.();
+      if (highlighted) {
+        highlighted = null;
+        if (former?.text) renderMarkers(former);
+      }
+    }
+    leaves[selected]?.leaf.removeAttribute("aria-current");
+    sections[selected]?.classList.remove("ribbon-current");
     selected = index;
-    handle = null;
+    sections[selected]?.classList.add("ribbon-current");
+    destination = target;
+    if (!target) pendingVisit = null;
     // Focus must not fall to the page when a focused control goes away.
     if (slot.contains(doc.activeElement) || (info.binary ? views : fileNav).contains(doc.activeElement)) area.focus({ preventScroll: true });
-    views.hidden = !!info.binary;
+    views.hidden = !browsing && !!info.binary;
     slot.hidden = true;
+    if (browsing) measureHeader();
     showFile(info);
     showFiles();
-    showView(null, false);
-    showChange(backwards || !info.changes ? info.changes - 1 : 0);
-    root.scrollIntoView({ block: "start" });
-    ready = loader.loadFile(info, {
-      view: wantedView, controls: false, keys: false, trackScroll: true, host: slot,
-      stickyInset: () => header.getBoundingClientRect().height,
-      onViewChange: showView, onActiveChange: showChange,
-      lineActionLabel: "Add comment", onLineAction: openEditor,
-    }).then((viewer) => {
+    if (browsing) {
+      position = offset();
+      if (target) {
+        pin(true);
+        // Rapid choices can start many decodes before the next animation frame.
+        trimWindow();
+      }
+    } else {
+      if (former) release(former);
+      root.scrollIntoView({ block: "start" });
+    }
+    const entry = load(index);
+    handle = entry.text;
+    showView(entry.view, !!entry.canSplit);
+    const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : info.changes ? 0 : -1;
+    if (!target && handle?.active < 0) handle.activate(current);
+    else showChange(target?.change ?? current);
+    ready = entry.ready.then((viewer) => {
       if (id !== request) return null;
-      // An image has no lines, so only a text viewer is kept for navigation and comments.
-      handle = info.kind === "image" ? null : viewer;
+      handle = entry.text;
       const visit = pendingVisit;
       pendingVisit = null;
-      slot.hidden = !slot.children.length;
+      destination = null;
       if (handle) {
-        handle.goTo(active);
+        if (target) {
+          handle.goTo(active);
+          // At the start of the file the center can fall in the trailing
+          // context. Keep that fold closed while the first line is visible.
+          const { anchor } = target;
+          const keepStart = target.atFirst && anchor && handle.lineAt(anchor.side, 1) && !handle.lineAt(anchor.side, anchor.line);
+          if (anchor && !keepStart) handle.restore(anchor);
+          // The leading fold sits above the Split body that goTo centers.
+          const leading = !target.anchor && !active && handle.folds.some((f) => f.key === "start" && !f.expanded);
+          pin(target.start || leading || keepStart);
+        } else if (handle.active < 0) handle.activate(active);
         if (visit) revealComment(visit);
-        else renderMarkers();
       } else {
         if (!viewer) {
           showView(null, false);
@@ -457,12 +809,33 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     });
   }
 
+  function selectFile(index, backwards = false, visit = null, target = null) {
+    if (review.draft) {
+      picker.value = String(selected);
+      return;
+    }
+    const info = files[index];
+    if (!info) return;
+    invalid.remove();
+    closeList(false);
+    pendingVisit = visit;
+    follow(index, target ?? { change: backwards || !info.changes ? info.changes - 1 : 0 });
+  }
+
   function step(direction) {
     pendingVisit = null;
     const target = active + direction;
     if (active >= 0 && target >= 0 && target < files[selected].changes) {
-      if (handle) handle.goTo(target);
-      else showChange(target);
+      if (handle && !destination) {
+        handle.goTo(target);
+        pin();
+      } else if (destination) {
+        destination.anchor = null;
+        destination.start = false;
+        showChange(target);
+      } else {
+        follow(selected, { change: target });
+      }
       return;
     }
     let index = selected + direction;
@@ -495,6 +868,12 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     }
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
+    if (browsing && event.key === "Escape" && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
+      toggleFiles();
+      filesButton.focus({ preventScroll: true });
+      event.preventDefault();
+      return;
+    }
     if (target !== doc && target !== doc.body && target !== doc.documentElement && target !== area) return;
     const selection = doc.getSelection();
     if (target?.isContentEditable || (selection && !selection.isCollapsed)) return;
@@ -564,7 +943,12 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     comments.disabled = !!review.draft;
     save.disabled = !review.draft?.text.trim();
     if (picker.disabled !== !!review.draft) {
-      picker.disabled = !!review.draft;
+      picker.disabled = filesButton.disabled = tree.inert = !!review.draft;
+      for (const entry of live.values()) {
+        if (entry.node) entry.node.inert = !!review.draft && entry.index !== selected;
+        if (entry.comment) entry.comment.disabled = !!review.draft;
+      }
+      schedule();
       showChange(active);
       showFiles();
     }
@@ -611,7 +995,18 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   }
 
   // A file comment has no row to sit beside, so it keeps the default corner.
-  function openFileEditor() {
+  function commentControl() {
+    return live.get(selected)?.comment ?? fileComment;
+  }
+
+  function openFileEditor(event) {
+    if (review.draft) return;
+    const node = event.currentTarget.closest(".ribbon-section");
+    if (node) {
+      const index = Number(node.getAttribute("data-index"));
+      if (live.get(index)?.node !== node) return;
+      if (index !== selected) follow(index);
+    }
     invalid.remove();
     if (!files[selected].binary || !review.beginFile(selected)) return;
     closeList(false);
@@ -645,7 +1040,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     editor.remove();
     draft.value = "";
     syncReview();
-    if (file) fileComment.focus({ preventScroll: true });
+    if (file) commentControl().focus({ preventScroll: true });
     else if (!handle.focusLine(side, first)) area.focus({ preventScroll: true });
   }
 
@@ -670,13 +1065,13 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   function updateComments() {
     count.replaceChildren(String(review.count));
     comments.setAttribute("aria-label", `Comments (${review.count})`);
-    renderMarkers();
+    for (const entry of live.values()) renderMarkers(entry);
   }
 
   // Group only the starts of comments on the same side. A selected range
   // gets a small continuation mark on every line, including unchanged rows.
-  function renderMarkers() {
-    if (!handle) return;
+  function renderMarkers(entry = live.get(selected)) {
+    if (!entry?.text) return;
     const marks = new Map();
     function at(side, line) {
       const key = side + line;
@@ -684,7 +1079,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
       return marks.get(key);
     }
     for (const comment of review.list()) {
-      if (comment.ordinal !== selected || comment.file) continue;
+      if (comment.ordinal !== entry.index || comment.file) continue;
       const { side, first, last, id } = comment;
       at(side, first).ids.push(id);
       if (id === highlighted) {
@@ -707,7 +1102,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
       marker.classList.toggle("ribbon-multiple", n > 1);
       mark.element.append(marker);
     }
-    handle.setMarkers([...marks.values()]);
+    entry.text.setMarkers([...marks.values()]);
   }
 
   function closeList(restore = true) {
@@ -763,9 +1158,11 @@ export function startReport(doc, mount, review = createReview(), images = null) 
         location.replaceChildren(describe(comment));
         syncReview();
         showEditor();
-      } else fileComment.focus({ preventScroll: true });
+      } else commentControl().focus({ preventScroll: true });
       return;
     }
+    handle.reveal(side, first);
+    handle.reveal(side, comment.last);
     const row = handle.lineAt(side, first);
     if (!row || !handle.lineAt(side, comment.last)) {
       invalid.replaceChildren(`Could not locate ${describe(comment)}. Your comment is still in Comments.`);
@@ -777,6 +1174,8 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     highlighted = id;
     renderMarkers();
     row.scrollIntoView({ block: "center", inline: "nearest" });
+    if (browsing) handle.restore({ side, line: first, offset: 0 });
+    pin();
     if (edit && review.edit(id)) {
       location.replaceChildren(describe(comment));
       syncReview();
@@ -910,6 +1309,19 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     closeManual(false);
   });
 
+  click(filesButton, toggleFiles);
+  listen(win, "scroll", schedule);
+  listen(win, "resize", schedule);
+  function imageControl(event) {
+    if (!browsing || review.draft || !event.target.closest(".ribbon-slot")) return;
+    const node = event.target.closest(".ribbon-section");
+    const index = Number(node.getAttribute("data-index"));
+    if (index !== selected && live.get(index)?.node === node) follow(index);
+    if (event.type === "click") focusAfterImageClick(event);
+  }
+  listen(area, "focusin", imageControl);
+  listen(area, "pointerdown", imageControl);
+  listen(area, "click", imageControl);
   let pointer = false;
   listen(picker, "pointerdown", () => { pointer = true; });
   listen(picker, "keydown", () => { pointer = false; });
@@ -920,10 +1332,11 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   });
   listen(doc, "keydown", keydown);
   // Keep the focus a slider received directly or from a button being disabled.
-  listen(slot, "click", (event) => {
+  function focusAfterImageClick(event) {
     if (event.target.type === "range" || doc.activeElement?.type === "range") return;
     if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
-  });
+  }
+  listen(slot, "click", focusAfterImageClick);
   // The editor takes focus itself, so a pointer click must not move it afterwards.
   listen(fileComment, "click", openFileEditor);
   click(previousFile, () => selectFile(selected - 1, true));
@@ -933,10 +1346,13 @@ export function startReport(doc, mount, review = createReview(), images = null) 
   for (const [node, view] of [[split, "split"], [unified, "unified"]]) {
     click(node, () => {
       wantedView = view;
-      handle?.setView(view);
+      for (const entry of live.values()) entry.text?.setView(view);
+      compensate();
+      pin();
     });
   }
   updateCopy();
+  setFilesOpen(filesOpen);
   selectFile(0);
   return {
     get ready() {
@@ -953,7 +1369,7 @@ export function startReport(doc, mount, review = createReview(), images = null) 
       }
       win.removeEventListener("beforeunload", warn);
       for (const remove of listeners) remove();
-      loader.dispose();
+      clearWindow();
       handle = null;
       root.replaceChildren();
     },

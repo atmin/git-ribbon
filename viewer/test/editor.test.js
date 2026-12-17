@@ -32,7 +32,7 @@ async function setup(t, record = full, prism) {
   const page = startReport(doc, (area, record, options) => {
     area.clientWidth = 1000;
     return mount(area, record, { ...options, prism });
-  }, review);
+  }, review, null, { filesOpen: false });
   t.after(() => {
     page.dispose();
     env.restore();

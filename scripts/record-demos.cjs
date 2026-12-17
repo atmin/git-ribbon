@@ -46,6 +46,8 @@ async function scene(browser, report) {
   await page.goto(pathToFileURL(join(__dirname, 'demos', 'stage.html')).href);
   await page.locator('iframe').evaluate((node, url) => { node.src = url; }, pathToFileURL(report).href);
   const view = await (await page.locator('iframe').elementHandle()).contentFrame();
+  // Both demos use the full width of the frame for Split.
+  await view.locator('.ribbon-files').click();
   await view.locator('.gr-band').first().waitFor();
   await view.evaluate(async () => { await document.fonts.ready; });
   await page.evaluate(async () => { await document.fonts.ready; });

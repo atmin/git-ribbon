@@ -577,7 +577,10 @@ function imageHandle(sides, gif) {
   }
 
   function visibility() {
-    if (!document.hidden) return;
+    if (document.hidden) pause();
+  }
+
+  function pause() {
     if (playback?.clock.playing) playback.clock.pause();
     if (running.length) stopAll();
   }
@@ -751,7 +754,7 @@ function imageHandle(sides, gif) {
     get view() { return state.view; },
     get geometry() { return state.geometry; },
     get playing() { return playback?.clock.playing ?? running.length > 0; },
-    setView, play: playAll, stop() {
+    setView, play: playAll, pause, stop() {
       if (playback) playback.clock.seek(0);
       else if (running.length) stopAll();
     }, attach, dispose,

@@ -183,7 +183,7 @@ async function setup(t, writeText) {
   };
   doc.selection.selectAllChildren = (node) => { doc.selected = node; };
   const review = createReview();
-  const page = report.startReport(doc, report.mount, review);
+  const page = report.startReport(doc, report.mount, review, null, { filesOpen: false });
   t.after(() => {
     page.dispose();
     env.restore();

@@ -1236,7 +1236,7 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
   remeasure();
 
   return {
-    measureNow,
+    measureNow, markActive,
     goTo(index) {
       if (disposed || !Number.isInteger(index) || index < 0 || index >= blocks.length) return false;
       activate(index);
@@ -1451,14 +1451,16 @@ function lineActions(root, handle, model, options, viewport) {
 // (false lets the host own focus and Up/Down; the default viewer handles them in the split view only, and a report that
 // wants them in both views owns them), scroller (the element that scrolls the comparison, or none for the
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
-// onActiveChange(index, count), called for goTo or a key. For prepared input, trackScroll also follows the change
+// onActiveChange(index, count), called for goTo, a key or a change by activate. For prepared input, trackScroll also follows the change
 // nearest the visible center and keeps the current line across view switches. onViewChange(view, canSplit) reports
 // the effective view and whether the host can offer split. A host may pass prism with languages and
 // tokenize(text, grammar) for syntax colors in Split and numbered Unified.
-// It returns { view, setView, goTo, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
+// It returns { view, setView, goTo, activate, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
 // limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
 // prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
-// the row of a one-based line of "old" or "new", and locate(node) returns { side, line } for a node inside a row. In
+// the row of a one-based line of "old" or "new", and locate(node) returns { side, line } for a node inside a row.
+// activate(index) marks a change without scrolling. Even for the current change it records the actual scroll
+// position, so a delayed scroll event from a host adjustment leaves the chosen change active. In
 // Unified a kept row is on both sides: lineAt gives it for either, and locate names the new line and adds oldLine. They
 // return false or null elsewhere. changes counts the blocks on show. Excerpts always use Unified. For prepared edits
 // and excerpts, rangeText(side, first, last) gives the exact lines in an inclusive range, or null across a gap.
@@ -1550,7 +1552,14 @@ export function mount(container, comparison, options = {}) {
 
   function goToUnified(index) {
     if (!Number.isInteger(index) || index < 0 || index >= uni.changed.length) return false;
-    uni.changed[index][0].scrollIntoView({ block: "center", inline: "nearest" });
+    const row = uni.changed[index][0];
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    // The browser centers against the whole viewport, including the sticky header.
+    if (options.stickyInset) {
+      const [first, last] = visibleBounds(win, scroller, inset);
+      const rect = row.getBoundingClientRect();
+      if (rect.height > 0) (scroller || win).scrollBy(0, (rect.top + rect.bottom - first - last) / 2);
+    }
     remember();
     markUnified(index);
     return true;
@@ -1782,6 +1791,17 @@ export function mount(container, comparison, options = {}) {
     },
     get active() {
       return active;
+    },
+    activate(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= handle.changes) return false;
+      remember();
+      if (index !== active) {
+        if (split) {
+          split.ctrl.markActive(index);
+          announce(index, handle.changes);
+        } else markUnified(index);
+      }
+      return true;
     },
     goTo(index) {
       return split ? split.ctrl.goTo(index) : uni ? goToUnified(index) : false;
