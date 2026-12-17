@@ -232,8 +232,14 @@ export function* imageDifference(old, next, canvas) {
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d");
-  checkImagePixels(context);
   const sources = [old, next].map((source) => source.getContext("2d"));
+  function checkContexts() {
+    if ([context, ...sources].some((ctx) => !ctx || ctx.isContextLost?.())) {
+      throw new Error("A canvas context is unavailable.");
+    }
+  }
+  checkContexts();
+  checkImagePixels(context);
   const counts = { added: 0, removed: 0, changed: 0, unchanged: 0, total: 0 };
   const columns = Math.min(65536, width);
   const rows = Math.floor(65536 / columns);
@@ -249,10 +255,12 @@ export function* imageDifference(old, next, canvas) {
       paintImageTile(context, x, y, w, h, tile.mask);
       if (++batch === 4 && (x + w < width || y + h < height)) {
         yield Math.floor(100 * (y * width + (x + w) * h) / (width * height));
+        checkContexts();
         batch = 0;
       }
     }
   }
+  checkContexts();
   return counts;
 }
 

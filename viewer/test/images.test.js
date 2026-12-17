@@ -364,6 +364,7 @@ function pixelAccess(env, log) {
   const create = env.doc.createElement;
   const pixels = {
     reads: 0, output: [], failure: "",
+    isContextLost() { return this.lost === "map"; },
     createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
     putImageData(data) {
       this.last = data;
@@ -382,6 +383,7 @@ function pixelAccess(env, log) {
   };
   for (const [i, canvas] of log.canvases.entries()) {
     canvas.getContext = () => ({
+      isContextLost: () => pixels.lost === i,
       getImageData(x, y, width, height) {
         if (pixels.failure === "read") throw new Error("blocked");
         pixels.reads++;
@@ -456,6 +458,33 @@ test("Difference cancels partial totals, ignores stale work and releases a resul
   handle.dispose();
   assert.equal(env.frames.size, 0);
   assert.ok(log.canvases.every((canvas) => canvas.width === 0 && canvas.height === 0));
+  balanced(log, env);
+});
+
+test("Difference restores Both if a canvas context is lost between batches or during the final write", async (t) => {
+  const { env, log } = setup(t, { 86: [512, 513], 94: [512, 513] });
+  const { record, info } = await load(0);
+  for (const side of Object.values(info.binary)) Object.assign(side, { width: 512, height: 513 });
+  const c = env.container();
+  const handle = await reportImages.mount(record, info);
+  handle.attach(c);
+  const pixels = pixelAccess(env, log);
+  for (const lost of [0, 1, "map", "write"]) {
+    pixels.lost = null;
+    handle.setView("difference");
+    env.flush();
+    assert.ok(c.byClass("ribbon-image-progress").length);
+    const reads = pixels.reads;
+    if (lost === "write") pixels.putImageData = () => { pixels.lost = "map"; };
+    else pixels.lost = lost;
+    env.flush();
+    assert.equal(handle.view, "both");
+    assert.equal(pixels.reads, reads + (lost === "write" ? 2 : 0));
+    assert.match(c.textContent, /Difference is unavailable/);
+    assert.equal(c.byClass("ribbon-image-legend").length, 0);
+    assert.equal(log.canvases.at(-1).width, 0);
+  }
+  handle.dispose();
   balanced(log, env);
 });
 
