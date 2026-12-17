@@ -145,6 +145,44 @@ export function imageGeometry(old, next, available) {
   return { old: rect(old), new: rect(next), width, height, eligible, scale, bounds };
 }
 
+export const imagePixel = { outside: 0, unchanged: 1, removed: 2, added: 3, changed: 4 };
+
+function imagePixelsDiffer(a, i, b, j) {
+  if (a[i + 3] !== b[j + 3]) return true;
+  if (a[i + 3] === 0) return false;
+  return a[i] !== b[j] || a[i + 1] !== b[j + 1] || a[i + 2] !== b[j + 2];
+}
+
+// Each side supplies the tile's intersection with its source as sRGB ImageData,
+// or null. Both intersections start at the tile origin and can have different strides.
+export function imagePixelTile(width, height, old, next) {
+  const mask = new Uint8Array(width * height);
+  const counts = { added: 0, removed: 0, changed: 0, unchanged: 0, total: 0 };
+  for (let y = 0; y < height; y++) {
+    const before = old && y < old.height ? old.width : 0;
+    const after = next && y < next.height ? next.width : 0;
+    const occupied = Math.max(before, after);
+    counts.total += occupied;
+    for (let x = 0; x < occupied; x++) {
+      const at = y * width + x;
+      if (x >= before) {
+        mask[at] = imagePixel.added;
+        counts.added++;
+      } else if (x >= after) {
+        mask[at] = imagePixel.removed;
+        counts.removed++;
+      } else if (imagePixelsDiffer(old.data, 4 * (y * before + x), next.data, 4 * (y * after + x))) {
+        mask[at] = imagePixel.changed;
+        counts.changed++;
+      } else {
+        mask[at] = imagePixel.unchanged;
+        counts.unchanged++;
+      }
+    }
+  }
+  return { mask, counts };
+}
+
 // Draws one side on a canvas. The bitmap closes however this ends. Orientation
 // may swap the axes that the header reports.
 async function imageCanvas(bytes, side, signal) {
