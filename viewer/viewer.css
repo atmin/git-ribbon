@@ -67,8 +67,9 @@
 .gr-viewer .gr-file, .gr-viewer .gr-note { color: var(--gr-muted); }
 .gr-viewer .gr-empty { margin: 4px 0; color: var(--gr-muted); }
 
-.gr-viewer .gr-head, .gr-viewer .gr-body { display: grid; grid-template-columns: minmax(0, 1fr) 9% minmax(0, 1fr); }
+.gr-viewer .gr-head, .gr-viewer .gr-body, .gr-viewer .gr-tail { display: grid; grid-template-columns: minmax(0, 1fr) 9% minmax(0, 1fr); }
 .gr-viewer .gr-head { border-bottom: 1px solid var(--gr-border); color: var(--gr-muted); }
+.gr-viewer .gr-tail { background: var(--gr-surface); }
 .gr-viewer .gr-body { position: relative; isolation: isolate; overflow: clip; overflow-anchor: none; background: var(--gr-surface); }
 .gr-viewer .gr-focus:focus-visible { outline: 2px solid var(--gr-active); outline-offset: 2px; }
 .gr-viewer .gr-name { padding: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
@@ -107,6 +108,10 @@
 .gr-viewer .gr-reduced, .gr-viewer .gr-omitted { padding: 6px 12px; overflow-wrap: anywhere; font: 13px/1.5 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
 .gr-viewer .gr-reduced { color: var(--gr-fg); font-weight: 600; }
 .gr-viewer .gr-omitted { color: var(--gr-hunk); background: var(--gr-bg); border-block: 1px solid var(--gr-border); }
+.gr-viewer .gr-fold { background: var(--gr-gap); border-block: 1px solid var(--gr-border); font: 13px/1.5 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+.gr-viewer .gr-fold-button { display: block; width: 100%; padding: 2px 12px; border: 0; background: none; color: var(--gr-hunk); font: inherit; text-align: center; cursor: pointer; }
+.gr-viewer .gr-fold-button:hover { text-decoration: underline; }
+.gr-viewer .gr-fold-button:focus-visible { outline: 2px solid var(--gr-active); outline-offset: -2px; }
 .gr-viewer .gr-line.gr-add { background: var(--gr-add); }
 .gr-viewer .gr-line.gr-del { background: var(--gr-del); }
 .gr-viewer .gr-line.gr-chg { background: var(--gr-chg); }
