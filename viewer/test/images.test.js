@@ -126,6 +126,10 @@ test("resizing a pair uses the oriented posters without allocating comparison ca
   const large = await reportImages.mount(record, info);
   large.attach(c);
   assert.equal(large.geometry.eligible, false);
+  assert.ok(button(c, "Divider").disabled);
+  assert.match(c.textContent, /16,000,000 pixels/);
+  large.setView("divider");
+  assert.equal(large.view, "both");
   for (const view of ["old", "new", "both"]) {
     large.setView(view);
     assert.equal(large.view, view);
@@ -155,7 +159,7 @@ test("a pair draws a poster for each side with labels, sizes and Both first", as
   assert.deepEqual(c.byTag("canvas").map((k) => [k.width, k.height]), [[2, 2], [3, 2]]);
   const png = { type: "image/png", options: { imageOrientation: "from-image" } };
   assert.deepEqual([log.calls, log.created, log.closed, log.draws], [[png, png], 2, 2, 2]);
-  assert.deepEqual([handle.view, c.byClass("ribbon-image-off").length, c.byTag("button").map((b) => b.textContent)], ["both", 0, ["Both", "Old", "New"]]);
+  assert.deepEqual([handle.view, c.byClass("ribbon-image-off").length, c.byTag("button").map((b) => b.textContent)], ["both", 0, ["Both", "Old", "New", "Divider"]]);
   assert.equal(button(c, "Both").getAttribute("aria-pressed"), "true");
   handle.dispose();
   balanced(log, env);
@@ -199,6 +203,8 @@ test("a pair stacks below 720 pixels and one side has no selector and fills the 
     assert.deepEqual([c.byClass("ribbon-image")[0].hasClass("ribbon-image-single"), c.byClass("ribbon-views").length, c.byClass("ribbon-image-off").length], [true, 0, 0]);
     handle.setView("old");
     handle.setView("new");
+    handle.setView("divider");
+    assert.equal(button(c, "Divider"), undefined);
     assert.equal(handle.view, "both");
     handle.dispose();
   }
@@ -224,6 +230,116 @@ test("Old and New show one side and keep the canvases of both", async (t) => {
   assert.ok(c.byTag("canvas").every((k, i) => k === canvases[i]) && canvases.length === 2);
   assert.equal(log.calls.length, 2);
   handle.dispose();
+});
+
+test("divider keeps both origins fixed", async (t) => {
+  const { env, log } = setup(t, { 86: [500, 300], 94: [300, 600] });
+  const { record, info } = await load(0);
+  Object.assign(info.binary.old, { width: 500, height: 300 });
+  Object.assign(info.binary.new, { width: 600, height: 300 });
+  const c = env.container(751);
+  env.doc.rectOf = (node) => node.hasClass("ribbon-image-stage") && { width: c.clientWidth };
+  const handle = await reportImages.mount(record, info);
+  handle.attach(c);
+  const posters = c.byTag("canvas");
+  button(c, "Divider").click();
+  const [fit] = c.byClass("ribbon-image-fit");
+  const [pixels] = fit.byClass("ribbon-image-pixels");
+  const [range] = fit.byTag("input");
+  const [line] = fit.byClass("ribbon-image-line");
+  const [old, next] = pixels.byClass("ribbon-image-layer");
+  assert.deepEqual([handle.view, button(c, "Divider").getAttribute("aria-pressed")], ["divider", "true"]);
+  assert.deepEqual([pixels.style.width, pixels.style.height, pixels.style.transform], ["500px", "600px", "scale(1)"]);
+  assert.deepEqual([old.children[0], next.children[0]], posters);
+  assert.equal(c.byClass("ribbon-image-caption").length, 2);
+  assert.deepEqual([range.type, range.min, range.max, range.step, range.value], ["range", "0", "100", "1", "50"]);
+  assert.match(range.getAttribute("aria-label"), /divider/i);
+  const check = (percent) => {
+    assert.equal(line.style.left, percent + "%");
+    assert.equal(old.style.clipPath, "inset(0 " + (100 - percent) + "% 0 0)");
+    assert.equal(next.style.clipPath, "inset(0 0 0 " + percent + "%)");
+  };
+  check(50);
+  for (const value of [49, 0, 100, 25]) {
+    range.value = String(value);
+    range.fire("input");
+    check(value);
+  }
+  env.resize(c, 375);
+  assert.equal(pixels.style.transform, "scale(0.75)");
+  check(25);
+  handle.setView("old");
+  assert.deepEqual(c.byTag("canvas"), posters);
+  assert.equal(fit.listenerCount(), 0);
+  handle.setView("divider");
+  assert.equal(c.byTag("input")[0].value, "25");
+  assert.deepEqual([log.draws, log.canvases.length], [2, 2]);
+  handle.dispose();
+  const fresh = await reportImages.mount(record, info);
+  fresh.attach(c);
+  assert.equal(fresh.view, "both");
+  fresh.setView("divider");
+  assert.equal(c.byTag("input")[0].value, "50");
+  fresh.dispose();
+  balanced(log, env);
+});
+
+test("divider maps drags and touches to the fitted width and releases capture", async (t) => {
+  const { env, log } = setup(t);
+  const c = env.container();
+  const handle = await mounted(0, c);
+  handle.setView("divider");
+  const [fit] = c.byClass("ribbon-image-fit");
+  const [range] = fit.byTag("input");
+  let captured = null;
+  fit.setPointerCapture = (id) => captured = id;
+  fit.hasPointerCapture = (id) => captured === id;
+  fit.releasePointerCapture = (id) => { assert.equal(captured, id); captured = null; };
+  let width = 200;
+  fit.getBoundingClientRect = () => ({ left: 67.5, width });
+  const pointer = (type, clientX, pointerId = 3, pointerType = "mouse") =>
+    fit.fire("pointer" + type, { pointerId, clientX, pointerType });
+  pointer("down", 117.5);
+  assert.deepEqual([range.value, captured], ["25", 3]);
+  pointer("move", 0, 4);
+  assert.equal(range.value, "25");
+  pointer("move", 0);
+  assert.equal(range.value, "0");
+  pointer("up", 400);
+  assert.deepEqual([range.value, captured], ["100", null]);
+  pointer("move", 67.5);
+  assert.equal(range.value, "100");
+  width = 120;
+  pointer("down", 97.5, 5, "touch");
+  pointer("up", 97.5, 5, "touch");
+  assert.equal(range.value, "25");
+  pointer("down", 97.5, 6, "touch");
+  pointer("move", 127.5, 6, "touch");
+  pointer("cancel", 0, 6, "touch");
+  pointer("move", 0, 6, "touch");
+  assert.deepEqual([range.value, captured], ["50", null]);
+  pointer("down", 67.5);
+  handle.dispose();
+  assert.deepEqual([captured, fit.listenerCount()], [null, 0]);
+  balanced(log, env);
+});
+
+test("Divider stops native GIF playback and compares the posters", async (t) => {
+  const { env, log } = setup(t);
+  const { both } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(both.record, both.info);
+  handle.attach(c);
+  handle.play();
+  button(c, "Divider").click();
+  handle.play();
+  assert.deepEqual([handle.playing, log.urls.size, button(c, "Play").disabled], [false, 0, true]);
+  assert.deepEqual(c.byClass("ribbon-image-fit")[0].byTag("canvas"), log.canvases);
+  button(c, "Both").click();
+  handle.play();
+  assert.equal(log.urls.size, 2);
+  handle.dispose();
+  balanced(log, env);
 });
 
 test("an unusable image fails locally and releases every resource", async (t) => {

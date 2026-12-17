@@ -226,7 +226,7 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
     return [get("views").hidden, get("slot").hidden, root.byTag("canvas").length, get("counter").textContent.replace(/\d+/g, "#")];
   };
   assert.deepEqual(await shown(0), [true, false, 2, "# / #"]);
-  assert.deepEqual(get("slot").byTag("button").map((b) => b.textContent), ["Both", "Old", "New"]);
+  assert.deepEqual(get("slot").byTag("button").map((b) => b.textContent), ["Both", "Old", "New", "Divider"]);
   assert.deepEqual(await shown(1), [true, true, 1, "# / #"]);
   assert.deepEqual(await shown(2), [true, true, 0, "# changes"]);
   assert.match(get("comparison").textContent, /preview.*damaged/);

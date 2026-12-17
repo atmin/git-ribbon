@@ -919,9 +919,9 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     pointer = false;
   });
   listen(doc, "keydown", keydown);
-  // A pointer click in the image tools keeps the arrow keys working. Keyboard activation keeps its focus.
+  // Return the arrow keys to the page after a pointer click, except on sliders.
   listen(slot, "click", (event) => {
-    if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
+    if (event.detail > 0 && event.target.type !== "range" && doc.activeElement !== area) area.focus({ preventScroll: true });
   });
   // The editor takes focus itself, so a pointer click must not move it afterwards.
   listen(fileComment, "click", openFileEditor);

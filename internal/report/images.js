@@ -173,6 +173,56 @@ async function imageCanvas(bytes, side, signal) {
   }
 }
 
+// The native range owns keyboard input. The visible thumb and both clips use
+// the same fraction of the fitted image, independent of browser thumb insets.
+function imageDivider(fit, range, line, [old, next], state) {
+  function show(fraction) {
+    // At either end the native range emits no further Home or End event.
+    const value = Math.round(fraction * 100);
+    state.divider = value === 0 || value === 100 ? value / 100 : fraction;
+    const percent = state.divider * 100;
+    range.value = String(value);
+    range.setAttribute("aria-valuetext", `${range.value}% old, ${100 - range.value}% new`);
+    line.style.left = percent + "%";
+    old.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
+    next.style.clipPath = `inset(0 0 0 ${percent}%)`;
+  }
+  const input = () => show(Number(range.value) / 100);
+  let pointer = null;
+  function move(event) {
+    if (event.pointerId !== pointer) return;
+    const { left, width } = fit.getBoundingClientRect();
+    if (width > 0) show(Math.max(0, Math.min(1, (event.clientX - left) / width)));
+  }
+  function end(event) {
+    if (pointer === null || event && event.pointerId !== pointer) return;
+    if (event?.type === "pointerup") move(event);
+    fit.removeEventListener("pointermove", move);
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) fit.removeEventListener(type, end);
+    if (fit.hasPointerCapture(pointer)) fit.releasePointerCapture(pointer);
+    pointer = null;
+  }
+  function start(event) {
+    if (pointer !== null || event.button !== 0 || event.isPrimary === false) return;
+    event.preventDefault();
+    range.focus({ preventScroll: true });
+    pointer = event.pointerId;
+    fit.setPointerCapture(pointer);
+    fit.addEventListener("pointermove", move);
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) fit.addEventListener(type, end);
+    // Let a vertical swipe scroll without moving the divider at first contact.
+    if (event.pointerType !== "touch") move(event);
+  }
+  show(state.divider);
+  range.addEventListener("input", input);
+  fit.addEventListener("pointerdown", start);
+  return () => {
+    end();
+    range.removeEventListener("input", input);
+    fit.removeEventListener("pointerdown", start);
+  };
+}
+
 // The handle is prepared off the page. Nothing joins the page before attach,
 // and dispose removes the element, the animations and their blob addresses.
 function imageHandle(sides) {
@@ -209,6 +259,7 @@ function imageHandle(sides) {
   }
 
   const state = { view: "both", divider: 0.5, geometry: null, render: null };
+  let divider = null;
   let running = [];
   let observer = null;
   let attached = false;
@@ -221,8 +272,11 @@ function imageHandle(sides) {
   let stop = null;
 
   function sync() {
-    for (const s of sides) s.figure.classList.toggle("ribbon-image-off", !visible(s));
-    root.classList.toggle("ribbon-image-expanded", state.view !== "both");
+    for (const s of sides) {
+      s.figure.classList.toggle("ribbon-image-off", !divider && !visible(s));
+      s.frame.classList.toggle("ribbon-image-off", !!divider);
+    }
+    root.classList.toggle("ribbon-image-expanded", state.view === "old" || state.view === "new");
     for (const [name, node] of viewButtons) node.setAttribute("aria-pressed", String(name === state.view));
     if (play) {
       // Disabling the focused button drops focus at once, so read it first and hand it on.
@@ -278,11 +332,42 @@ function imageHandle(sides) {
     sync();
   }
 
+  function showDivider() {
+    const { width, height, scale } = state.geometry;
+    const layers = sides.map((s) => {
+      s.canvas.remove();
+      return make("div", "ribbon-image-layer", s.canvas);
+    });
+    const pixels = make("div", "ribbon-image-pixels", ...layers);
+    pixels.style.width = width + "px";
+    pixels.style.height = height + "px";
+    pixels.style.transform = `scale(${scale})`;
+    const range = make("input", "ribbon-image-range");
+    Object.assign(range, { type: "range", min: "0", max: "100", step: "1" });
+    range.setAttribute("aria-label", "Image divider, old on the left and new on the right");
+    const line = make("div", "ribbon-image-line");
+    line.setAttribute("aria-hidden", "true");
+    const fit = make("div", "ribbon-image-fit", make("div", "ribbon-image-crop", pixels), range, line);
+    fit.style.width = width + "px";
+    fit.style.aspectRatio = `${width} / ${height}`;
+    stage.append(fit);
+    const release = imageDivider(fit, range, line, layers, state);
+    divider = { pixels, dispose() {
+      release();
+      fit.remove();
+      for (const s of sides) s.frame.replaceChildren(s.canvas);
+      divider = null;
+    } };
+  }
+
   function setView(next) {
-    if (disposed || sides.length < 2 || !["both", "old", "new"].includes(next)) return;
+    const button = viewButtons.get(next);
+    if (disposed || !button || button.disabled) return;
     stopAll();
+    divider?.dispose();
     note.replaceChildren();
     state.view = next;
+    if (next === "divider") showDivider();
     sync();
   }
 
@@ -300,6 +385,7 @@ function imageHandle(sides) {
       root.classList.toggle("ribbon-image-stacked", width < 720);
       if (sides.length === 2) {
         state.geometry = imageGeometry(sides[0].canvas, sides[1].canvas, stage.getBoundingClientRect().width);
+        if (divider) divider.pixels.style.transform = `scale(${state.geometry.scale})`;
       }
     };
     layout(container.clientWidth);
@@ -310,6 +396,7 @@ function imageHandle(sides) {
   function dispose() {
     if (disposed) return;
     stopAll();
+    divider?.dispose();
     disposed = true;
     observer?.disconnect();
     root.remove();
@@ -319,13 +406,18 @@ function imageHandle(sides) {
   }
 
   if (sides.length === 2) {
+    state.geometry = imageGeometry(sides[0].canvas, sides[1].canvas, 0);
     const group = make("div", "ribbon-views ribbon-image-views");
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", "Image version");
-    for (const [name, text] of [["both", "Both"], ["old", "Old"], ["new", "New"]]) {
+    for (const [name, text] of [["both", "Both"], ["old", "Old"], ["new", "New"], ["divider", "Divider"]]) {
       const node = button("ribbon-image-view", text, () => setView(name));
       viewButtons.set(name, node);
       group.append(node);
+    }
+    if (!state.geometry.eligible) {
+      viewButtons.get("divider").disabled = true;
+      stage.append(make("p", "ribbon-image-limit", "Divider is unavailable because the aligned images exceed 16,000,000 pixels."));
     }
     tools.append(group);
   }

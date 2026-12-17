@@ -418,6 +418,30 @@ test("a pointer click in the image tools returns focus to the comparison but key
   assert.equal(area.focused, 1);
 });
 
+test("image ranges keep pointer focus and arrow keys while the page keeps the file comment", async (t) => {
+  const { page, env, get, button, key, state, review } = setup(t, [1, 1], -1, { 0: "image" });
+  await page.ready;
+  const range = env.doc.createElement("input");
+  range.type = "range";
+  get("slot").append(range);
+  env.doc.activeElement = range;
+  get("slot").fire("click", { target: range, detail: 1 });
+  assert.equal(get("comparison").focused, 0);
+  for (const name of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]) {
+    assert.equal(key(name, { target: range }), false);
+  }
+  assert.deepEqual(state(), ["0", "1 / 2"]);
+  button("File comment").click();
+  get("draft").value = "Check transparency";
+  get("draft").fire("input");
+  assert.equal(key("ArrowRight", { target: range }), false);
+  get("save").click();
+  assert.deepEqual([review.list()[0].ordinal, review.list()[0].file], [0, true]);
+  key("ArrowRight", { target: get("comparison") });
+  await page.ready;
+  assert.deepEqual([state(), get("comparison").byClass("gr-viewer").length], [["1", "2 / 2"], 1]);
+});
+
 test("file buttons appear only for binary entries, stop at the ends and keep their keys and focus", async (t) => {
   const { page, env, get, button, key, state, root } = setup(t, [1, 0, 1, 1], -1, { 0: "image", 1: "binary", 2: "image" });
   await page.ready;
