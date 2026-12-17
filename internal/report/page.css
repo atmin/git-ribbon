@@ -130,12 +130,13 @@ body { margin: 0; }
   box-shadow: 0 0 0 1px var(--paper);
   touch-action: none;
 }
+.ribbon-image-line.ribbon-image-edge { background: transparent; box-shadow: none; }
 .ribbon-image-line::before { content: ""; position: absolute; inset: 0 -21px -30px; }
 .ribbon-image-line::after {
   content: "↔";
   position: absolute;
   left: 50%;
-  top: 100%;
+  top: calc(100% + 4px);
   transform: translateX(-50%);
   width: 24px;
   border-radius: 50%;
@@ -144,14 +145,14 @@ body { margin: 0; }
   background: var(--focus);
   color: var(--paper);
 }
-.ribbon-image-range:focus-visible + .ribbon-image-line,
+.ribbon-image-range:focus-visible + .ribbon-image-line:not(.ribbon-image-edge),
 .ribbon-image-range:focus-visible + .ribbon-image-line::after { outline: 2px solid var(--focus); outline-offset: 2px; }
 .ribbon-image-note { margin: 10px 0 0; color: var(--removed); font-size: 12px; }
 .ribbon-image-note:empty { display: none; }
 @media (forced-colors: active) {
   .ribbon-image-frame, .ribbon-image-fit { background: Canvas; border-color: CanvasText; }
   .ribbon-image-line, .ribbon-image-line::after { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  .ribbon-image-range:focus-visible + .ribbon-image-line,
+  .ribbon-image-range:focus-visible + .ribbon-image-line:not(.ribbon-image-edge),
   .ribbon-image-range:focus-visible + .ribbon-image-line::after { outline-color: CanvasText; }
   .ribbon-image-label { color: CanvasText; }
   .ribbon-image-tools button { border: 1px solid ButtonText; }

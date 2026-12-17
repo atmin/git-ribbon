@@ -252,14 +252,17 @@ test("divider keeps both origins fixed", async (t) => {
   assert.deepEqual([pixels.style.width, pixels.style.height, pixels.style.transform], ["500px", "600px", "scale(1)"]);
   assert.deepEqual([old.children[0], next.children[0]], posters);
   assert.equal(c.byClass("ribbon-image-caption").length, 2);
-  assert.deepEqual([range.type, range.min, range.max, range.step, range.value], ["range", "0", "100", "1", "50"]);
+  assert.deepEqual([range.type, range.min, range.max, range.step, range.value], ["range", "0", "100", "any", "50"]);
   assert.match(range.getAttribute("aria-label"), /divider/i);
   const check = (percent) => {
     assert.equal(line.style.left, percent + "%");
+    assert.equal(line.hasClass("ribbon-image-edge"), percent === 0 || percent === 100);
     assert.equal(old.style.clipPath, "inset(0 " + (100 - percent) + "% 0 0)");
     assert.equal(next.style.clipPath, "inset(0 0 0 " + percent + "%)");
   };
   check(50);
+  for (let i = 0; i < 50; i++) range.fire("keydown", { key: "ArrowLeft" });
+  check(0);
   for (const value of [49, 0, 100, 25]) {
     range.value = String(value);
     range.fire("input");
@@ -309,6 +312,19 @@ test("divider maps drags and touches to the fitted width and releases capture", 
   assert.deepEqual([range.value, captured], ["100", null]);
   pointer("move", 67.5);
   assert.equal(range.value, "100");
+  width = 500;
+  pointer("down", 194.5);
+  pointer("up", 194.5);
+  const [line] = fit.byClass("ribbon-image-line");
+  const position = (percent) => {
+    assert.ok(Math.abs(Number(range.value) - percent) < 1e-10);
+    assert.equal(line.style.left, range.value + "%");
+  };
+  position(25.4);
+  for (const [key, percent] of [["ArrowRight", 26.4], ["ArrowUp", 27.4], ["ArrowLeft", 26.4], ["ArrowDown", 25.4]]) {
+    range.fire("keydown", { key });
+    position(percent);
+  }
   width = 120;
   pointer("down", 97.5, 5, "touch");
   pointer("up", 97.5, 5, "touch");

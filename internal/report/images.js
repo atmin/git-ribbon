@@ -173,26 +173,33 @@ async function imageCanvas(bytes, side, signal) {
   }
 }
 
-// The native range owns keyboard input. The visible thumb and both clips use
-// the same fraction of the fitted image, independent of browser thumb insets.
+// The native range, the visible thumb and both clips use the same fraction
+// of the fitted image, independent of browser thumb insets.
 function imageDivider(fit, range, line, [old, next], state) {
   function show(fraction) {
-    // At either end the native range emits no further Home or End event.
-    const value = Math.round(fraction * 100);
-    state.divider = value === 0 || value === 100 ? value / 100 : fraction;
-    const percent = state.divider * 100;
-    range.value = String(value);
-    range.setAttribute("aria-valuetext", `${range.value}% old, ${100 - range.value}% new`);
+    // Drop floating-point noise from repeated key steps at subpixel precision.
+    const percent = Number((Math.max(0, Math.min(1, fraction)) * 100).toFixed(9));
+    state.divider = percent / 100;
+    range.value = String(percent);
+    range.setAttribute("aria-valuetext", `${+percent.toFixed(2)}% old, ${+(100 - percent).toFixed(2)}% new`);
+    line.classList.toggle("ribbon-image-edge", percent === 0 || percent === 100);
     line.style.left = percent + "%";
     old.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
     next.style.clipPath = `inset(0 0 0 ${percent}%)`;
   }
   const input = () => show(Number(range.value) / 100);
+  // Keep the pointer's fractional position when moving one percent by key.
+  function step(event) {
+    const delta = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
+    if (!delta || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    show((Number(range.value) + delta) / 100);
+  }
   let pointer = null;
   function move(event) {
     if (event.pointerId !== pointer) return;
     const { left, width } = fit.getBoundingClientRect();
-    if (width > 0) show(Math.max(0, Math.min(1, (event.clientX - left) / width)));
+    if (width > 0) show((event.clientX - left) / width);
   }
   function end(event) {
     if (pointer === null || event && event.pointerId !== pointer) return;
@@ -215,10 +222,12 @@ function imageDivider(fit, range, line, [old, next], state) {
   }
   show(state.divider);
   range.addEventListener("input", input);
+  range.addEventListener("keydown", step);
   fit.addEventListener("pointerdown", start);
   return () => {
     end();
     range.removeEventListener("input", input);
+    range.removeEventListener("keydown", step);
     fit.removeEventListener("pointerdown", start);
   };
 }
@@ -343,7 +352,7 @@ function imageHandle(sides) {
     pixels.style.height = height + "px";
     pixels.style.transform = `scale(${scale})`;
     const range = make("input", "ribbon-image-range");
-    Object.assign(range, { type: "range", min: "0", max: "100", step: "1" });
+    Object.assign(range, { type: "range", min: "0", max: "100", step: "any" });
     range.setAttribute("aria-label", "Image divider, old on the left and new on the right");
     const line = make("div", "ribbon-image-line");
     line.setAttribute("aria-hidden", "true");
