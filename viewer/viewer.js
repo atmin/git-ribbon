@@ -865,15 +865,18 @@ export function shouldFocus(e, selection) {
   return !(e.target.closest && e.target.closest("a, button, input, select, textarea, [contenteditable], [tabindex]:not(.gr-focus)"));
 }
 
-// measureAt returns a lookup of the rectangle of a row relative to offset. Each row is read once, and only when asked.
-function measureAt(rows, offset) {
-  const measured = new Map();
+// Measure each requested row once, relative to its column. At fractional zoom,
+// subtracting two screen coordinates can round differently from the column height.
+// Use that height for both the last line's bottom and the end marker.
+function measureAt(rows, { top: offset, height }) {
+  const end = rows.length - 1;
+  const measured = new Map([[end, { top: height, bottom: height }]]);
   return (index) => {
     const row = rows[index];
     if (!row) return null;
     if (!measured.has(index)) {
       const { top, bottom } = row.getBoundingClientRect();
-      measured.set(index, { top: top - offset, bottom: bottom - offset });
+      measured.set(index, { top: top - offset, bottom: index === end - 1 ? height : bottom - offset });
     }
     return measured.get(index);
   };
@@ -944,7 +947,7 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
       return;
     }
     const heights = rects.map((rect) => rect.height);
-    layout = splitLayout(blocks, sides.map((rows, side) => measureAt(rows, rects[side].top)), heights);
+    layout = splitLayout(blocks, sides.map((rows, side) => measureAt(rows, rects[side])), heights);
     aligned = visible > 0 && Math.max(...heights) > visible;
     const height = aligned ? layout.height : body.style.height ? Math.max(...heights) : box.height;
     bounds = { width: box.width, height, gapLeft: middle.left - box.left, gapRight: middle.right - box.left };

@@ -125,14 +125,17 @@ test("the geometry of the bands and the shared distance is that of memcore", () 
 });
 
 test("extra lines after a changed last line leave matching space in the opposite pane", () => {
-  const kept = "same\n".repeat(7);
-  const old = lines(kept + "last");
-  const newer = lines("first\n" + kept + "last\nextra\nmore\n");
-  const add = splitLayout(changeBlocks(old, newer), [marks(8), marks(11)], [160, 220]);
-  const del = splitLayout(changeBlocks(newer, old), [marks(11), marks(8)], [220, 160]);
-  // Only the earlier insertion shifts the shared lines.
-  assert.deepEqual(splitOffsets(add, 100, 220), [20, 0]);
-  assert.deepEqual(splitOffsets(del, 100, 220), [0, 20]);
+  const before = "before\n".repeat(4);
+  const after = "after\n".repeat(5);
+  const old = lines(before + after + "last");
+  const newer = lines(before + "middle\n".repeat(10) + after + "last\nextra\nmore\n");
+  const add = splitLayout(changeBlocks(old, newer), [marks(10), marks(22)], [200, 440]);
+  const del = splitLayout(changeBlocks(newer, old), [marks(22), marks(10)], [440, 200]);
+  // The shorter pane pauses at the middle change, then follows the longer pane to the end.
+  for (const [start, shift] of [[0, 0], [80, 60], [140, 120], [280, 200], [320, 200]]) {
+    assert.deepEqual(splitOffsets(add, start, start + 120), [shift, 0]);
+    assert.deepEqual(splitOffsets(del, start, start + 120), [0, shift]);
+  }
 });
 
 test("a change with an empty side anchors at the line index, even at the end of the text", () => {
@@ -511,6 +514,26 @@ test("appended lines scroll the old pane up to one viewport past its end", () =>
       assert.equal(last.getBoundingClientRect().bottom, Math.max(20, top));
       assert.equal(c.markers()[0].getAttribute("d"), `M0 ${Math.max(start, 200) + 0.5}H100`);
     }
+  });
+});
+
+test("rounded row edges at fractional zoom keep the shorter pane scrolling to the end", () => {
+  for (const error of [-0.0001, 0.0001]) withEnv((env) => {
+    env.win.innerHeight = 100;
+    const rectOf = env.doc.rectOf;
+    env.doc.rectOf = (node) => {
+      const box = rectOf(node);
+      if (node.hasClass("gr-end")) box.top += error;
+      if (node.hasClass("gr-line")) box.bottom -= error;
+      return box;
+    };
+    const text = "same\n".repeat(12);
+    const add = open(env, ["same\n".repeat(10), text]);
+    const del = open(env, [text, "same\n".repeat(2)]);
+    env.win.scrollBy(0, env.top + 140);
+    env.flush();
+    assert.equal(add.columns()[0].getBoundingClientRect().bottom, 60);
+    assert.equal(del.columns()[1].getBoundingClientRect().bottom, 0);
   });
 });
 
