@@ -115,7 +115,7 @@ func Pack(scope gitdiff.Scope, files Files, emit func(ordinal int, data string) 
 		var record any
 		switch {
 		case info.Kind == "image" && p.Image != nil && p.Record == nil && p.Excerpt == nil:
-			record = p.Image
+			record = p.Image.WithGIFFrames()
 		case info.Kind == "summary" && p.Record == nil && p.Excerpt == nil:
 			return nil
 		case info.Kind == "full" && p.Record != nil && p.Excerpt == nil:

@@ -33,11 +33,24 @@ type Record struct {
 // ImageRecord holds the original bytes of an image preview. Go encodes them as
 // base64. A side that is absent has no bytes.
 type ImageRecord struct {
-	Ordinal int    `json:"ordinal"`
-	OldName string `json:"oldName"`
-	NewName string `json:"newName"`
-	Old     []byte `json:"old,omitempty"`
-	New     []byte `json:"new,omitempty"`
+	Ordinal int       `json:"ordinal"`
+	OldName string    `json:"oldName"`
+	NewName string    `json:"newName"`
+	Old     []byte    `json:"old,omitempty"`
+	New     []byte    `json:"new,omitempty"`
+	OldGIF  *GIFTable `json:"oldGIF,omitempty"`
+	NewGIF  *GIFTable `json:"newGIF,omitempty"`
+}
+
+// WithGIFFrames adds offsets into the original GIFs at packing time. With two
+// 5 MiB bodies in base64, two paths escaped to six bytes per byte and two
+// 512 KiB tables, JSON stays below 16 MiB and base64 gzip below 24 MiB.
+func (r ImageRecord) WithGIFFrames() ImageRecord {
+	r.OldGIF, r.NewGIF = nil, nil
+	if len(r.OldName) <= maxLine && len(r.NewName) <= maxLine {
+		r.OldGIF, r.NewGIF = gifFrames(r.Old), gifFrames(r.New)
+	}
+	return r
 }
 
 // Prepared holds a file's metadata and at most one record. A summary has no

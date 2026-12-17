@@ -90,6 +90,85 @@ func encoded(t *testing.T, enc func(*bytes.Buffer) error) []byte {
 	return b.Bytes()
 }
 
+func TestGIFFrames(t *testing.T) {
+	// Each image has a 10-byte descriptor, a code size and one sub-block.
+	full := gifBytes(3, 2, rect{0, 0, 3, 2})
+	head, first, end := full[:19], full[27:41], []byte{0x3b}
+	patch := gifBytes(3, 2, rect{1, 0, 1, 2})[27:41]
+	control := func(flags, delay, transparent byte) []byte {
+		return []byte{0x21, 0xf9, 4, flags, delay, 0, transparent, 0}
+	}
+	comment := []byte{0x21, 0xfe, 2, 0x2c, 0x3b, 0}
+	local := cat(patch[:9], []byte{0xc0, 255, 0, 0, 0, 0, 255}, patch[10:])
+	data := cat(head, control(4, 5, 0), first, control(9, 5, 1), comment, local, patch, control(12, 12, 0), first, end)
+	want := &GIFTable{Width: 3, Height: 2, Palette: 6, Frames: [][11]int{
+		{27, 41, 0, 0, 3, 2, 0, 5, 1, -1, 1},
+		{55, 75, 1, 0, 1, 2, 0xc0, 5, 2, 1, 0},
+		{75, 89, 1, 0, 1, 2, 0, 0, 0, -1, 0},
+		{97, 111, 0, 0, 3, 2, 0, 12, 3, -1, 0},
+	}}
+	if got := gifFrames(data); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i, block := range [][]byte{first, local, patch, first} {
+		f := want.Frames[i]
+		if !bytes.Equal(data[f[0]:f[1]], block) {
+			t.Errorf("frame %d: unexpected bytes", i)
+		}
+	}
+	for i := range len(data) {
+		if gifFrames(data[:i]) != nil {
+			t.Fatalf("accepted truncation at byte %d", i)
+		}
+	}
+	noGlobal := cat(head[:10], []byte{0, 0, 0})
+	if got := gifFrames(cat(noGlobal, local, local, end)); got == nil || got.Palette != 0 {
+		t.Fatal("local palettes without a global palette")
+	}
+	opaque := cat(head, first, control(8, 2, 0), first, control(1, 5, 0), first, end)
+	if got := gifFrames(opaque); got == nil || got.Frames[0][10] != 1 || got.Frames[1][10] != 1 || got.Frames[2][10] != 0 {
+		t.Fatal("restart requires an opaque replacement with disposal 0, 1 or 2")
+	}
+	for name, data := range map[string][]byte{
+		"still":                 full,
+		"missing palette":       cat(noGlobal, first, first, end),
+		"bad transparent index": cat(head, first, control(1, 5, 2), patch, end),
+		"reserved disposal":     cat(head, first, control(16, 5, 0), patch, end),
+		"requires input":        cat(head, first, control(2, 5, 0), patch, end),
+		"duplicate control":     cat(head, first, control(0, 1, 0), control(0, 2, 0), patch, end),
+		"short control":         cat(head, first, []byte{0x21, 0xf9, 1, 3, 0}, patch, end),
+		"orphan control":        cat(head, first, patch, control(0, 2, 0), end),
+		"plain text":            cat(head, first, control(0, 5, 0), []byte{0x21, 1, 12}, make([]byte, 13), patch, end),
+		"bad code size":         cat(head, first, patch[:10], []byte{9}, patch[11:], end),
+		"too many pixels":       cat(gifBytes(2001, 2000)[:19], first, patch, end),
+		"too many frames":       cat(head, bytes.Repeat(first, 4097), end),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, reason := probeImage(data); reason != "" || gifFrames(data) != nil {
+				t.Fatalf("expected native playback only, reason %q", reason)
+			}
+		})
+	}
+	if got := gifFrames(cat(gifBytes(2000, 2000)[:19], bytes.Repeat(first, 4096), end)); got == nil || len(got.Frames) != 4096 {
+		t.Fatal("the pixel and frame limits are inclusive")
+	}
+	for _, name := range []string{"review.gif", "comments.gif"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "docs", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := gifFrames(data)
+		if got == nil || len(got.Frames) < 2 {
+			t.Fatalf("missing frames in %s", name)
+		}
+		for i, f := range got.Frames {
+			if data[f[0]] != 0x2c || data[f[1]-1] != 0 || f[7] != 5 {
+				t.Errorf("%s frame %d: %v", name, i, f)
+			}
+		}
+	}
+}
+
 func TestImageProbe(t *testing.T) {
 	pal := color.Palette{color.Black, color.White}
 	frame := func() *image.Paletted { return image.NewPaletted(image.Rect(0, 0, 4, 3), pal) }

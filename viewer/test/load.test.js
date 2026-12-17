@@ -223,6 +223,19 @@ test("the index validates image and binary metadata", () => {
   assert.throws(() => decode({ ...files[0], binary: { old: null, new: { size: 1 } } }), /index/i);
 });
 
+test("GIF frame tables preserve ordinary image loading and file navigation", async (t) => {
+  const gif = JSON.parse(readFileSync(new URL("./gif.json", import.meta.url), "utf8"));
+  const [info] = decodeIndex(gif.Index).files;
+  assert.deepEqual([info.binary.old.frames, info.binary.new.frames], [2, 3]);
+  const { c, loader } = setup(t, { images: stubImages(), read: () => gif.Records[0] });
+  const pair = await loader.loadFile(info);
+  assert.equal(c.textContent, "preview anim.gif");
+  assert.deepEqual([pair.record.old.length, pair.record.new.length], [info.binary.old.size, info.binary.new.size]);
+  await loader.loadFile(imageFiles[3]);
+  assert.ok(pair.disposed);
+  assert.match(c.textContent, /binary content/);
+});
+
 test("only the selected image record is read and no text viewer mounts for it", async (t) => {
   const reads = [];
   const disposed = [];

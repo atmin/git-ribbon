@@ -119,45 +119,123 @@ func probeSides(oldSide, newSide *binarySide) (infos [2]imageInfo, side, reason 
 	return infos, side, reason
 }
 
-// probeGIF walks the blocks of a GIF without decoding them. Every image must
-// lie inside the logical screen, and the stream must end with a trailer.
+// GIFTable references the global palette at byte 13 and each image block.
+// A row holds start, exclusive end, x, y, width, height, descriptor flags,
+// delay in centiseconds, disposal, transparent index (-1 for none) and restart.
+// At most 4096 rows of 11 integers of at most seven digits fit in 512 KiB.
+type GIFTable struct {
+	Width   int       `json:"width"`
+	Height  int       `json:"height"`
+	Palette int       `json:"palette"` // byte count
+	Frames  [][11]int `json:"frames"`
+}
+
 func probeGIF(data []byte) (imageInfo, bool) {
+	info, _, ok := walkGIF(data, false)
+	return info, ok
+}
+
+func gifFrames(data []byte) *GIFTable {
+	if len(data) > maxSourceBytes || !bytes.HasPrefix(data, []byte("GIF")) {
+		return nil
+	}
+	_, table, _ := walkGIF(data, true)
+	return table
+}
+
+// walkGIF checks the blocks without decoding pixels. Unsupported animation
+// instructions disable the optional table but preserve the native preview.
+func walkGIF(data []byte, index bool) (imageInfo, *GIFTable, bool) {
 	c, err := gif.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return imageInfo{}, false
+	if err != nil || c.Width == 0 || c.Height == 0 {
+		return imageInfo{}, nil, false
 	}
 	info := imageInfo{Format: "gif", Width: c.Width, Height: c.Height}
-	pos := 13 + gifTable(data[10])
+	global := gifTable(data[10])
+	var table *GIFTable
+	if index && c.Width <= 4_000_000/c.Height && (global == 0 || int(data[11]) < global/3) {
+		table = &GIFTable{Width: c.Width, Height: c.Height, Palette: global}
+	}
+	var control []byte
+	pos := 13 + global
 	for pos < len(data) {
+		start := pos
 		switch data[pos] {
 		case 0x3b:
-			return info, info.Frames > 0 && info.Width > 0 && info.Height > 0
+			if info.Frames < 2 || control != nil {
+				table = nil
+			}
+			return info, table, info.Frames > 0
 		case 0x21: // extension: a label and sub-blocks
 			if pos+2 > len(data) {
-				return imageInfo{}, false
+				return imageInfo{}, nil, false
 			}
-			pos += 2
+			var ok bool
+			if pos, ok = skipSubBlocks(data, pos+2); !ok {
+				return imageInfo{}, nil, false
+			}
+			if table == nil {
+				continue
+			}
+			switch data[start+1] {
+			case 0xf9: // graphic control, consumed by the next graphic only
+				block := data[start:pos]
+				if control != nil || len(block) != 8 || block[2] != 4 || block[3]&0xf2 != 0 {
+					// Reserved bits, disposal 4–7 and user input are unsupported.
+					table = nil
+				} else {
+					control = block[3:7]
+				}
+			case 0xfe, 0xff: // comments and application data do not consume a control
+			default: // plain text or unknown instructions
+				table = nil
+			}
 		case 0x2c: // image descriptor, local color table, code size and sub-blocks
 			if pos+10 > len(data) {
-				return imageInfo{}, false
+				return imageInfo{}, nil, false
 			}
 			d := data[pos+1:]
 			x, y := int(binary.LittleEndian.Uint16(d)), int(binary.LittleEndian.Uint16(d[2:]))
 			w, h := int(binary.LittleEndian.Uint16(d[4:])), int(binary.LittleEndian.Uint16(d[6:]))
-			if w == 0 || h == 0 || x+w > info.Width || y+h > info.Height {
-				return imageInfo{}, false
+			flags := d[8]
+			local := gifTable(flags)
+			code := pos + 10 + local
+			var ok bool
+			if pos, ok = skipSubBlocks(data, code+1); !ok || w == 0 || h == 0 || x+w > info.Width || y+h > info.Height {
+				return imageInfo{}, nil, false
 			}
-			pos += 10 + gifTable(data[pos+9]) + 1
 			info.Frames++
+			if table == nil {
+				continue
+			}
+			delay, disposal, transparent := 0, 0, -1
+			if control != nil {
+				delay = int(binary.LittleEndian.Uint16(control[1:]))
+				disposal = int(control[0] >> 2)
+				if control[0]&1 != 0 {
+					transparent = int(control[3])
+				}
+				control = nil
+			}
+			palette := global
+			if local > 0 {
+				palette = local
+			}
+			if info.Frames > 4096 || flags&0x18 != 0 || palette == 0 || transparent >= palette/3 ||
+				data[code] < 2 || data[code] > 8 || data[code+1] == 0 {
+				table = nil
+				continue
+			}
+			restart := 0
+			if transparent < 0 && disposal != 3 && w == info.Width && h == info.Height {
+				restart = 1
+			}
+			table.Frames = append(table.Frames, [11]int{start, pos, x, y, w, h, int(flags), delay, disposal, transparent, restart})
 		default:
-			return imageInfo{}, false
-		}
-		var ok bool
-		if pos, ok = skipSubBlocks(data, pos); !ok {
-			return imageInfo{}, false
+			return imageInfo{}, nil, false
 		}
 	}
-	return imageInfo{}, false
+	return imageInfo{}, nil, false
 }
 
 // gifTable is the size of the color table that a packed byte announces.

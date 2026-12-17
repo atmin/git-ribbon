@@ -10,7 +10,9 @@ import (
 	"errors"
 	"hash/adler32"
 	"hash/crc32"
+	"image/gif"
 	"io"
+	"math/rand/v2"
 	"os"
 	"reflect"
 	"strings"
@@ -268,6 +270,133 @@ func imageFiles(visit func(gitdiff.Prepared) error) error {
 		}
 	}
 	return nil
+}
+
+func TestPackGIFFrames(t *testing.T) {
+	// The first frame fills a 3 × 2 screen red. The old version adds a blue
+	// pixel. The new one restores a green patch before adding a blue pixel.
+	const head = "47494638396103000200800000ff00000000ff"
+	const red = "2c0000000003000200000205044110045100"
+	const blue = "2c01000000010001000002024c0100"
+	const green = "2c0000010002000100c000000000ff0002020c5100"
+	const last = "2c02000100010001000002024c0100"
+	decode := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	old := decode(head + "21f904040a000000" + red + "21f9040914000000" + blue + "3b")
+	next := decode(head + "21f904040f000000" + red + "21f9040d0a000000" + green + "21f9040414000000" + last + "3b")
+	for _, body := range [][]byte{old, next} {
+		if _, err := gif.DecodeAll(bytes.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pack := func(name string, a, b []byte, framesA, framesB int) packedSample {
+		p := pairFile()
+		p.Info.OldName, p.Info.NewName = name, name
+		p.Info.Binary = &gitdiff.BinaryInfo{Old: side("gif", 3, 2, framesA, a), New: side("gif", 3, 2, framesB, b)}
+		p.Image = &gitdiff.ImageRecord{OldName: name, NewName: name, Old: a, New: b}
+		got := packedSample{Records: make(map[int]string)}
+		var err error
+		got.Index, err = Pack(gitdiff.Scope{Title: "GIFs"}, func(visit func(gitdiff.Prepared) error) error { return visit(p) },
+			func(i int, data string) error { got.Records[i] = data; return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got := pack("anim.gif", old, next, 2, 3)
+	record := unpack(t, got.Records[0], true).(map[string]any)
+	if record["oldGIF"] == nil || record["newGIF"] == nil {
+		t.Fatal("missing GIF tables")
+	}
+	index, _ := base64.StdEncoding.DecodeString(got.Index)
+	if bytes.Contains(index, []byte("oldGIF")) || bytes.Contains(index, []byte("newGIF")) || bytes.Contains(index, []byte("palette")) {
+		t.Fatal("GIF table in index")
+	}
+	largeName := pack(strings.Repeat("x", 65537), old, next, 2, 3)
+	plain := unpack(t, largeName.Records[0], true).(map[string]any)
+	if plain["oldGIF"] != nil || plain["newGIF"] != nil || plain["old"] != record["old"] || plain["new"] != record["new"] {
+		t.Fatal("a path outside the record budget must keep both original bodies without tables")
+	}
+	const path = "../../viewer/test/gif.json"
+	if os.Getenv("RIBBON_REGENERATE_GIF") == "1" {
+		data, err := json.MarshalIndent(got, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var want packedSample
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	if got.Index != want.Index || !reflect.DeepEqual(record, unpack(t, want.Records[0], true)) {
+		t.Fatal("unexpected GIF fixture")
+	}
+
+	t.Run("full bodies and escaped paths", func(t *testing.T) {
+		random := rand.NewChaCha8([32]byte{})
+		body := func(frames int) []byte {
+			images := bytes.Repeat(decode("21f90404ffff0000"+red), frames)
+			b := decode(head)
+			// Fill the remaining space with an incompressible comment before
+			// the images so all offsets need seven digits.
+			b = append(b, 0x21, 0xfe)
+			for left := (5 << 20) - len(b) - len(images) - 2; left > 0; {
+				n := min(255, left-1)
+				if left-n == 2 {
+					n--
+				}
+				b = append(b, byte(n))
+				b = append(b, make([]byte, n)...)
+				random.Read(b[len(b)-n:])
+				left -= n + 1
+			}
+			b = append(b, 0)
+			return append(append(b, images...), 0x3b)
+		}
+		a, b := body(4096), body(4097)
+		name := strings.Repeat("\x01", 65536)
+		for _, frames := range []int{4096, 4097} {
+			next := a
+			if frames == 4097 {
+				next = b
+			}
+			packed := pack(name, a, next, 4096, frames)
+			encoded := packed.Records[0]
+			raw, _ := base64.StdEncoding.DecodeString(encoded)
+			reader, err := gzip.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			jsonBytes, err := io.ReadAll(reader)
+			if err != nil || len(jsonBytes) > 16<<20 || len(encoded) > 24<<20 {
+				t.Fatalf("JSON %d, encoded %d, error %v", len(jsonBytes), len(encoded), err)
+			}
+			var fields struct {
+				Old, New       []byte
+				OldGIF, NewGIF json.RawMessage
+			}
+			if err := json.Unmarshal(jsonBytes, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(a, fields.Old) || !bytes.Equal(next, fields.New) || len(fields.OldGIF) == 0 ||
+				len(fields.OldGIF) > 512<<10 || len(fields.NewGIF) > 512<<10 || (len(fields.NewGIF) != 0) != (frames == 4096) {
+				t.Fatalf("%d frames, table lengths %d, %d", frames, len(fields.OldGIF), len(fields.NewGIF))
+			}
+		}
+	})
 }
 
 func TestPackImages(t *testing.T) {
