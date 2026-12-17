@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createFileLoader, decodeIndex } from "../../internal/report/page.js";
-import { reportImages } from "../../internal/report/images.js";
+import { imageGeometry, reportImages } from "../../internal/report/images.js";
 import { fakeDom } from "./fake-dom.js";
 
 const packed = JSON.parse(readFileSync(new URL("./images.json", import.meta.url), "utf8"));
@@ -85,6 +85,64 @@ async function animatedPairs() {
     still: gif,
   };
 }
+
+test("image geometry uses one origin and scale", () => {
+  const wide = { width: 5, height: 3 };
+  const tall = { width: 3, height: 6 };
+  const same = imageGeometry(wide, wide, 8);
+  assert.deepEqual(same.old, same.new);
+  assert.equal(same.scale, 1);
+  assert.deepEqual(same.bounds, { left: 1.5, width: 5, height: 3 });
+  const pair = imageGeometry(wide, tall, 3.75);
+  assert.deepEqual(pair, {
+    old: { x: 0, y: 0, width: 5, height: 3 }, new: { x: 0, y: 0, width: 3, height: 6 },
+    width: 5, height: 6, eligible: true, scale: 0.75, bounds: { left: 0, width: 3.75, height: 4.5 },
+  });
+  assert.deepEqual(imageGeometry(wide, tall, 0).bounds, { left: 0, width: 0, height: 0 });
+  const fits = (width, height) => imageGeometry({ width, height: 1 }, { width: 1, height }, 300).eligible;
+  assert.equal(fits(4000, 4000), true);
+  assert.equal(fits(4000, 4001), false);
+  assert.equal(fits(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER), false);
+});
+
+test("resizing a pair uses the oriented posters without allocating comparison canvases", async (t) => {
+  const { env, log } = setup(t, { 86: [2, 2], 94: [2, 3] });
+  const c = env.container();
+  env.doc.rectOf = (node) => node.hasClass("ribbon-image-stage") && { width: c.clientWidth };
+  const handle = await mounted(0, c);
+  assert.deepEqual([handle.geometry.width, handle.geometry.height], [2, 3]);
+  assert.equal(log.canvases.length, 2);
+  for (const width of [719, 720, 0, 1, 320, 1000]) {
+    env.resize(c, width);
+    assert.equal(handle.geometry.scale, Math.min(1, width / 2));
+  }
+  assert.deepEqual([log.canvases.length, log.draws], [2, 2]);
+  handle.dispose();
+
+  const { record, info } = await load(0);
+  Object.assign(info.binary.old, { width: 5000, height: 1 });
+  Object.assign(info.binary.new, { width: 1, height: 5000 });
+  log.sizes = { 86: [5000, 1], 94: [1, 5000] };
+  const large = await reportImages.mount(record, info);
+  large.attach(c);
+  assert.equal(large.geometry.eligible, false);
+  for (const view of ["old", "new", "both"]) {
+    large.setView(view);
+    assert.equal(large.view, view);
+  }
+  assert.deepEqual([log.canvases.length, log.draws], [4, 4]);
+  large.dispose();
+  balanced(log, env);
+});
+
+test("the decoder cannot allocate a poster over the pixel limit", async (t) => {
+  const { env, log } = setup(t, { 86: [4001, 4000] });
+  const { record, info } = await load(0);
+  Object.assign(info.binary.old, { width: 4000, height: 4001 });
+  await assert.rejects(reportImages.mount(record, info), /pixel limit/);
+  assert.equal(log.canvases.length, 0);
+  balanced(log, env);
+});
 
 test("a pair draws a poster for each side with labels, sizes and Both first", async (t) => {
   const { env, log } = setup(t);
@@ -265,12 +323,14 @@ test("a failed animation restores the posters and a late callback cannot stop a 
   handle.attach(c);
   handle.play();
   const first = c.byTag("img");
+  const lateError = [...first[1].listeners.get("error")][0];
   first[0].fire("error");
   assert.deepEqual([c.byTag("img").length, c.byTag("canvas").length, log.urls.size, handle.playing], [0, 2, 0, false]);
   assert.equal(c.byClass("ribbon-image-note")[0].textContent, "The animation could not play.");
   handle.play();
   assert.equal(c.byClass("ribbon-image-note")[0].textContent, "");
   const second = c.byTag("img");
+  lateError();
   first[1].fire("error");
   first[0].fire("error");
   assert.deepEqual([handle.playing, second.every((img) => img.parent), log.urls.size], [true, true, 2]);

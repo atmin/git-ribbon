@@ -1,7 +1,7 @@
 // Helpers for image previews. They have no imports, so the report can join them
 // with its other sources. A record is checked against the index before anything
 // can present it.
-const imageLimits = { json: 16 * 1024 * 1024, encoded: 24 * 1024 * 1024, bytes: 5 * 1024 * 1024 };
+const imageLimits = { json: 16 * 1024 * 1024, encoded: 24 * 1024 * 1024, bytes: 5 * 1024 * 1024, pixels: 16000000 };
 
 function imageBase64(text) {
   const binary = atob(text);
@@ -132,6 +132,19 @@ function imageByteText(n) {
   return `${+(n / (mebi ? 1024 * 1024 : 1024)).toFixed(1)} ${mebi ? "MiB" : "KiB"}`;
 }
 
+// Both sources start at the top left in native pixels. Only the displayed
+// bounds use the available width, so resizing never changes a source rectangle.
+export function imageGeometry(old, next, available) {
+  const rect = ({ width, height }) => ({ x: 0, y: 0, width, height });
+  const width = Math.max(old.width, next.width);
+  const height = Math.max(old.height, next.height);
+  const eligible = width <= Math.floor(imageLimits.pixels / height);
+  const fitted = Math.min(width, Math.max(0, available));
+  const scale = fitted / width;
+  const bounds = { left: (available - fitted) / 2, width: fitted, height: height * scale };
+  return { old: rect(old), new: rect(next), width, height, eligible, scale, bounds };
+}
+
 // Draws one side on a canvas. The bitmap closes however this ends. Orientation
 // may swap the axes that the header reports.
 async function imageCanvas(bytes, side, signal) {
@@ -142,6 +155,7 @@ async function imageCanvas(bytes, side, signal) {
     if (!(width === side.width && height === side.height || width === side.height && height === side.width)) {
       throw new Error("The decoded image has other dimensions than its header.");
     }
+    if (width > Math.floor(imageLimits.pixels / height)) throw new Error("The decoded image exceeds the pixel limit.");
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
@@ -194,12 +208,12 @@ function imageHandle(sides) {
     stage.append(s.figure);
   }
 
-  let view = "both";
+  const state = { view: "both", divider: 0.5, geometry: null, render: null };
   let running = [];
   let observer = null;
   let attached = false;
   let disposed = false;
-  const visible = (s) => view === "both" || view === s.key;
+  const visible = (s) => state.view === "both" || state.view === s.key;
   const animated = sides.filter((s) => s.animated);
   const hasTools = sides.length === 2 || animated.length > 0;
   const viewButtons = new Map();
@@ -208,8 +222,8 @@ function imageHandle(sides) {
 
   function sync() {
     for (const s of sides) s.figure.classList.toggle("ribbon-image-off", !visible(s));
-    root.classList.toggle("ribbon-image-expanded", view !== "both");
-    for (const [name, node] of viewButtons) node.setAttribute("aria-pressed", String(name === view));
+    root.classList.toggle("ribbon-image-expanded", state.view !== "both");
+    for (const [name, node] of viewButtons) node.setAttribute("aria-pressed", String(name === state.view));
     if (play) {
       // Disabling the focused button drops focus at once, so read it first and hand it on.
       const active = document.activeElement;
@@ -220,9 +234,10 @@ function imageHandle(sides) {
     }
   }
 
-  // Each run owns one native element and one blob address. A late event from
-  // a finished run finds its listener removed and its entry gone.
+  // Invalidate all callbacks from the current render before releasing its resources.
   function stopAll() {
+    state.render?.abort();
+    state.render = null;
     for (const run of running.splice(0)) {
       run.img.removeEventListener("error", run.fail);
       run.side.frame.replaceChildren(run.side.canvas);
@@ -232,13 +247,15 @@ function imageHandle(sides) {
   }
 
   function playAll() {
-    if (disposed || running.length) return;
+    if (disposed || running.length || !animated.some(visible)) return;
+    state.render = new AbortController();
+    const { signal } = state.render;
     note.replaceChildren();
     for (const side of animated.filter(visible)) {
       let href = null;
       const img = make("img", "ribbon-image-playing");
       const run = { side, img, fail() {
-        if (!running.includes(run)) return;
+        if (signal.aborted) return;
         stopAll();
         note.replaceChildren("The animation could not play.");
       } };
@@ -265,7 +282,7 @@ function imageHandle(sides) {
     if (disposed || sides.length < 2 || !["both", "old", "new"].includes(next)) return;
     stopAll();
     note.replaceChildren();
-    view = next;
+    state.view = next;
     sync();
   }
 
@@ -278,7 +295,13 @@ function imageHandle(sides) {
       tools.remove();
       host.append(tools);
     }
-    const layout = (width) => root.classList.toggle("ribbon-image-stacked", width < 720);
+    const layout = (width) => {
+      if (disposed) return;
+      root.classList.toggle("ribbon-image-stacked", width < 720);
+      if (sides.length === 2) {
+        state.geometry = imageGeometry(sides[0].canvas, sides[1].canvas, stage.getBoundingClientRect().width);
+      }
+    };
     layout(container.clientWidth);
     observer = new ResizeObserver((entries) => layout(entries[0].contentRect.width));
     observer.observe(container);
@@ -316,7 +339,8 @@ function imageHandle(sides) {
 
   const handle = {
     changes: 1,
-    get view() { return view; },
+    get view() { return state.view; },
+    get geometry() { return state.geometry; },
     get playing() { return running.length > 0; },
     setView, play: playAll, stop: stopAll, attach, dispose,
   };
