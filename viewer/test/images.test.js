@@ -627,6 +627,11 @@ test("GIF controls keep both sides on one clock through view changes, seeking, h
   await Promise.resolve();
   assert.deepEqual([get("time").textContent, get("play").textContent, get("next").disabled],
     ["0.450 / 0.450 s", "Replay", true]);
+  seek(170);
+  log.progress(170);
+  assert.equal(get("play").textContent, "Play");
+  button(c, "Cancel seek").click();
+  assert.equal(get("play").textContent, "Replay");
   get("play").click();
   assert.deepEqual([range.value, handle.playing, c.byTag("canvas")], ["0", true, posters]);
   get("stop").click();
@@ -657,7 +662,9 @@ test("one GIF keeps its timeline beside a still or missing side and respects the
   mixed.setView("both");
   assert.equal(c.byTag("canvas")[0], poster);
   assert.equal(get("frames").textContent, "New 2/3");
+  const display = c.byTag("canvas")[1];
   mixed.dispose();
+  assert.equal(display.listenerCount(), 0);
   still.width++;
   log.sizes[69][0]++;
   const large = await mount();
@@ -702,6 +709,27 @@ test("Difference pauses GIFs and drops old counts until both new frames settle",
   handle.setView("divider");
   env.flush();
   assert.deepEqual([get("play").disabled, pixels.reads], [false, 4]);
+  handle.dispose();
+});
+
+test("losing a paused GIF display cancels Difference before it can read restored pixels", async (t) => {
+  const { c, env, log, get, seeks, seek, mount } = await gifTools(t);
+  const handle = await mount();
+  const posters = c.byTag("canvas");
+  const pair = { old: env.doc.createElement("canvas"), new: env.doc.createElement("canvas") };
+  for (const canvas of Object.values(pair)) Object.assign(canvas, { width: 3, height: 2 });
+  const pixels = pixelAccess(env, log);
+  seek(200);
+  seeks[0].resolve(pair);
+  await Promise.resolve();
+  handle.setView("difference");
+  pair.new.fire("contextlost");
+  pair.new.fire("contextrestored");
+  env.flush();
+  assert.deepEqual([handle.view, pixels.reads, log.disposed], ["both", 0, true]);
+  assert.deepEqual(c.byTag("canvas"), posters);
+  assert.match(get("fallback").textContent, /native/i);
+  assert.equal(pair.old.listenerCount() + pair.new.listenerCount(), 0);
   handle.dispose();
 });
 

@@ -481,16 +481,6 @@ function imageHandle(sides, gif) {
     tools.append(play, stop, make("span", "ribbon-gif-fallback", label));
   }
 
-  function showPair(pair) {
-    for (const s of animated) {
-      const canvas = pair[s.key] ?? s.poster;
-      if (canvas === s.canvas) continue;
-      for (const attr of ["role", "aria-label", "data-side"]) canvas.setAttribute(attr, s.poster.getAttribute(attr));
-      s.canvas = canvas;
-      (s.layer ?? s.frame).replaceChildren(canvas);
-    }
-  }
-
   function gifControls() {
     const progress = make("span", "ribbon-gif-progress", "Seeking…");
     progress.hidden = true;
@@ -523,7 +513,7 @@ function imageHandle(sides, gif) {
     const end = seconds(timeline.duration);
     function syncControls() {
       const { playing, shown, position, busy } = clock;
-      const label = playing ? "Pause" : shown.time === timeline.duration ? "Replay" : "Play";
+      const label = playing ? "Pause" : position === timeline.duration ? "Replay" : "Play";
       if (toggle.textContent !== label) toggle.replaceChildren(label);
       const active = document.activeElement;
       toggle.disabled = state.view === "difference";
@@ -542,6 +532,19 @@ function imageHandle(sides, gif) {
       if (frames.textContent !== text) frames.replaceChildren(text);
     }
 
+    function showPair(pair) {
+      for (const s of animated) {
+        const canvas = pair[s.key] ?? s.poster;
+        if (canvas === s.canvas) continue;
+        // A paused display may be read by Difference before the next seek.
+        s.canvas.removeEventListener("contextlost", fallback);
+        if (canvas !== s.poster) canvas.addEventListener("contextlost", fallback);
+        for (const attr of ["role", "aria-label", "data-side"]) canvas.setAttribute(attr, s.poster.getAttribute(attr));
+        s.canvas = canvas;
+        (s.layer ?? s.frame).replaceChildren(canvas);
+      }
+    }
+
     function update(pair) {
       if (pair) showPair(pair);
       if (state.view === "difference") {
@@ -554,19 +557,23 @@ function imageHandle(sides, gif) {
       syncControls();
     }
 
+    function disposePlayback() {
+      showPair({});
+      clock.dispose();
+      group.remove();
+    }
+
     function fallback() {
       const focus = group.contains(document.activeElement);
-      clock.dispose();
+      disposePlayback();
       playback = null;
-      group.remove();
-      showPair({});
       nativeControls();
       setView("both");
       sync();
       note.replaceChildren("This browser could not draw a GIF frame. Use Play for native playback.");
       if (focus) play.focus({ preventScroll: true });
     }
-    return { clock, sync: syncControls };
+    return { clock, sync: syncControls, dispose: disposePlayback };
   }
 
   function visibility() {
@@ -702,7 +709,7 @@ function imageHandle(sides, gif) {
     if (disposed) return;
     stopAll();
     divider?.dispose();
-    playback?.clock.dispose();
+    playback?.dispose();
     document.removeEventListener("visibilitychange", visibility);
     disposed = true;
     observer?.disconnect();
