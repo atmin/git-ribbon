@@ -207,14 +207,26 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
   const sizes = { 86: [2, 2], 94: [3, 2], 43: [1, 1] };
   const start = (doc) => {
     const create = doc.createElement;
-    doc.createElement = (tag) => Object.assign(create(tag), tag === "canvas" && { getContext: () => ({ drawImage() {} }) });
+    doc.createElement = (tag) => {
+      const el = create(tag);
+      if (tag === "canvas") {
+        const ctx = {
+          drawImage() {},
+          createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+          putImageData(data) { this.last = data; },
+          getImageData(x, y, width, height) { return this.last ?? this.createImageData(width, height); },
+        };
+        el.getContext = () => ctx;
+      }
+      return el;
+    };
     for (const [key, value] of [["document", doc], ["createImageBitmap", async (blob) => ({ width: sizes[blob.size][0], height: sizes[blob.size][1], close() {} })]]) {
       Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
       t.after(() => delete globalThis[key]);
     }
     return report.openReport(doc);
   };
-  const { page, root, read } = setup(t, index, records, start);
+  const { page, root, read, env } = setup(t, index, records, start);
   const [picker] = root.byTag("select");
   const get = (name) => root.byClass("ribbon-" + name)[0];
   const shown = async (ordinal) => {
@@ -226,7 +238,24 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
     return [get("views").hidden, get("slot").hidden, root.byTag("canvas").length, get("counter").textContent.replace(/\d+/g, "#")];
   };
   assert.deepEqual(await shown(0), [true, false, 2, "# / #"]);
-  assert.deepEqual(get("slot").byTag("button").map((b) => b.textContent), ["Both", "Old", "New", "Divider"]);
+  const views = get("slot").byTag("button");
+  assert.deepEqual(views.map((b) => b.textContent), ["Both", "Old", "New", "Divider", "Difference"]);
+  const delta = get("delta").textContent;
+  get("file-comment").click();
+  get("draft").value = "Check the logo";
+  get("draft").fire("input");
+  for (const view of views) {
+    view.click();
+    env.flush();
+    assert.equal(view.getAttribute("aria-pressed"), "true");
+    assert.equal(get("delta").textContent, delta);
+    assert.equal(get("draft").value, "Check the logo");
+  }
+  assert.equal(get("pixel-total").textContent, "6 pixels");
+  get("save").click();
+  get("comments").click();
+  assert.match(get("items").textContent, /Check the logo/);
+  get("close-comments").click();
   assert.deepEqual(await shown(1), [true, true, 1, "# / #"]);
   assert.deepEqual(await shown(2), [true, true, 0, "# changes"]);
   assert.match(get("comparison").textContent, /preview.*damaged/);

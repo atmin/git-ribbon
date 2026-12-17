@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { imagePixel, imagePixelTile } from "../../internal/report/images.js";
+import { imageDifference, imagePixel, imagePixelTile } from "../../internal/report/images.js";
 
 const { outside, unchanged, removed, added, changed } = imagePixel;
 const samples = (width, ...pixels) => ({
@@ -61,4 +61,41 @@ test("crossed sizes count transparent borders and exclude the empty corner in an
   tile(0, 2, 2, 1, null, samples(2, clear, ink));
   tile(2, 2, 1, 1, null, null);
   assert.deepEqual({ mask, counts }, whole);
+});
+
+test("Difference reads only occupied intersections and yields after four bounded tiles", () => {
+  const reads = [], writes = [];
+  function source(width, height) {
+    const context = {
+      getImageData(x, y, w, h, options) {
+        assert.deepEqual(options, { colorSpace: "srgb" });
+        assert.ok(x >= 0 && y >= 0 && x + w <= width && y + h <= height);
+        assert.ok(w * h > 0 && w * h <= 65536);
+        reads.push([width, x, y, w, h]);
+        return output.createImageData(w, h);
+      },
+    };
+    return { width, height, getContext: () => context };
+  }
+  const output = {
+    createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    putImageData(data, x, y) {
+      if (data.width === 1 && data.height === 1) this.probe = data;
+      else writes.push([x, y, data.width, data.height]);
+    },
+    getImageData() { return this.probe; },
+  };
+  const map = { getContext: () => output };
+  const job = imageDifference(source(512, 130), source(11, 513), map);
+  assert.equal(reads.length, 0);
+  const first = job.next();
+  assert.equal(first.done, false);
+  assert.ok(first.value > 0 && first.value < 100);
+  assert.equal(writes.length, 4);
+  assert.deepEqual(job.next(), {
+    done: true, value: { changed: 0, unchanged: 1430, added: 4213, removed: 65130, total: 70773 },
+  });
+  assert.deepEqual(writes.at(-1), [0, 512, 512, 1]);
+  assert.deepEqual(reads.filter(([w]) => w === 512), [[512, 0, 0, 512, 128], [512, 0, 128, 512, 2]]);
+  assert.deepEqual(reads.at(-1), [11, 0, 512, 11, 1]);
 });

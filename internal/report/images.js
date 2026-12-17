@@ -183,6 +183,79 @@ export function imagePixelTile(width, height, old, next) {
   return { mask, counts };
 }
 
+function imageSamples(context, x, y, width, height) {
+  const samples = context.getImageData(x, y, width, height, { colorSpace: "srgb" });
+  if (samples.width !== width || samples.height !== height || samples.data.length !== 4 * width * height ||
+      !(samples.data instanceof Uint8ClampedArray) || samples.colorSpace && samples.colorSpace !== "srgb") {
+    throw new Error("Expected 8-bit sRGB pixels.");
+  }
+  return samples;
+}
+
+// Probe the result surface itself. Even a one-pixel image must support both
+// opaque colors and clearing an existing pixel to transparent.
+function checkImagePixels(context) {
+  const sample = context.createImageData(1, 1);
+  for (const expected of [[35, 177, 82, 255], [218, 41, 143, 255], [0, 0, 0, 0]]) {
+    sample.data.set(expected);
+    context.putImageData(sample, 0, 0);
+    const { data } = imageSamples(context, 0, 0, 1, 1);
+    if (expected.some((value, i) => value !== data[i])) throw new Error("Unexpected image pixels.");
+  }
+}
+
+// Use image coordinates so the patterns continue across tile boundaries.
+const imageTones = {
+  [imagePixel.unchanged]: [[130, 137, 146, 45]],
+  [imagePixel.changed]: [[232, 163, 33, 255], [150, 92, 0, 255]],
+  [imagePixel.added]: [[68, 174, 114, 255], [24, 101, 61, 255]],
+  [imagePixel.removed]: [[235, 112, 100, 255], [160, 56, 53, 255]],
+};
+
+function paintImageTile(context, x, y, width, height, mask) {
+  const tile = context.createImageData(width, height);
+  for (let i = 0; i < mask.length; i++) {
+    const kind = mask[i];
+    if (kind === imagePixel.outside) continue;
+    const column = x + i % width, row = y + Math.floor(i / width);
+    const stripe = kind === imagePixel.changed && (column + row) % 8 < 2 ||
+      kind === imagePixel.added && column % 8 < 2 || kind === imagePixel.removed && row % 8 < 2;
+    tile.data.set(imageTones[kind][stripe ? 1 : 0], i * 4);
+  }
+  context.putImageData(tile, x, y);
+}
+
+// Yield progress only. The caller publishes the completed canvas and counts together.
+export function* imageDifference(old, next, canvas) {
+  const { width, height, eligible } = imageGeometry(old, next, 0);
+  if (!eligible) throw new Error("The comparison exceeds the pixel limit.");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  checkImagePixels(context);
+  const sources = [old, next].map((source) => source.getContext("2d"));
+  const counts = { added: 0, removed: 0, changed: 0, unchanged: 0, total: 0 };
+  const columns = Math.min(65536, width);
+  const rows = Math.floor(65536 / columns);
+  let batch = 0;
+  for (let y = 0; y < height; y += rows) {
+    const h = Math.min(rows, height - y);
+    for (let x = 0; x < width; x += columns) {
+      const w = Math.min(columns, width - x);
+      const samples = [old, next].map((side, i) => x < side.width && y < side.height
+        ? imageSamples(sources[i], x, y, Math.min(w, side.width - x), Math.min(h, side.height - y)) : null);
+      const tile = imagePixelTile(w, h, ...samples);
+      for (const key of Object.keys(counts)) counts[key] += tile.counts[key];
+      paintImageTile(context, x, y, w, h, tile.mask);
+      if (++batch === 4 && (x + w < width || y + h < height)) {
+        yield Math.floor(100 * (y * width + (x + w) * h) / (width * height));
+        batch = 0;
+      }
+    }
+  }
+  return counts;
+}
+
 // Draws one side on a canvas. The bitmap closes however this ends. Orientation
 // may swap the axes that the header reports.
 async function imageCanvas(bytes, side, signal) {
@@ -319,9 +392,10 @@ function imageHandle(sides) {
   let stop = null;
 
   function sync() {
+    const aligned = state.view === "divider" || state.view === "difference";
     for (const s of sides) {
-      s.figure.classList.toggle("ribbon-image-off", !divider && !visible(s));
-      s.frame.classList.toggle("ribbon-image-off", !!divider);
+      s.figure.classList.toggle("ribbon-image-off", !aligned && !visible(s));
+      s.frame.classList.toggle("ribbon-image-off", aligned);
     }
     root.classList.toggle("ribbon-image-expanded", state.view === "old" || state.view === "new");
     for (const [name, node] of viewButtons) node.setAttribute("aria-pressed", String(name === state.view));
@@ -407,6 +481,62 @@ function imageHandle(sides) {
     } };
   }
 
+  function showDifference() {
+    const win = document.defaultView;
+    const progress = make("p", "ribbon-image-progress", "Comparing pixels…");
+    const legend = make("div", "ribbon-image-legend");
+    legend.setAttribute("role", "status");
+    legend.setAttribute("aria-label", "Rendered pixels");
+    const panel = make("div", "ribbon-image-difference", progress, legend);
+    stage.append(panel);
+    state.render = new AbortController();
+    const { signal } = state.render;
+    let map, job, frame;
+    signal.addEventListener("abort", () => {
+      win.cancelAnimationFrame(frame);
+      job?.return();
+      panel.remove();
+      if (map) map.width = map.height = 0;
+    }, { once: true });
+
+    function publish(counts) {
+      const items = [];
+      if (counts.unchanged === counts.total) {
+        items.push(make("strong", "ribbon-image-match", "No visible pixel differences in this browser"));
+      }
+      for (const key of ["changed", "added", "removed", "unchanged"]) {
+        const label = key[0].toUpperCase() + key.slice(1);
+        items.push(make("span", "ribbon-pixel-" + key, `${label} ${counts[key].toLocaleString("en-US")}`));
+      }
+      items.push(make("span", "ribbon-pixel-total", `${counts.total.toLocaleString("en-US")} ${counts.total === 1 ? "pixel" : "pixels"}`));
+      map.setAttribute("role", "img");
+      map.setAttribute("aria-label", `Pixel differences, ${map.width} × ${map.height} pixels`);
+      progress.remove();
+      legend.replaceChildren(...items);
+      panel.append(map);
+    }
+
+    function compare() {
+      if (signal.aborted) return;
+      try {
+        if (!job) {
+          map = make("canvas", "ribbon-image-map");
+          job = imageDifference(sides[0].canvas, sides[1].canvas, map);
+        }
+        const { done, value } = job.next();
+        if (done) publish(value);
+        else {
+          progress.replaceChildren(`Comparing pixels… ${value}%`);
+          frame = win.requestAnimationFrame(compare);
+        }
+      } catch {
+        setView("both");
+        note.replaceChildren("Difference is unavailable. This browser could not read or draw the pixels reliably.");
+      }
+    }
+    frame = win.requestAnimationFrame(compare);
+  }
+
   function setView(next) {
     const button = viewButtons.get(next);
     if (disposed || !button || button.disabled) return;
@@ -415,6 +545,7 @@ function imageHandle(sides) {
     note.replaceChildren();
     state.view = next;
     if (next === "divider") showDivider();
+    if (next === "difference") showDifference();
     sync();
   }
 
@@ -457,14 +588,15 @@ function imageHandle(sides) {
     const group = make("div", "ribbon-views ribbon-image-views");
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", "Image version");
-    for (const [name, text] of [["both", "Both"], ["old", "Old"], ["new", "New"], ["divider", "Divider"]]) {
+    for (const [name, text] of [["both", "Both"], ["old", "Old"], ["new", "New"], ["divider", "Divider"], ["difference", "Difference"]]) {
       const node = button("ribbon-image-view", text, () => setView(name));
       viewButtons.set(name, node);
       group.append(node);
     }
     if (!state.geometry.eligible) {
       viewButtons.get("divider").disabled = true;
-      stage.append(make("p", "ribbon-image-limit", "Divider is unavailable because the aligned images exceed 16,000,000 pixels."));
+      viewButtons.get("difference").disabled = true;
+      stage.append(make("p", "ribbon-image-limit", "Divider and Difference are unavailable because the aligned images exceed 16,000,000 pixels."));
     }
     tools.append(group);
   }
@@ -481,7 +613,7 @@ function imageHandle(sides) {
     get view() { return state.view; },
     get geometry() { return state.geometry; },
     get playing() { return running.length > 0; },
-    setView, play: playAll, stop: stopAll, attach, dispose,
+    setView, play: playAll, stop() { if (running.length) stopAll(); }, attach, dispose,
   };
   return handle;
 }

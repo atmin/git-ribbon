@@ -98,13 +98,22 @@ At 720 pixels of comparison width or more, choose Split or Unified. Narrower vie
 A PNG, JPEG, WebP or GIF that changed shows its old and new versions side by side. Both sides stack below 720 pixels.
 An added or deleted image has a single side.
 Git Ribbon identifies images by their bytes and ignores file names. A side can hold up to 5 MiB and 16 million pixels.
-For a pair, Both, Old, New and Divider in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
+For a pair, Both, Old, New, Divider and Difference in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
 Switching the view stops any playing GIF.
 
 Choose **Divider** to align both images at the top left at the same scale. Drag the line or tap the image.
 Old appears on the left and New on the right. With the divider focused, use the arrow keys to move it by one percent.
 Home shows only New and End shows only Old. The divider starts halfway across and keeps its position until you change files.
-Divider shows the first frame of each GIF. If the aligned rectangle exceeds 16 million pixels, use Both, Old or New.
+
+Choose **Difference** to compare the pixels your browser renders at native resolution.
+Amber diagonal stripes mark a change in opacity or visible color. Green vertical stripes mark pixels present only in New.
+Red horizontal stripes mark pixels present only in Old. Gray marks unchanged pixels.
+The total counts each position in either image once, including transparent borders. Two fully transparent pixels always match.
+
+Difference compares 8-bit sRGB samples. Color conversion and rounding can hide differences in the original files.
+The browser can also restrict or alter pixel access. Git Ribbon checks a few known pixels and restores Both if the check fails.
+The check cannot detect every alteration. Divider and Difference use the first frame of each GIF.
+If the aligned rectangle exceeds 16 million pixels, use Both, Old or New.
 
 An animated GIF stays still until you press Play. Play starts every visible GIF at once and each one keeps its own frame timing.
 Stop returns each GIF to its first frame. Animated PNG and WebP images stay still and show their first frame.

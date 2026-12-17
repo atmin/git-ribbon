@@ -127,6 +127,7 @@ test("resizing a pair uses the oriented posters without allocating comparison ca
   large.attach(c);
   assert.equal(large.geometry.eligible, false);
   assert.ok(button(c, "Divider").disabled);
+  assert.ok(button(c, "Difference").disabled);
   assert.match(c.textContent, /16,000,000 pixels/);
   large.setView("divider");
   assert.equal(large.view, "both");
@@ -159,7 +160,7 @@ test("a pair draws a poster for each side with labels, sizes and Both first", as
   assert.deepEqual(c.byTag("canvas").map((k) => [k.width, k.height]), [[2, 2], [3, 2]]);
   const png = { type: "image/png", options: { imageOrientation: "from-image" } };
   assert.deepEqual([log.calls, log.created, log.closed, log.draws], [[png, png], 2, 2, 2]);
-  assert.deepEqual([handle.view, c.byClass("ribbon-image-off").length, c.byTag("button").map((b) => b.textContent)], ["both", 0, ["Both", "Old", "New", "Divider"]]);
+  assert.deepEqual([handle.view, c.byClass("ribbon-image-off").length, c.byTag("button").map((b) => b.textContent)], ["both", 0, ["Both", "Old", "New", "Divider", "Difference"]]);
   assert.equal(button(c, "Both").getAttribute("aria-pressed"), "true");
   handle.dispose();
   balanced(log, env);
@@ -205,6 +206,7 @@ test("a pair stacks below 720 pixels and one side has no selector and fills the 
     handle.setView("new");
     handle.setView("divider");
     assert.equal(button(c, "Divider"), undefined);
+    assert.equal(button(c, "Difference"), undefined);
     assert.equal(handle.view, "both");
     handle.dispose();
   }
@@ -354,6 +356,132 @@ test("Divider stops native GIF playback and compares the posters", async (t) => 
   button(c, "Both").click();
   handle.play();
   assert.equal(log.urls.size, 2);
+  handle.dispose();
+  balanced(log, env);
+});
+
+function pixelAccess(env, log) {
+  const create = env.doc.createElement;
+  const pixels = {
+    reads: 0, output: [], failure: "",
+    createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    putImageData(data) {
+      this.last = data;
+      if (data.width > 1 || data.height > 1) this.output.push(data);
+    },
+    getImageData(x, y, width, height) {
+      if (this.failure === "silent") return this.createImageData(width, height);
+      if (this.failure === "transparent" && !this.last.data[3]) this.last.data[3] = 255;
+      return this.last;
+    },
+  };
+  env.doc.createElement = (tag) => {
+    const el = create(tag);
+    if (tag === "canvas") el.getContext = () => pixels.failure === "allocation" ? null : pixels;
+    return el;
+  };
+  for (const [i, canvas] of log.canvases.entries()) {
+    canvas.getContext = () => ({
+      getImageData(x, y, width, height) {
+        if (pixels.failure === "read") throw new Error("blocked");
+        pixels.reads++;
+        const data = pixels.createImageData(width, height);
+        if (pixels.failure === "color") data.colorSpace = "display-p3";
+        if (pixels.failure === "depth") data.data = new Float32Array(data.data.length);
+        if (i && pixels.edit) data.data[3] = 1;
+        return data;
+      },
+    });
+  }
+  return pixels;
+}
+
+test("Difference compares the posters on demand and publishes the legend once", async (t) => {
+  const { env, log } = setup(t, { 86: [2, 2], 94: [2, 3] });
+  const c = env.container();
+  const handle = await mounted(0, c);
+  const pixels = pixelAccess(env, log);
+  pixels.edit = true;
+  for (const view of ["old", "new", "divider", "both"]) handle.setView(view);
+  assert.deepEqual([pixels.reads, env.frames.size, log.canvases.length], [0, 0, 2]);
+  button(c, "Difference").click();
+  assert.deepEqual([handle.view, env.frames.size], ["difference", 1]);
+  env.flush();
+  const [legend] = c.byClass("ribbon-image-legend");
+  assert.deepEqual([legend.getAttribute("role"), legend.getAttribute("aria-label")], ["status", "Rendered pixels"]);
+  assert.deepEqual(legend.byTag("span").map((s) => s.textContent),
+    ["Changed 1", "Added 2", "Removed 0", "Unchanged 3", "6 pixels"]);
+  const [map] = c.byClass("ribbon-image-map");
+  assert.deepEqual([map.width, map.height, map.getAttribute("role")], [2, 3, "img"]);
+  assert.match(map.getAttribute("aria-label"), /differences/i);
+  assert.equal(pixels.output.length, 1);
+  const { data } = pixels.output[0];
+  assert.notDeepEqual(data.slice(0, 4), data.slice(4, 8));
+  assert.notDeepEqual(data.slice(0, 4), data.slice(16, 20));
+  env.resize(c, 320);
+  assert.deepEqual([pixels.reads, env.frames.size, log.canvases.length], [2, 0, 3]);
+  assert.equal(c.byClass("ribbon-image-legend")[0], legend);
+  handle.setView("divider");
+  assert.deepEqual([map.width, map.height, c.byClass("ribbon-image-legend").length], [0, 0, 0]);
+  handle.dispose();
+  balanced(log, env);
+});
+
+test("Difference cancels partial totals, ignores stale work and releases a result on disposal", async (t) => {
+  const { env, log } = setup(t, { 86: [512, 513], 94: [512, 513] });
+  const { record, info } = await load(0);
+  for (const side of Object.values(info.binary)) Object.assign(side, { width: 512, height: 513 });
+  const c = env.container();
+  const handle = await reportImages.mount(record, info);
+  handle.attach(c);
+  const pixels = pixelAccess(env, log);
+  handle.setView("difference");
+  env.flush();
+  assert.equal(pixels.reads, 8);
+  assert.match(c.byClass("ribbon-image-progress")[0].textContent, /\d+%/);
+  assert.equal(c.byClass("ribbon-image-legend")[0].textContent, "");
+  const [late] = env.frames.values();
+  handle.setView("new");
+  assert.deepEqual([env.frames.size, log.canvases.at(-1).width], [0, 0]);
+  handle.setView("difference");
+  late();
+  assert.equal(pixels.reads, 8);
+  env.flush();
+  env.flush();
+  assert.match(c.textContent, /No visible pixel differences in this browser/);
+  assert.equal(c.byClass("ribbon-pixel-total")[0].textContent, "262,656 pixels");
+  handle.setView("both");
+  handle.setView("difference");
+  env.flush();
+  handle.dispose();
+  assert.equal(env.frames.size, 0);
+  assert.ok(log.canvases.every((canvas) => canvas.width === 0 && canvas.height === 0));
+  balanced(log, env);
+});
+
+test("Difference stops native GIFs and restores Both when probing, allocating or reading fails", async (t) => {
+  const { env, log } = setup(t);
+  const { both } = await animatedPairs();
+  const c = env.container();
+  const handle = await reportImages.mount(both.record, both.info);
+  handle.attach(c);
+  const pixels = pixelAccess(env, log);
+  for (const failure of ["allocation", "silent", "transparent", "read", "color", "depth"]) {
+    pixels.failure = failure;
+    handle.play();
+    handle.setView("difference");
+    assert.deepEqual([log.urls.size, handle.playing], [0, false]);
+    env.flush();
+    assert.equal(handle.view, "both", failure);
+    assert.match(c.textContent, /Difference is unavailable/);
+    assert.equal(c.byClass("ribbon-image-legend").length, 0);
+    assert.equal(log.canvases.at(-1).width, 0);
+  }
+  pixels.failure = "";
+  handle.setView("difference");
+  env.flush();
+  assert.equal(handle.view, "difference");
+  assert.match(c.textContent, /No visible pixel differences/);
   handle.dispose();
   balanced(log, env);
 });
