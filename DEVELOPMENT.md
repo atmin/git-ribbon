@@ -105,7 +105,8 @@ NODE_PATH="$tools/node_modules" PATH="$tools:$PATH" node scripts/record-demos.cj
 ```
 
 The [recorder](scripts/record-demos.cjs) runs `git ribbon HEAD` in a temporary repository with [two fixed commits](scripts/demos/fixture.cjs).
-It opens the report in headless Chromium and keeps the copied Markdown in memory.
+It opens the report in headless Chromium and closes **Files** so both demos have room for Split.
+It keeps the copied Markdown in memory.
 The [recording page](scripts/demos/stage.html) supplies the terminal, pointer, keycaps and editor.
 
 Check the executable path that the recorder prints. It writes both GIFs to the checkout that holds the script.
@@ -163,6 +164,7 @@ Open the printed file offline in Chromium, Firefox and WebKit. Record the browse
 Keep any extra Playwright browsers, probes and screenshots in a temporary directory. Expect no network requests or policy violations.
 The command warns once on stderr about embedded originals. Delete the temporary files and directories after the checks.
 
+Close **Files** for the single-file checks below. Repeat this step each time you open or reload a report.
 Check the native decode errors and the summary-only changes.
 
 - `broken.png` shows an alert that its preview is missing or damaged, with the formats and sizes of both sides. The header keeps File comment and the file buttons. The other files still open.
@@ -213,11 +215,36 @@ Use real images for the PNG, JPEG and WebP samples. Make one commit per comparis
   Each animated side uses at most five canvases and one decoded bitmap regardless of frame count. Difference adds one canvas.
 - **Comments.** Save a file comment and a line comment. Revisit and edit each from the Comments list. Copy the review with the clipboard working. Then stub `navigator.clipboard.writeText` in the console to reject and copy again. Expect the selected Markdown and the **I copied it** button. Copy the report to a folder outside the checkout and open it with the network off. Expect no comments after the reopen.
 - **Many pairs.** Commit 12 PNGs of exactly 2,097,152 bytes as the baseline. In a second commit, change all 12 and nothing else. Put incompressible data in a valid private ancillary chunk before `IEND`, with the correct length and CRC. The complete report is over 32 MiB, opens and prints both the image warning and the 32 MiB warning.
-- **Resources.** Go through all 12 files twice by hand and collect garbage after each pass. Expect no reads for unselected files and at most two live posters. Expect no stale blob URLs and no growth in retained image handles on the second pass.
+- **Resources.** Close **Files**, wait for the selected preview to load, then clear the log to exclude startup reads.
+  Use the picker to visit all 12 files twice. Collect garbage after each pass. Expect no reads for unselected files and at most two live posters. Expect no stale blob URLs and no growth in retained image handles on the second pass.
   Measure reads with a DevTools logpoint on the `page.js` callback that calls `getElementById` with `ribbon-file-` plus the ordinal. Expect one hit per selected file with a record. Summaries have no record.
   Before and after each pass, collect garbage and take a heap snapshot. Filter it by `HTMLCanvasElement` and `ImageBitmap` and compare the counts.
   Count outstanding blob URLs with logpoints on create and revoke. The difference returns to its starting value.
 - **Warnings.** The image warning prints once on stderr before the report opens. A report over 32 MiB prints the separate size warning and still opens complete.
+
+### Check continuous scrolling
+
+Start with a report of one text change. Check that **Files** opens and the report reads the file record once.
+Then prepare a comparison with nested paths, many short files and a final summary.
+Include a rename and two adjacent images, starting with an animated GIF.
+In a long text file, make two changes and leave at least six unchanged lines at both ends.
+Open the report offline. Check that the tree highlights the first file and only nearby comparisons load.
+
+1. Collapse and expand folders. Check the order, statuses and names, including both names of a rename.
+   Scroll down and back up. As each file header reaches the top, check the tree highlight, change counter and active outline.
+   Choose several files quickly, ending with the final summary. Expect its header to stay in place as earlier files load.
+2. Check both edges of the long file in Split and Unified. Expect three context lines at each fold and all lines between changes.
+   Click **Show** and expect extra lines below the button. Click **Hide**. The button should stay in place through both clicks.
+   Expand the fold again. Close **Files** partway through those lines, then reopen it. Check the reading line and its number.
+3. Resize the comparison across 720 pixels with two files visible. At a window size of 390 × 430 pixels, expect the tree above the comparison.
+   Test all four arrow keys. Check that jumps and comment visits leave the target below the headers.
+4. Expand a fold in a neighboring file and comment on a range there.
+   With the draft open, check that the current file stays selected and **Files** stays disabled.
+   Save, fold the range and revisit it. Check both ends, the markers and the copied text. Check that Escape closes the comment list before the tree.
+5. Check each image's controls and file comments. Click **Play**, then press Right. Expect playback to pause, or stop for native playback.
+   Repeat the memory and read checks with **Files** open. Each nearby image pair can have two live posters.
+   Nearby files can load together and a return visit can read a file again.
+   Check that distant comparisons release their viewers and images. Close **Files** and expect only the current comparison to remain.
 
 ## Release
 

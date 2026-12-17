@@ -1,6 +1,7 @@
 # Git Ribbon
 
-Run `git ribbon` to review local Git changes in your browser. Read one file at a time, comment on lines, then copy one Markdown review.
+Run `git ribbon` to review local Git changes in your browser. Read one file at a time or scroll through all changed files.
+Comment on lines and files, then copy one Markdown review.
 In Split view, curved ribbons connect changes across the two sides. Linked scrolling keeps related lines aligned near the center of the screen.
 During a long insertion, the old side can pause while you read the new lines.
 At the end of a file, the opposite pane leaves up to one viewport of blank space beside added or removed lines.
@@ -90,24 +91,42 @@ Sharing the HTML shares those originals. The Markdown from **Copy review** holds
 
 ## Read the changes
 
-Choose a file from the header. With the page focused and no text selected, Left and Right move between files.
-Up and Down move between changes across files and skip files with only a summary. Left and Right still reach those files.
+Every report starts with **Files** open. The tree highlights the first file and the page shows its first change or summary.
+The **Files** button shows the number of changed files. Scroll through them on one page.
+
+The tree lists each file by path and status. Expand or collapse folders, or choose a file to jump to its first change or summary.
+Each file's header keeps its path, status and available counts in view. As the next header takes its place, the tree highlights that file.
+The tree scrolls independently. At a window width of 700 pixels or less, it sits above the comparison.
+
+Choose **Files** to close the tree and read the current file at full width.
+Use the picker in the header to change files. Choose **Files** again to reopen the tree.
+Opening or closing **Files** keeps your place in text comparisons when space permits. Image previews reload at the top.
+With no text selected, Escape also closes the tree. Escape closes an open dialog or cancels a draft first.
+
+With the page focused and no text selected, Left and Right move between files, including summaries.
+Up and Down move between changes across files and skip summaries.
 The counter treats each uninterrupted run of added or removed lines as one change. Each image comparison counts as one change.
-At 720 pixels of comparison width or more, choose Split or Unified. Narrower views use Unified.
+At 720 pixels of comparison width or more, choose Split or Unified. Narrower comparisons use Unified.
+
+With **Files** open, the report loads nearby comparisons and releases distant ones as you scroll.
+With **Files** closed, it loads only the selected file.
+The HTML still contains the entire report.
 
 ### Images and binary files
 
 A PNG, JPEG, WebP or GIF that changed shows its old and new versions side by side. Both sides stack below 720 pixels.
 An added or deleted image has a single side.
 Git Ribbon identifies images by their bytes and ignores file names. A side can hold up to 5 MiB and 16 million pixels.
-For a pair, Both, Old, New, Divider and Difference in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
+For a pair, choose Both, Old, New, Divider or Difference in the header.
+With **Files** open, each pair has its own controls in its file header.
+The page keeps your last Split or Unified choice for text.
 
 **Divider** and **Difference** align the top left corners at the same scale.
 If the greater width times the greater height exceeds 16 million pixels, use Both, Old or New.
 
 Choose **Divider** and drag the line or tap the image.
 Old appears on the left and New on the right. With the divider focused, use the arrow keys to move it by one percent.
-Home shows only New and End shows only Old. The divider starts halfway across and keeps its position until you change files.
+Home shows only New and End shows only Old. The divider starts halfway across each time the preview loads.
 
 Choose **Difference** to compare the pixels your browser renders at native resolution.
 Amber diagonal stripes mark a change in opacity or visible color. Green vertical stripes mark pixels present only in New.
@@ -125,14 +144,18 @@ The shorter GIF holds its last frame until the longer one finishes. **Replay** s
 
 **Pause** holds the displayed frames. Drag the time slider to seek, or use **Previous** and **Next** to step to a frame change on either side.
 Seeking, stepping and hiding the tab pause playback. Divider keeps the same time.
-Difference pauses playback and compares the current frames. You can still seek or step there. Changing files resets the timeline.
+Difference pauses playback and compares the current frames. You can still seek or step there.
+
+With **Files** open, moving to another file pauses the timeline. A nearby preview keeps its place while it stays loaded.
+Each time a preview loads, its timeline starts at zero. This includes switching files with the picker and opening or closing **Files**.
 
 The timeline supports up to 4 million pixels per side and 4,096 frames per GIF.
 The header shows **Native playback** if a preview exceeds either limit, the frame index is unavailable or the browser cannot decode an individual frame.
-Play then runs the visible GIFs independently. Changing views stops them. Divider and Difference use their first frames.
+Play then runs the visible GIFs independently. Changing views or files stops them. Divider and Difference use their first frames.
 Animated PNG and WebP images stay still and show their first frame.
 
-Every binary change adds Previous file and Next file buttons beside the picker. The header shows the known formats and sizes.
+With **Files** closed, every binary change adds Previous file and Next file buttons beside the picker.
+The file header shows the known formats and sizes.
 Sizes use thousands separators. The header also shows the exact change in bytes and a percentage of the old size.
 It omits the change when a present side has an unknown size and omits the percentage when the old size is zero or the image is added or deleted.
 
@@ -144,13 +167,18 @@ A clean filter can turn a working file into a text pointer. If Git reports a bin
 
 ### Text files and summaries
 
+With **Files** open, full text comparisons fold long stretches of unchanged lines before the first change and after the last.
+Each fold leaves three lines of context and hides at least three more. Lines between changes always stay visible.
+The button shows the hidden line count. Choose **Show** to reveal those lines below the button and **Hide** to fold them again.
+Closing **Files** shows the full text. Numbered excerpts keep their gaps in both modes.
+
 One outline surrounds each change. The active change has a blue outline.
 In Split, yellow shading pairs each old line with its replacement. Green marks extra new lines and red marks extra old lines.
 A thin line in the same color marks their position in the opposite pane.
 Unified shows removed lines in red and added lines in green.
 Both views highlight whole changed phrases, including spaces and tabs between changed words.
 
-The report highlights syntax in the selected file without a network connection.
+The report highlights syntax in each loaded file without a network connection.
 Git Ribbon checks the final extension on each side, ignoring case.
 It recognizes `.sh .bash .zsh`, `.go .py .rs`, `.js .mjs .cjs .ts`, `.json .yaml .yml .toml`,
 `.html .xml .svg .css`, `.md`, `.sql` and `.diff .patch`.
@@ -163,7 +191,7 @@ If either side exceeds a limit, Unified shows numbered excerpts with up to three
 Excerpts and unknown languages keep their change marks without syntax colors.
 In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code units disables syntax colors on that side.
 
-If the excerpts also exceed a limit, the file picker keeps the file and the page explains why it shows only a summary.
+If the excerpts also exceed a limit, the report keeps the file and explains why it shows only a summary.
 Other binary files, invalid UTF-8, symlinks, submodules, file type changes and changes to a name or mode alone also get summaries.
 A summary for a binary file lists the known formats, dimensions and sizes of each side. A pure rename or a mode-only change keeps its plain summary.
 Visible text changes and image comparisons count toward the total. Above 32 MiB of HTML, the command warns and still opens the complete report.
@@ -177,14 +205,15 @@ Selections cannot cross gaps. You can comment on deleted lines and unchanged con
 
 With the keyboard, Tab to **+** in either pane. Move it with Up and Down, then press Enter.
 Choose **Save** or press Command+Enter on macOS or Ctrl+Enter on Linux. Escape cancels the draft.
-Save or cancel before changing files.
+Save or cancel before changing files or toggling **Files**. Both modes share your comments.
 
 Choose **Comments** to revisit, edit or delete a comment. A marker beside a line opens the list at that line.
+Revisiting a comment expands any folds that hide its range.
 
-An image or other binary file has no lines to select. In any view, choose **File comment** in the header to comment on the whole file.
+An image or other binary file has no lines to select. Choose **File comment** in its header to comment on the whole file.
 The button appears for every binary change, including a preview that failed to load. A pure rename or a mode-only change has no button.
 A file can hold several file comments. Comments stay in the tab, and the shared HTML never carries them.
-The editor works as it does for lines. While it is open, the file picker and every change and file control stay off, and the image view and playback controls keep working.
+The editor works as it does for lines. The current image's view and playback controls keep working while you edit.
 After you save, cancel or revisit a file comment, focus returns to **File comment**.
 
 ## Copy the review

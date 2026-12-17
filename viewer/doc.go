@@ -97,9 +97,49 @@
 // A line that differs only by its newline is a removal of the old line and an insertion of the new one. The Go code
 // that writes the record must encode it with the keys above and the standard JSON string escapes.
 //
-// A handle of mount gives goTo, an active-change callback and side-aware line lookup in both views of prepared input.
-// Raw input supports them in the split view only. The default Up and Down keys of the viewer work in the split view
-// only; a report that wants them in both views sets keys to false and owns them. lineAt takes whole line numbers only.
+// # Navigation and reading position
+//
+// The handle from mount supports navigation in both views of prepared input.
+// Raw input supports navigation only in Split. The viewer handles Up and Down
+// in Split by default. Pass { keys: false } to disable that handler.
+// For arrow navigation in both views, install a key handler in the host
+// and call goTo(index) from it.
+//
+// goTo(index) selects a change and scrolls to it. activate(index) selects it
+// without scrolling. Both take a zero-based index and return false for an
+// invalid index. active gives the current index, or -1 before selection.
+// onActiveChange(index, count) reports jumps and changes of selection.
+//
+// For prepared input, pass { trackScroll: true } to follow changes while
+// scrolling and keep the reading line across view switches. When comparisons
+// share a page, supply ownsScroll() to each mount. Return true only for the
+// comparison that should restore its position when the view or width changes.
+// After adjusting the page scroll, call activate with the current index.
+// This records the new position so a delayed scroll event keeps that selection.
+//
+// For prepared edits and excerpts, anchor() returns { side, line, offset }
+// or null when it finds no visible source line. The side is "old" or "new".
+// The line number starts at one. The offset measures pixels from the visible
+// center to the line's center, positive downward. Capture the anchor before
+// disposing of a comparison. After mounting the same file, restore(anchor)
+// reveals the line and tries to put it back at that offset. It returns false
+// if it cannot locate or position the line. The scroll limits still apply.
+//
+// # Folding unchanged lines
+//
+// Pass { fold: true } to fold the unchanged ends of a full prepared comparison.
+// Each fold hides at least three lines and leaves three beside the change.
+// The viewer never folds between changes. Raw input and excerpts ignore fold.
+//
+// To keep expansions across mounts, pass { fold: { expanded } } with a Set
+// for each file. The viewer adds and removes the keys "start" and "end".
+// The handle's folds property lists { key, lines, expanded } for each fold.
+// lines counts the lines that the fold can hide.
+//
+// lineAt(side, line) takes a one-based line number and returns the row or null.
+// Hidden lines keep their numbers and source text but have no row.
+// reveal(side, line) opens the relevant fold and returns whether a row exists.
+// Opening a fold rebuilds the rows. Look them up again after revealing a range.
 //
 // # Numbered excerpts
 //
