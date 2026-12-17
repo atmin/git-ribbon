@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createFileLoader, decodeIndex } from "../../internal/report/page.js";
 import { imageGeometry, reportImages } from "../../internal/report/images.js";
+import { reportGIF } from "../../internal/report/gif.js";
 import { fakeDom } from "./fake-dom.js";
 
 const packed = JSON.parse(readFileSync(new URL("./images.json", import.meta.url), "utf8"));
@@ -548,6 +549,186 @@ test("a decode that finishes after the signal aborted closes its bitmap and show
   assert.deepEqual([log.created, log.closed, log.calls.length], [1, 1, 1]);
   await assert.rejects(reportImages.mount(record, info, AbortSignal.abort()), { name: "AbortError" });
   assert.equal(log.calls.length, 1);
+  balanced(log, env);
+});
+
+async function gifTools(t) {
+  const { env, log } = setup(t, { 69: [3, 2], 98: [3, 2] });
+  const fixture = JSON.parse(readFileSync(new URL("./gif.json", import.meta.url), "utf8"));
+  const [info] = decodeIndex(fixture.Index).files;
+  const record = await reportImages.inflate(fixture.Records[0], info, undefined, reportGIF);
+  const c = env.container(320);
+  const get = (name) => c.byClass("ribbon-gif-" + name)[0];
+  const seeks = [];
+  env.win.performance = { now: () => log.now };
+  log.now = 0;
+  const gif = { controller(input, { progress }) {
+    log.progress = progress;
+    return {
+      timeline: reportGIF.timeline(input.old?.table, input.new?.table),
+      seek(time) { return new Promise((resolve, reject) => seeks.push({ time, resolve, reject })); },
+      cancel() { log.cancelled = true; },
+      dispose() { log.disposed = true; },
+    };
+  }, playback: reportGIF.playback };
+  const mount = async () => {
+    const handle = await reportImages.mount(record, info, undefined, gif);
+    handle.attach(c);
+    return handle;
+  };
+  const seek = (ms) => {
+    get("seek").value = String(ms);
+    get("seek").fire("input");
+  };
+  return { env, log, c, get, seek, seeks, mount, record, info };
+}
+
+test("GIF controls keep both sides on one clock through view changes, seeking, hiding and replay", async (t) => {
+  const { env, log, c, get, seeks, seek, mount } = await gifTools(t);
+  const handle = await mount();
+  const posters = c.byTag("canvas");
+  const range = get("seek");
+  assert.deepEqual([range.type, range.max, range.step, range.value, range.getAttribute("aria-label")],
+    ["range", "450", "1", "0", "Seek GIF"]);
+  assert.equal(get("time").textContent, "0.000 / 0.450 s");
+  assert.deepEqual([get("frames").textContent, get("previous").disabled, log.canvases.length, env.frames.size],
+    ["Old 1/2 · New 1/3", true, 2, 0]);
+  const pair = { old: env.doc.createElement("canvas"), new: env.doc.createElement("canvas") };
+  for (const canvas of Object.values(pair)) Object.assign(canvas, { width: 3, height: 2 });
+  get("play").click();
+  for (const view of ["old", "new", "divider"]) handle.setView(view);
+  log.now = 170;
+  env.flush();
+  assert.deepEqual([get("play").textContent, seeks[0].time, c.byTag("canvas")], ["Pause", 170, posters]);
+  seeks[0].resolve(pair);
+  await Promise.resolve();
+  assert.deepEqual(c.byClass("ribbon-image-layer").map((el) => el.children[0]), [pair.old, pair.new]);
+  assert.equal(get("frames").textContent, "Old 2/2 · New 2/3");
+  handle.setView("both");
+  env.doc.hidden = true;
+  env.doc.fire("visibilitychange");
+  env.doc.hidden = false;
+  env.doc.fire("visibilitychange");
+  assert.deepEqual([handle.playing, range.value, env.frames.size], [false, "170", 0]);
+  handle.play();
+  seek(130);
+  get("next").click();
+  get("next").click();
+  assert.equal(handle.playing, false);
+  assert.equal(seeks.at(-1).time, 250);
+  log.progress(250);
+  assert.equal(get("progress").hidden, false);
+  env.doc.activeElement = button(c, "Cancel seek");
+  env.doc.activeElement.click();
+  assert.deepEqual([range.value, range.focused, log.cancelled, get("progress").hidden], ["150", 1, true, true]);
+  env.doc.activeElement = range;
+  seek(450);
+  seeks.at(-1).resolve(pair);
+  await Promise.resolve();
+  assert.deepEqual([get("time").textContent, get("play").textContent, get("next").disabled],
+    ["0.450 / 0.450 s", "Replay", true]);
+  get("play").click();
+  assert.deepEqual([range.value, handle.playing, c.byTag("canvas")], ["0", true, posters]);
+  get("stop").click();
+  assert.equal(handle.playing, false);
+  seek(150);
+  handle.dispose();
+  seeks.at(-1).resolve(pair);
+  await Promise.resolve();
+  assert.deepEqual([log.disposed, env.doc.listeners.get("visibilitychange").size, env.frames.size, c.children.length],
+    [true, 0, 0, 0]);
+  balanced(log, env);
+});
+
+test("one GIF keeps its timeline beside a still or missing side and respects the still's pixel limit", async (t) => {
+  const { env, log, c, get, seeks, mount, info } = await gifTools(t);
+  const still = info.binary.old;
+  Object.assign(still, { frames: 1, width: 2000, height: 2000 });
+  log.sizes[69] = [2000, 2000];
+  const mixed = await mount();
+  const [poster] = c.byTag("canvas");
+  mixed.setView("old");
+  get("play").click();
+  log.now = 180;
+  env.flush();
+  assert.equal(seeks[0].time, 180);
+  seeks[0].resolve({ new: env.doc.createElement("canvas") });
+  await Promise.resolve();
+  mixed.setView("both");
+  assert.equal(c.byTag("canvas")[0], poster);
+  assert.equal(get("frames").textContent, "New 2/3");
+  mixed.dispose();
+  still.width++;
+  log.sizes[69][0]++;
+  const large = await mount();
+  assert.equal(get("fallback").textContent, "Native playback");
+  large.dispose();
+  info.binary.old = null;
+  const single = await mount();
+  assert.deepEqual([get("frames").textContent, get("seek").max], ["New 1/3", "450"]);
+  single.dispose();
+  balanced(log, env);
+});
+
+test("Difference pauses GIFs and drops old counts until both new frames settle", async (t) => {
+  const { env, log, c, get, seeks, seek, mount } = await gifTools(t);
+  const handle = await mount();
+  const pair = { old: env.doc.createElement("canvas"), new: env.doc.createElement("canvas") };
+  for (const canvas of Object.values(pair)) Object.assign(canvas, { width: 3, height: 2 });
+  const pixels = pixelAccess(env, log);
+  pair.old.getContext = log.canvases[0].getContext;
+  handle.play();
+  handle.setView("difference");
+  env.flush();
+  assert.deepEqual([handle.playing, get("play").disabled, pixels.reads], [false, true, 2]);
+  const [map] = c.byClass("ribbon-image-map");
+  pixels.edit = true;
+  get("next").click();
+  seek(220);
+  assert.deepEqual([map.width, c.byClass("ribbon-image-legend").length], [0, 0]);
+  seeks[0].resolve(pair);
+  await Promise.resolve();
+  env.flush();
+  assert.equal(pixels.reads, 2);
+  seeks[1].resolve(pair);
+  await Promise.resolve();
+  env.flush();
+  assert.equal(pixels.reads, 4);
+  assert.equal(c.byClass("ribbon-pixel-changed")[0].textContent, "Changed 1");
+  get("previous").click();
+  assert.equal(get("seek").value, "150");
+  get("stop").click();
+  assert.equal(get("seek").value, "0");
+  handle.setView("divider");
+  env.flush();
+  assert.deepEqual([get("play").disabled, pixels.reads], [false, 4]);
+  handle.dispose();
+});
+
+test("GIF failure restores the posters and clearly identifies independent native playback", async (t) => {
+  const { c, env, log, get, seeks, seek, mount, record } = await gifTools(t);
+  const handle = await mount();
+  const posters = c.byTag("canvas");
+  handle.setView("divider");
+  env.doc.activeElement = get("seek");
+  seek(200);
+  seeks[0].reject(new Error("lost canvas"));
+  await Promise.resolve();
+  assert.deepEqual([log.disposed, handle.view, c.byTag("canvas")], [true, "both", posters]);
+  assert.match(c.byClass("ribbon-image-note")[0].textContent, /frame/i);
+  assert.match(get("fallback").textContent, /native.*independent/i);
+  assert.equal(button(c, "Play").focused, 1);
+  handle.play();
+  assert.equal(log.urls.size, 2);
+  env.doc.hidden = true;
+  env.doc.fire("visibilitychange");
+  assert.equal(log.urls.size, 0);
+  handle.dispose();
+  record.oldGIF = null;
+  const basic = await mount();
+  assert.equal(get("seek"), undefined);
+  assert.match(get("fallback").textContent, /native.*independent/i);
+  basic.dispose();
   balanced(log, env);
 });
 

@@ -99,7 +99,6 @@ A PNG, JPEG, WebP or GIF that changed shows its old and new versions side by sid
 An added or deleted image has a single side.
 Git Ribbon identifies images by their bytes and ignores file names. A side can hold up to 5 MiB and 16 million pixels.
 For a pair, Both, Old, New, Divider and Difference in the header replace Split and Unified. The page keeps your last Split or Unified choice for text.
-Switching the view stops any playing GIF.
 
 Choose **Divider** to align both images at the top left at the same scale. Drag the line or tap the image.
 Old appears on the left and New on the right. With the divider focused, use the arrow keys to move it by one percent.
@@ -112,11 +111,18 @@ The total counts each position in either image once, including transparent borde
 
 Difference compares 8-bit sRGB samples. Color conversion and rounding can hide differences in the original files.
 The browser can also restrict or alter pixel access. Git Ribbon checks a few known pixels and restores Both if the check fails.
-The check cannot detect every alteration. Divider and Difference use the first frame of each GIF.
+The check cannot detect every alteration.
 If the aligned rectangle exceeds 16 million pixels, use Both, Old or New.
 
-An animated GIF stays still until you press Play. Play starts every visible GIF at once and each one keeps its own frame timing.
-Stop returns each GIF to its first frame. Animated PNG and WebP images stay still and show their first frame.
+Animated GIFs start paused. **Play** runs both versions on one timeline, even when Old or New hides one side.
+The shorter GIF holds its last frame until the longer one finishes. **Replay** starts both again. **Stop** returns to the first frames.
+Pause, drag the time slider or use Previous and Next to step to a frame change on either side.
+Divider keeps the same time. Difference pauses playback and compares the current frames. You can still seek or step there.
+
+The timeline supports up to 4 million pixels per side and 4,096 frames per GIF.
+For larger images or when frame selection fails, **Native playback** plays the visible GIFs independently.
+Changing views stops native playback. Divider and Difference then show the first frames.
+Animated PNG and WebP images stay still and show their first frame.
 
 Every binary change adds Previous file and Next file buttons beside the picker. The header shows the known formats and sizes.
 Sizes use thousands separators. The header also shows the exact change in bytes and a percentage of the old size.

@@ -5,6 +5,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { reportGIF } from "../../internal/report/gif.js";
 import { reportImages } from "../../internal/report/images.js";
 import { decodeIndex } from "../../internal/report/page.js";
+import { fakeDom } from "./fake-dom.js";
 
 const packed = JSON.parse(readFileSync(new URL("./gif.json", import.meta.url), "utf8"));
 const [info] = decodeIndex(packed.Index).files;
@@ -96,6 +97,58 @@ test("coincident starts, short delays, stills and missing sides add no extra sto
 
 const old = { bytes: record.old, table: record.oldGIF };
 const next = { bytes: record.new, table: record.newGIF };
+
+test("one playback clock skips missed paints without restarting a slow decode", async (t) => {
+  const env = fakeDom();
+  t.after(() => env.restore());
+  let now = 1000;
+  env.win.performance = { now: () => now };
+  const seeks = [], painted = [];
+  const controller = {
+    timeline: reportGIF.timeline(old.table, next.table),
+    seek(time) { return new Promise((resolve) => seeks.push({ time, resolve })); },
+    cancel() {}, dispose() {},
+  };
+  const clock = reportGIF.playback(controller, env.win, (pair) => {
+    if (pair) painted.push(clock.shown.time);
+  }, assert.fail);
+  const tick = (ms) => { now += ms; env.flush(); };
+  clock.play();
+  clock.play();
+  assert.equal(env.frames.size, 1);
+  tick(50);
+  assert.deepEqual([clock.shown.time, seeks.length], [50, 0]);
+  tick(55);
+  tick(65);
+  tick(128);
+  assert.deepEqual([clock.shown.time, seeks.map((s) => s.time)], [50, [105]]);
+  seeks[0].resolve({ time: 105 });
+  await Promise.resolve();
+  tick(2);
+  assert.deepEqual(seeks.map((s) => s.time), [105, 300]);
+  clock.pause();
+  seeks[1].resolve({ time: 300 });
+  await Promise.resolve();
+  assert.deepEqual([clock.playing, clock.shown.time, painted, env.frames.size], [false, 105, [105], 0]);
+  tick(2000);
+  clock.play();
+  tick(400);
+  assert.equal(seeks[2].time, 450);
+  seeks[2].resolve({ time: 450 });
+  await Promise.resolve();
+  assert.deepEqual([clock.playing, clock.shown.time, env.frames.size], [false, 450, 0]);
+  clock.play();
+  assert.deepEqual([clock.playing, clock.shown.time, seeks.length], [true, 0, 3]);
+  clock.seek(160);
+  clock.play();
+  assert.equal(seeks.length, 4, "continue a pending seek without decoding it twice");
+  seeks[3].resolve({ time: 160 });
+  await Promise.resolve();
+  tick(20);
+  assert.deepEqual([clock.playing, clock.shown.time], [true, 180]);
+  clock.dispose();
+  assert.equal(env.frames.size, 0);
+});
 
 test("isolated patches keep palettes, interlace, transparency and compressed sub-blocks", async () => {
   const original = record.new.slice();

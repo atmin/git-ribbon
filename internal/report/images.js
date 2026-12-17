@@ -357,7 +357,7 @@ function imageDivider(fit, range, line, [old, next], state) {
 
 // The handle is prepared off the page. Nothing joins the page before attach,
 // and dispose removes the element, the animations and their blob addresses.
-function imageHandle(sides) {
+function imageHandle(sides, gif) {
   const make = (tag, name, ...kids) => {
     const node = document.createElement(tag);
     node.setAttribute("class", name);
@@ -377,10 +377,12 @@ function imageHandle(sides) {
   note.setAttribute("role", "status");
   for (const s of sides) {
     const { width, height } = s.canvas;
+    s.poster = s.canvas;
     const meta = [`${width} × ${height} px`, imageByteText(s.side.size)];
     s.animated = s.side.format === "gif" && s.side.frames > 1;
     if (s.animated) meta.push(`${s.side.frames} frames`);
     s.canvas.setAttribute("role", "img");
+    s.canvas.setAttribute("data-side", s.key);
     s.canvas.setAttribute("aria-label", `${s.key === "old" ? "Old" : "New"} image, ${width} × ${height} pixels`);
     s.frame = make("div", "ribbon-image-frame", s.canvas);
     s.figure = make("figure", `ribbon-image-figure ribbon-image-${s.key}`,
@@ -400,6 +402,7 @@ function imageHandle(sides) {
   const animated = sides.filter((s) => s.animated);
   const hasTools = sides.length === 2 || animated.length > 0;
   const viewButtons = new Map();
+  let playback = null;
   let play = null;
   let stop = null;
 
@@ -411,6 +414,7 @@ function imageHandle(sides) {
     }
     root.classList.toggle("ribbon-image-expanded", state.view === "old" || state.view === "new");
     for (const [name, node] of viewButtons) node.setAttribute("aria-pressed", String(name === state.view));
+    playback?.sync();
     if (play) {
       // Disabling the focused button drops focus at once, so read it first and hand it on.
       const active = document.activeElement;
@@ -434,7 +438,12 @@ function imageHandle(sides) {
   }
 
   function playAll() {
-    if (disposed || running.length || !animated.some(visible)) return;
+    if (disposed || document.hidden || running.length) return;
+    if (playback) {
+      if (state.view !== "difference") playback.clock.play();
+      return;
+    }
+    if (!animated.some(visible)) return;
     state.render = new AbortController();
     const { signal } = state.render;
     note.replaceChildren();
@@ -465,11 +474,113 @@ function imageHandle(sides) {
     sync();
   }
 
+  function nativeControls() {
+    play = button("ribbon-image-play", "Play", playAll);
+    stop = button("ribbon-image-stop", "Stop", stopAll);
+    const label = animated.length > 1 ? "Native playback · independent timing" : "Native playback";
+    tools.append(play, stop, make("span", "ribbon-gif-fallback", label));
+  }
+
+  function showPair(pair) {
+    for (const s of animated) {
+      const canvas = pair[s.key] ?? s.poster;
+      if (canvas === s.canvas) continue;
+      for (const attr of ["role", "aria-label", "data-side"]) canvas.setAttribute(attr, s.poster.getAttribute(attr));
+      s.canvas = canvas;
+      (s.layer ?? s.frame).replaceChildren(canvas);
+    }
+  }
+
+  function gifControls() {
+    const progress = make("span", "ribbon-gif-progress", "Seeking…");
+    progress.hidden = true;
+    const input = Object.fromEntries(animated.map((s) => [s.key, s]));
+    const controller = gif.controller(input, { progress: () => { progress.hidden = false; } });
+    const { timeline } = controller;
+    const clock = gif.playback(controller, document.defaultView, update, fallback);
+    const toggle = button("ribbon-gif-play", "Play", () => clock.playing ? clock.pause() : playAll());
+    const reset = button("ribbon-gif-stop", "Stop", () => clock.seek(0));
+    const previous = button("ribbon-gif-previous", "Previous", () => clock.seek(timeline.previous(clock.position)));
+    const next = button("ribbon-gif-next", "Next", () => clock.seek(timeline.next(clock.position)));
+    previous.setAttribute("aria-label", "Previous frame");
+    next.setAttribute("aria-label", "Next frame");
+    const cancel = button("ribbon-gif-cancel", "Cancel seek", () => clock.pause());
+    progress.append(cancel);
+    const range = make("input", "ribbon-gif-seek");
+    Object.assign(range, { type: "range", min: "0", max: String(timeline.duration), step: "1" });
+    range.setAttribute("aria-label", "Seek GIF");
+    range.addEventListener("input", () => clock.seek(Number(range.value)));
+    const time = make("span", "ribbon-gif-time");
+    const frames = make("span", "ribbon-gif-frames");
+    const group = make("div", "ribbon-gif",
+      make("div", "ribbon-gif-buttons", toggle, reset, previous, next),
+      make("div", "ribbon-gif-track", range, time), frames, progress);
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "GIF playback");
+    tools.append(group);
+
+    const seconds = (ms) => (ms / 1000).toFixed(3);
+    const end = seconds(timeline.duration);
+    function syncControls() {
+      const { playing, shown, position, busy } = clock;
+      const label = playing ? "Pause" : shown.time === timeline.duration ? "Replay" : "Play";
+      if (toggle.textContent !== label) toggle.replaceChildren(label);
+      const active = document.activeElement;
+      toggle.disabled = state.view === "difference";
+      reset.disabled = !playing && !busy && !position;
+      previous.disabled = !position;
+      next.disabled = position >= timeline.starts.at(-1);
+      if (!busy) progress.hidden = true;
+      if (active === cancel && progress.hidden || group.contains(active) && active?.disabled) range.focus({ preventScroll: true });
+      range.value = String(position);
+      range.setAttribute("aria-valuetext", `${seconds(position)} of ${end} seconds`);
+      time.replaceChildren(`${seconds(shown.time).padStart(end.length)} / ${end} s`);
+      const text = animated.map(({ key, side }) => {
+        const n = String(shown[key] + 1).padStart(String(side.frames).length);
+        return `${key === "old" ? "Old" : "New"} ${n}/${side.frames}`;
+      }).join(" · ");
+      if (frames.textContent !== text) frames.replaceChildren(text);
+    }
+
+    function update(pair) {
+      if (pair) showPair(pair);
+      if (state.view === "difference") {
+        if (pair || clock.busy) {
+          state.render?.abort();
+          state.render = null;
+        }
+        if (!clock.busy && !state.render) showDifference();
+      }
+      syncControls();
+    }
+
+    function fallback() {
+      const focus = group.contains(document.activeElement);
+      clock.dispose();
+      playback = null;
+      group.remove();
+      showPair({});
+      nativeControls();
+      setView("both");
+      sync();
+      note.replaceChildren("This browser could not draw a GIF frame. Use Play for native playback.");
+      if (focus) play.focus({ preventScroll: true });
+    }
+    return { clock, sync: syncControls };
+  }
+
+  function visibility() {
+    if (!document.hidden) return;
+    if (playback?.clock.playing) playback.clock.pause();
+    if (running.length) stopAll();
+  }
+
   function showDivider() {
     const { width, height, scale } = state.geometry;
     const layers = sides.map((s) => {
       s.canvas.remove();
-      return make("div", "ribbon-image-layer", s.canvas);
+      s.layer = make("div", "ribbon-image-layer", s.canvas);
+      return s.layer;
     });
     const pixels = make("div", "ribbon-image-pixels", ...layers);
     pixels.style.width = width + "px";
@@ -488,7 +599,10 @@ function imageHandle(sides) {
     divider = { pixels, dispose() {
       release();
       fit.remove();
-      for (const s of sides) s.frame.replaceChildren(s.canvas);
+      for (const s of sides) {
+        s.layer = null;
+        s.frame.replaceChildren(s.canvas);
+      }
       divider = null;
     } };
   }
@@ -552,6 +666,7 @@ function imageHandle(sides) {
   function setView(next) {
     const button = viewButtons.get(next);
     if (disposed || !button || button.disabled) return;
+    if (next === "difference") playback?.clock.pause();
     stopAll();
     divider?.dispose();
     note.replaceChildren();
@@ -587,11 +702,13 @@ function imageHandle(sides) {
     if (disposed) return;
     stopAll();
     divider?.dispose();
+    playback?.clock.dispose();
+    document.removeEventListener("visibilitychange", visibility);
     disposed = true;
     observer?.disconnect();
     root.remove();
     tools.remove();
-    for (const s of sides) s.canvas.width = s.canvas.height = 0;
+    for (const s of sides) s.poster.width = s.poster.height = 0;
     handle.changes = 0;
   }
 
@@ -613,9 +730,11 @@ function imageHandle(sides) {
     tools.append(group);
   }
   if (animated.length) {
-    play = button("ribbon-image-play", "Play", playAll);
-    stop = button("ribbon-image-stop", "Stop", stopAll);
-    tools.append(play, stop);
+    if (gif && sides.every((s) => s.canvas.width <= Math.floor(4000000 / s.canvas.height)) &&
+        animated.every((s) => s.table?.width === s.canvas.width && s.table.height === s.canvas.height)) {
+      playback = gifControls();
+    } else nativeControls();
+    document.addEventListener("visibilitychange", visibility);
   }
   root.append(...(hasTools ? [tools] : []), stage, note);
   sync();
@@ -624,13 +743,16 @@ function imageHandle(sides) {
     changes: 1,
     get view() { return state.view; },
     get geometry() { return state.geometry; },
-    get playing() { return running.length > 0; },
-    setView, play: playAll, stop() { if (running.length) stopAll(); }, attach, dispose,
+    get playing() { return playback?.clock.playing ?? running.length > 0; },
+    setView, play: playAll, stop() {
+      if (playback) playback.clock.seek(0);
+      else if (running.length) stopAll();
+    }, attach, dispose,
   };
   return handle;
 }
 
-async function mountImages(record, info, signal) {
+async function mountImages(record, info, signal, gif) {
   if (typeof createImageBitmap !== "function") throw new Error("This browser cannot decode images.");
   const sides = [];
   try {
@@ -638,10 +760,10 @@ async function mountImages(record, info, signal) {
       const side = info.binary[key];
       if (!side) continue;
       signal?.throwIfAborted();
-      sides.push({ key, side, bytes: record[key], canvas: await imageCanvas(record[key], side, signal) });
+      sides.push({ key, side, bytes: record[key], table: record[key + "GIF"], canvas: await imageCanvas(record[key], side, signal) });
     }
     signal?.throwIfAborted();
-    return imageHandle(sides);
+    return imageHandle(sides, gif);
   } catch (err) {
     for (const s of sides) s.canvas.width = s.canvas.height = 0;
     throw err;

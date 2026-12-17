@@ -91,6 +91,18 @@ body { margin: 0; }
 .ribbon-image-tools button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .ribbon-image-tools button:disabled { opacity: .4; cursor: default; }
 .ribbon-image-tools .ribbon-image-play, .ribbon-image-tools .ribbon-image-stop { border: 1px solid var(--border); background: var(--bar); }
+.ribbon-bar:has(.ribbon-gif, .ribbon-gif-fallback) .ribbon-file-binary { flex-basis: 100%; }
+.ribbon-slot:has(.ribbon-gif) { flex: 1 1 650px; }
+.ribbon-gif, .ribbon-gif-buttons, .ribbon-gif-track, .ribbon-gif-progress:not([hidden]) { display: flex; align-items: center; gap: 6px; }
+.ribbon-gif { flex: 1 1 560px; min-width: 0; flex-wrap: wrap; gap: 3px 12px; }
+.ribbon-gif-buttons { gap: 2px; }
+.ribbon-gif-buttons button, .ribbon-gif-progress button { border: 1px solid var(--border); background: var(--paper); }
+.ribbon-gif-play { width: 62px; }
+.ribbon-gif-track { flex: 1 1 240px; min-width: 0; }
+.ribbon-gif-seek { flex: 1; min-width: 50px; height: 28px; margin: 0; accent-color: var(--focus); cursor: pointer; }
+.ribbon-gif-seek:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
+.ribbon-gif-time, .ribbon-gif-frames { white-space: pre; font: 12px var(--mono); font-variant-numeric: tabular-nums; }
+.ribbon-gif-frames, .ribbon-gif-progress, .ribbon-gif-fallback { color: var(--muted); font-size: 12px; }
 .ribbon-image-stage { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .ribbon-image-stacked .ribbon-image-stage, .ribbon-image-expanded .ribbon-image-stage, .ribbon-image-single .ribbon-image-stage { grid-template-columns: minmax(0, 1fr); }
 .ribbon-image-single .ribbon-image-figure { justify-self: center; max-width: 100%; }
@@ -186,6 +198,9 @@ body { margin: 0; }
 }
 
 @media (max-width: 600px) {
+  .ribbon-slot .ribbon-gif { justify-content: center; }
+  .ribbon-slot .ribbon-image-tools:has(.ribbon-gif) { justify-content: center; }
+  .ribbon-slot .ribbon-image-tools button { min-height: 32px; padding-inline: 6px; }
   .ribbon-header .ribbon-copy { min-width: 88px; padding-inline: 7px; }
   .ribbon-copy svg { display: none; }
   .ribbon-tools { gap: 3px; padding-right: 8px; }

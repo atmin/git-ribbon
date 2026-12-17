@@ -313,4 +313,83 @@ function gifController(input, { progress } = {}) {
   return { timeline, seek, cancel, dispose };
 }
 
-export const reportGIF = { validate: validateGIF, timeline: gifTimeline, patch: gifPatch, controller: gifController };
+// Schedule the next paint only after the current pair has settled. The clock
+// keeps running during a decode, so one late pair never creates a backlog.
+function gifPlayback(controller, win, update, fail) {
+  const { timeline } = controller;
+  const same = (a, b) => a.old === b.old && a.new === b.new;
+  let shown = timeline.at(0), pending = null;
+  let playing = false, disposed = false, origin, frame;
+
+  function present(target, pair) {
+    pending = null;
+    shown = target;
+    if (shown.time === timeline.duration) playing = false;
+    if (playing) frame = win.requestAnimationFrame(() => draw(timeline.at(win.performance.now() - origin)));
+    update(pair);
+  }
+
+  async function draw(target) {
+    if (disposed) return;
+    if (same(shown, target)) return present(target);
+    if (!target.old && !target.new) return present(target, { old: null, new: null });
+    pending = target;
+    update();
+    let pair;
+    try {
+      pair = await controller.seek(target.time);
+    } catch {
+      if (pending === target) fail();
+      return;
+    }
+    if (pending === target && pair) present(target, pair);
+  }
+
+  function cancel() {
+    win.cancelAnimationFrame(frame);
+    if (pending) controller.cancel();
+    pending = null;
+    playing = false;
+  }
+
+  return {
+    get playing() { return playing; },
+    get busy() { return !!pending; },
+    get shown() { return shown; },
+    get position() { return playing ? shown.time : pending?.time ?? shown.time; },
+    play() {
+      if (disposed || playing) return;
+      const start = pending?.time ?? shown.time;
+      const replay = start === timeline.duration;
+      if (replay) cancel();
+      origin = win.performance.now() - (replay ? 0 : start);
+      playing = true;
+      if (pending) update();
+      else draw(replay ? timeline.at(0) : shown);
+    },
+    pause() {
+      if (disposed) return;
+      cancel();
+      update();
+    },
+    seek(ms) {
+      if (disposed) return;
+      const target = timeline.at(ms);
+      if (pending && same(pending, target)) {
+        playing = false;
+        pending.time = target.time;
+        update();
+        return;
+      }
+      cancel();
+      draw(target);
+    },
+    dispose() {
+      disposed = true;
+      cancel();
+      controller.dispose();
+    },
+  };
+}
+
+export const reportGIF = { validate: validateGIF, timeline: gifTimeline, patch: gifPatch, controller: gifController, playback: gifPlayback };

@@ -122,7 +122,7 @@ function binaryBreakdown({ old, new: added }) {
 // A loader owns the comparison container alone. The picker remains usable after
 // a bad record. Each load releases the previous viewer and cancels pending work.
 // The optional images supply inflate(encoded, info, signal, gif), which validates the
-// record, and mount(record, info, signal). Mount resolves to a prepared handle
+// record, and mount(record, info, signal, gif). Mount resolves to a prepared handle
 // with changes, attach(container) and dispose(). Nothing is attached after a
 // newer load, so a late result is disposed.
 export function createFileLoader(container, { mount, read, inflate = inflateRecord, images = null }) {
@@ -165,7 +165,7 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
         if (!images?.mount) throw new Error("Image previews are unavailable.");
         const record = await images.inflate(read(info.ordinal), info, task.signal, images.gif);
         if (task.signal.aborted) return null;
-        const prepared = await images.mount(record, info, task.signal);
+        const prepared = await images.mount(record, info, task.signal, images.gif);
         if (task.signal.aborted) {
           prepared?.dispose();
           return null;
@@ -919,9 +919,10 @@ export function startReport(doc, mount, review = createReview(), images = null) 
     pointer = false;
   });
   listen(doc, "keydown", keydown);
-  // Return the arrow keys to the page after a pointer click, except on sliders.
+  // Keep the focus a slider received directly or from a button being disabled.
   listen(slot, "click", (event) => {
-    if (event.detail > 0 && event.target.type !== "range" && doc.activeElement !== area) area.focus({ preventScroll: true });
+    if (event.target.type === "range" || doc.activeElement?.type === "range") return;
+    if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
   });
   // The editor takes focus itself, so a pointer click must not move it afterwards.
   listen(fileComment, "click", openFileEditor);

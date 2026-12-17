@@ -271,6 +271,48 @@ test("one report holds images, binary summaries, damage, syntax and excerpts wit
   assert.deepEqual(read, ["ribbon-file-0", "ribbon-file-1", "ribbon-file-2", "ribbon-file-4", "ribbon-file-6"]);
 });
 
+test("the inline report loads GIF timing per selection and copies only a whole-file comment", async (t) => {
+  const packed = JSON.parse(source("./gif.json"));
+  const index = report.decodeIndex(packed.Index);
+  index.files.push(report.decodeIndex(Index).files[1]);
+  const encoded = Buffer.from(JSON.stringify(index)).toString("base64");
+  const { page, root, env } = setup(t, encoded, packed.Records, (doc) => {
+    const create = doc.createElement;
+    doc.createElement = (tag) => {
+      const el = create(tag);
+      if (tag === "canvas") el.getContext = () => ({ drawImage() {} });
+      return el;
+    };
+    globalThis.document = doc;
+    globalThis.createImageBitmap = async () => ({ width: 3, height: 2, close() {} });
+    return report.openReport(doc);
+  });
+  t.after(() => { delete globalThis.document; delete globalThis.createImageBitmap; });
+  await page.ready;
+  const get = (name) => root.byClass("ribbon-" + name)[0];
+  const range = get("gif-seek");
+  get("file-comment").click();
+  get("draft").value = "Check animation";
+  get("draft").fire("input");
+  range.value = "90";
+  range.fire("input");
+  assert.equal(get("gif-time").textContent, "0.090 / 0.450 s");
+  assert.equal(get("counter").textContent, "1 / 1");
+  get("save").click();
+  let copied;
+  Object.assign(env.win, { setTimeout, clearTimeout, navigator: { clipboard: { writeText(text) { copied = text; } } } });
+  get("copy").click();
+  assert.match(copied, /anim\.gif[\s\S]*Check animation/);
+  assert.doesNotMatch(copied, /0\.090|0\.450|1\/2|frame|pixel/i);
+  get("next-file").click();
+  await page.ready;
+  assert.equal(get("gif-seek"), undefined);
+  get("picker").value = "0";
+  get("picker").fire("change");
+  await page.ready;
+  assert.equal(get("gif-seek").value, "0");
+});
+
 test("binary files show their format, known sizes and exact byte change, wrapped under a long path", async (t) => {
   const pic = (size, format = "png") => ({ size, format, width: 4, height: 3, ...(format === "gif" && { frames: 2 }) });
   // Each case has the binary sides, the header text and, where given, the exact breakdown in the body.

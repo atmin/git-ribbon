@@ -442,6 +442,23 @@ test("image ranges keep pointer focus and arrow keys while the page keeps the fi
   assert.deepEqual([state(), get("comparison").byClass("gr-viewer").length], [["1", "2 / 2"], 1]);
 });
 
+test("a GIF button can hand focus to its seek slider before becoming unavailable", async (t) => {
+  const { page, env, get, key, state } = setup(t, [1, 1], -1, { 0: "image" });
+  await page.ready;
+  const slot = get("slot");
+  const range = env.doc.createElement("input");
+  range.type = "range";
+  slot.append(range);
+  env.doc.activeElement = range;
+  slot.fire("click", { target: slot.byTag("button")[0], detail: 1 });
+  assert.equal(get("comparison").focused, 0);
+  assert.equal(key("ArrowRight", { target: range }), false);
+  assert.deepEqual(state(), ["0", "1 / 2"]);
+  get("next-file").click();
+  await page.ready;
+  assert.equal(get("comparison").focused, 1);
+});
+
 test("file buttons appear only for binary entries, stop at the ends and keep their keys and focus", async (t) => {
   const { page, env, get, button, key, state, root } = setup(t, [1, 0, 1, 1], -1, { 0: "image", 1: "binary", 2: "image" });
   await page.ready;
