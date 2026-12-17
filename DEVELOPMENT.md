@@ -1,7 +1,7 @@
 # Developing Git Ribbon
 
 Read [README.md](README.md) first, including the [policy on external contributions](README.md#license-and-development).
-Keep the README accurate as the behavior changes.
+Keep the README, [user guide](docs/guide.md) and [worked example](docs/example.md) accurate as the behavior changes.
 
 ## Work
 
@@ -105,15 +105,22 @@ NODE_PATH="$tools/node_modules" PATH="$tools:$PATH" node scripts/record-demos.cj
 ```
 
 The [recorder](scripts/record-demos.cjs) runs `git ribbon HEAD` in a temporary repository with [two fixed commits](scripts/demos/fixture.cjs).
-It opens the report in headless Chromium and closes **Files** so both demos have room for Split.
-It keeps the copied Markdown in memory.
-The [recording page](scripts/demos/stage.html) supplies the terminal, pointer, keycaps and editor.
+It uses [before.png](scripts/demos/before.png) and [after.png](scripts/demos/after.png) for the retry charts.
+The warning about original images is expected. Check the executable path that the recorder prints.
 
-Check the executable path that the recorder prints. It writes both GIFs to the checkout that holds the script.
-The original recordings use macOS on Apple silicon. System fonts can change the pixels and line breaks on other machines.
+The recorder opens the report in headless Chromium and writes the following files in `docs/`.
+It captures the Markdown without using the system clipboard. System fonts can change line breaks and pixels.
+The checked-in recordings use macOS on Apple silicon.
 
-Check `docs/review.gif` and `docs/comments.gif` in the README after each run.
-The left pane should pause during the insertion. The Markdown should include the selected lines and comment.
+- `review.gif` keeps **Files** open. Check that the old pane pauses during the insertion and the tree follows the scroll into the tests.
+- `comments.gif` closes **Files**. The [recording page](scripts/demos/stage.html) supplies the pointer and editor.
+  Check that the Markdown shows new lines 26–27 and the comment about jitter.
+- `compare.png` shows both charts. The [worked example](docs/example.md) uses `from-code-to-tests.png`, `line-comment.png` and `changed-pixels.png`.
+- `sample-review.html` contains the offline comparison. The recorder saves the two sample comments and their context in `example-review.md`.
+  Follow the worked example in a fresh tab and compare your copied review with that file.
+
+Check both recordings at README width. If the fixture changes, check the paths, line numbers, fold count and commit IDs in the example.
+If the recordings change length, update the playback checks below.
 
 ## Check binary previews by hand
 
@@ -177,7 +184,7 @@ Check the grouped byte delta and the shared timeline in `anim.gif`.
 - The header reads `GIF · OLD → NEW bytes · DELTA bytes (PERCENT%)`. The `wc -c` lines printed by the script give the old size for `review.gif` and the new size for `comments.gif`.
   The delta is NEW − OLD with a true minus sign and the percentage is the delta over OLD rounded to tenths. For example 2,000 → 1,500 gives `−500 bytes (−25%)`. Thousands carry commas.
 - Both recordings start paused at zero. Press Play and switch through Old, New, Divider and Both. The clock keeps running for both sides.
-  With the checked-in recordings, New holds frame 203 after 10.150 seconds. Old finishes on frame 240 at 12.000 seconds. Check Replay, Pause and Stop.
+  With the checked-in recordings, Old holds frame 160 after 8.000 seconds. New finishes on frame 203 at 10.150 seconds. Check Replay, Pause and Stop.
 - Press Stop, then Next twice and Previous once. Both sides return to frame 2 at 0.050 seconds. Compare the visible pixels with the first step.
   Play and hide the tab. Expect paused playback when you return.
 - Enter Difference during playback. Expect a pause and counts for the displayed pair. Seek and step there.

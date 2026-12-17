@@ -9,16 +9,12 @@
     border: 0; box-shadow: 0 0 0 1px #19294122, 0 6px 12px #24385526;
   }
   iframe { inset: 16px; width: calc(100% - 32px); height: calc(100% - 32px); }
-  #terminal { width: 526px; }
   header { position: relative; padding: 11px; text-align: center; font-weight: 500;
            color: #556072; background: #f7f8fb; border-bottom: 1px solid #e3e7ed; }
   header::before { content: ''; position: absolute; left: 16px; top: 50%; margin-top: -5px;
                    background: #f37b70; box-shadow: 17px 0 #f7bc47, 34px 0 #57bd81;
                    width: 10px; height: 10px; border-radius: 50%; }
   pre { font-family: Menlo, Consolas, monospace; }
-  #terminal pre { margin: 33px 40px 42px; font-size: 30px; line-height: 1.4; }
-  #terminal pre::before { content: '❯'; color: #236b42; margin-right: 16px; }
-  #terminal pre::after { content: ''; border-right: 3px solid #2f5f9e; margin-left: 3px; }
   #editor { inset: 26px 52px; }
   #paste { border: 0; resize: none; outline: none; margin: 21px 30px; }
   #review { margin: 21px 30px; font-size: 16px; line-height: 1.35; white-space: pre-wrap;
@@ -26,17 +22,12 @@
   #review b { color: #275b9d; }
   #review small { font-size: 13px; color: #657185; }
   #review code { font: inherit; color: #236b42; }
-  #key { bottom: 38px; position: absolute; padding: 4px 12px 6px; border-radius: 9px;
-         color: white; background: #26354d; box-shadow: 0 3px #101e34, 0 5px 10px #16213733;
-         font: 600 26px/1.2 system-ui; pointer-events: none; }
   #pointer { position: absolute; top: 0; left: 0; pointer-events: none; filter: drop-shadow(0 1px 1px #17223755); }
   #pointer circle { opacity: 0; }
   #pointer.pressed circle { opacity: 1; }
 </style>
 <iframe title="Git Ribbon"></iframe>
-<section id="terminal"><header>~/fetch-kit</header><pre></pre></section>
 <section id="editor" hidden><header>review.md</header><textarea id="paste" aria-label="Review"></textarea></section>
-<div id="key" hidden></div>
 <div id="pointer" hidden>
   <svg width="48" height="48" viewBox="0 0 48 48">
     <circle cx="18" cy="18" r="15" fill="#4188e33b" stroke="#2861ae" stroke-width="1.5"/>

@@ -1,7 +1,8 @@
 // A fixed pair of commits. Each source line belongs to both revisions unless
 // its first character is + or -. Keep the example small enough to read inline.
+// test/snapshots/retries.png is the fixed before.png or after.png beside this file.
 const {execFileSync} = require('node:child_process');
-const {writeFileSync, mkdirSync} = require('node:fs');
+const {readFileSync, writeFileSync, mkdirSync} = require('node:fs');
 const {join} = require('node:path');
 
 const files = {
@@ -21,7 +22,7 @@ export async function get(url) {
 -    console.warn("Retrying", url);
 -    if (i >= MAX_TRIES) {
 +    if (!canRetry(res.status, i)) {
-      throw new Error(res.statusText);
+      throw Error(res.statusText);
     }
 -    await sleep(DELAY);
 +    await sleep(backoff(i));
@@ -40,19 +41,17 @@ export async function get(url) {
 +}
 +
 async function request(url) {
--  const timeout = 3000;
-+  const timeout = 5000;
+  const timeout = 5000;
   const signal =
     AbortSignal.timeout(timeout);
 
   return fetch(url, {
     method: "GET",
--    cache: "default",
-+    cache: "no-store",
+    cache: "default",
     signal,
     headers: {
       Accept: "application/json",
--      "X-Client": "web",
+      "X-Client": "web",
     },
   });
 }
@@ -81,13 +80,26 @@ import { mock } from "./http.js";
     .rejects.toThrow("Not Found");
 });
 `,
+  'test/http.js': `export const mock = {
+  calls: 0,
++  waits: [],
+  reply(...codes) {
+    this.calls = 0;
++    this.waits = [];
+    this.codes = codes;
+  },
++  async sleep(ms) {
++    this.waits.push(ms);
++  },
+};
+`,
 };
 
 module.exports = function report(dir) {
   const repo = join(dir, 'fetch-kit');
   const author = 'Example';
   const date = '2026-01-01T00:00:00Z';
-  for (const name of ['fetch-kit/src', 'fetch-kit/test', 'bin', 'home']) {
+  for (const name of ['fetch-kit/src', 'fetch-kit/test/snapshots', 'bin', 'home']) {
     mkdirSync(join(dir, name), {recursive: true});
   }
   // Suppress the desktop browser. Playwright opens the exact file printed by Git Ribbon.
@@ -109,6 +121,8 @@ module.exports = function report(dir) {
         .map(line => line.replace(/^[+-]/, '')).join('\n');
       writeFileSync(join(repo, file), body);
     }
+    writeFileSync(join(repo, 'test/snapshots/retries.png'),
+      readFileSync(join(__dirname, (before ? 'before' : 'after') + '.png')));
     git('add', '.');
     git('commit', '-qm', before ? 'Add the HTTP client' : 'Back off before retrying failed requests');
   }
