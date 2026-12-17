@@ -318,10 +318,10 @@ async function main() {
       await comments(browser, report, join(dir, 'comments'));
       await walkthrough(browser, report, dir);
     } finally { await browser.close(); }
-    fs.copyFileSync(report, join(dir, 'sample-review.html'));
+    fs.copyFileSync(report, join(dir, 'index.html'));
     fs.mkdirSync(output, {recursive: true});
     for (const name of ['review.gif', 'comments.gif', 'compare.png', 'from-code-to-tests.png',
-      'line-comment.png', 'changed-pixels.png', 'example-review.md', 'sample-review.html']) {
+      'line-comment.png', 'changed-pixels.png', 'example-review.md', 'index.html']) {
       fs.copyFileSync(join(dir, name), join(output, name));
     }
   } finally { fs.rmSync(dir, {recursive: true, force: true}); }

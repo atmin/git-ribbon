@@ -4,6 +4,8 @@ Review local Git changes in your browser. Scroll from the code to its tests, the
 
 ![The old pane pauses beside a new function. As the tests scroll into view, the tree highlights test/client.js.](docs/review.gif)
 
+**[Try the live demo](https://atmin.github.io/git-ribbon/)**
+
 Ribbons connect edits across the two panes. The file tree follows you as you scroll.
 Close **Files** to focus on one file.
 

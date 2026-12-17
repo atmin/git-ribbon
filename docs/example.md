@@ -5,9 +5,9 @@ An HTTP client now doubles the delay between retries. Its new chart shows a two-
 
 In this worked example, you’ll check a retry policy against its tests and chart. You’ll leave two comments and copy a Markdown review.
 
-Open the [sample review](sample-review.html) in a second browser tab.
-On GitHub, choose **Download raw file** above the source, then open the saved HTML file in your browser.
-The sample works offline without installing Git Ribbon.
+Open the [live sample review](https://atmin.github.io/git-ribbon/) in another tab. You can try it without installing Git Ribbon.
+
+For offline use, open [index.html](index.html) on GitHub and choose **Download raw file**. Open the saved file in your browser.
 
 ## 1. Find the retry limit
 

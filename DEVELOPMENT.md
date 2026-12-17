@@ -116,7 +116,9 @@ The checked-in recordings use macOS on Apple silicon.
 - `comments.gif` closes **Files**. The [recording page](scripts/demos/stage.html) supplies the pointer and editor.
   Check that the Markdown shows new lines 26–27 and the comment about jitter.
 - `compare.png` shows both charts. The [worked example](docs/example.md) uses `from-code-to-tests.png`, `line-comment.png` and `changed-pixels.png`.
-- `sample-review.html` contains the offline comparison. The recorder saves the two sample comments and their context in `example-review.md`.
+- GitHub Pages serves `docs/index.html` as the [live demo](https://atmin.github.io/git-ribbon/) from `/docs` on `main`.
+  Keep `docs/.nojekyll` empty so Pages serves the generated report unchanged. You can also open the file offline.
+- The recorder saves the two sample comments and their context in `example-review.md`.
   Follow the worked example in a fresh tab and compare your copied review with that file.
 
 Check both recordings at README width. If the fixture changes, check the paths, line numbers, fold count and commit IDs in the example.
