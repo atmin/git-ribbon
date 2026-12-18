@@ -4,6 +4,7 @@ import { gzipSync } from "node:zlib";
 import { startReport } from "../../internal/report/page.js";
 import { createReview } from "../../internal/report/comments.js";
 import { mount } from "../viewer.js";
+import { reportMarkdown } from "../../internal/report/markdown.js";
 import { fakeDom } from "./fake-dom.js";
 
 const summary = { kind: "summary", changes: 0, reason: "binary content", binary: { old: { size: 2 }, new: { size: 3 } } };
@@ -51,14 +52,14 @@ async function setup(t, extra, images, options) {
     const i = Number(id.slice("ribbon-file-".length));
     reads.push(i);
     const { oldName, newName, changes } = files[i];
-    const edits = Array.from({ length: changes }, (_, k) => [k ? files[i].gap ?? 2 : files[i].firstEdit ?? 10, 1, "changed\n"]);
+    const edits = Array.from({ length: changes }, (_, k) => [k ? files[i].gap ?? 2 : files[i].firstEdit ?? 10, 1, files[i].insert ?? "changed\n"]);
     const record = { oldName, newName, original: ("line " + i + "\n").repeat(files[i].lines ?? 26), edits };
     return { textContent: gzipSync(JSON.stringify(record)).toString("base64") };
   };
   const review = createReview();
   const page = startReport(doc, (area, record, options) => {
     area.clientWidth = 750;
-    const viewer = mount(area, record, options);
+    const viewer = mount(area, record, { ...options, formatter: reportMarkdown });
     const i = files.findIndex((f) => f.newName === record.newName);
     const { goTo, dispose } = viewer;
     viewer.goTo = (change) => { jumps.push([i, change]); return goTo(change); };
@@ -81,6 +82,139 @@ async function setup(t, extra, images, options) {
   const waitFor = (index) => loaded[index].promise;
   return { env, page, root, get, all, key, reads, review, mounted, selected, toggle, jumps, heights, waitFor };
 }
+
+test("Rendered follows late neighbors, Files switches and a markup button in a different section", async (t) => {
+  const { get, page, env, mounted, toggle, selected, waitFor } = await setup(t, [
+    { newName: "first.md" }, { newName: "other.markdown", changes: 2, insert: "**line 1**\n" },
+  ]);
+  const button = get("rendered");
+  assert.ok((await page.ready).rendered);
+  env.flush();
+  button.click();
+  await waitFor(1);
+  assert.equal(mounted.get(1).viewer.rendered, false, "the later mount uses the current preference");
+  button.click();
+  assert.ok(mounted.get(0).viewer.rendered);
+  const neighbor = mounted.get(1).viewer;
+  assert.ok(neighbor.rendered);
+  assert.equal(selected(), 0);
+  neighbor.lineAt("new", 14).byClass("gr-markup")[0].click();
+  assert.equal(await page.ready, neighbor);
+  assert.equal(selected(), 1);
+  assert.equal(neighbor.active, 1);
+  assert.equal(get("counter").textContent, "3 / 3");
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.ok([...mounted.values()].every(({ viewer }) => !viewer.rendered));
+  for (let i = 0; i < 2; i++) {
+    await toggle();
+    assert.equal((await page.ready).rendered, false);
+    assert.equal((await page.ready).active, 1);
+  }
+});
+
+test("a delayed scroll after reformatting two sections keeps the selected Unified change", async (t) => {
+  const { env, page, get, all, waitFor, heights } = await setup(t, [
+    { newName: "guide.md" }, { newName: "other.md", changes: 3, firstEdit: 1, gap: 1, lines: 12 },
+  ]);
+  env.flush();
+  await waitFor(1);
+  env.flush();
+  get("unified").click();
+  env.flush();
+  all("leaf")[1].click();
+  const viewer = await page.ready;
+  env.flush();
+  const rect = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    // Switching to source shortens the preceding file but wraps lines in the current one.
+    heights[0] = all("section")[0].byClass("gr-rendered").length ? 180 : 130;
+    if (node.hasClass("gr-unified")) return { ...rect(node.closest(".ribbon-section")), bottom: 500 };
+    const box = rect(node);
+    if (!node.hasClass("gr-urow")) return box;
+    const top = box.top + (node.byClass("gr-rendered").length ? 0 : 8 * node.parent.children.indexOf(node));
+    return { ...box, top, bottom: top + 20 };
+  };
+  env.win.scrollBy(0, 200 - env.win.scrollY);
+  env.flush();
+  viewer.activate(0);
+  assert.equal(get("counter").textContent, "2 / 4");
+  get("rendered").click();
+  env.flush();
+  env.flush();
+  assert.equal(get("counter").textContent, "2 / 4");
+  assert.equal(viewer.active, 0);
+});
+
+test("a short Markdown section at the sticky inset stays there when formatting grows taller", async (t) => {
+  const { env, page, get, all } = await setup(t, [
+    summary, { newName: "guide.md", firstEdit: 1, lines: 6 }, summary,
+  ]);
+  all("leaf")[1].click();
+  await page.ready;
+  get("unified").click();
+  env.flush();
+  const rect = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    const box = rect(node);
+    if (!node.hasClass("gr-urow") || !node.byClass("gr-rendered").length) return box;
+    const top = box.top + node.parent.children.indexOf(node) * 10;
+    return { ...box, top, bottom: top + 30 };
+  };
+  const top = () => all("section")[1].getBoundingClientRect().top;
+  env.win.scrollBy(0, top() - 50);
+  env.flush();
+  assert.equal(top(), 50);
+  for (let i = 0; i < 2; i++) {
+    get("rendered").click();
+    env.flush();
+    assert.equal(top(), 50);
+  }
+});
+
+test("View markup supersedes the reading line captured by a pending resize", async (t) => {
+  const { env, page, get } = await setup(t, [
+    { newName: "guide.md", changes: 2, insert: "**line 0**\n" },
+  ], null, { filesOpen: false });
+  const viewer = await page.ready;
+  env.flush();
+  get("workspace").clientWidth = 950;
+  env.win.fire("resize");
+  viewer.lineAt("new", 14).byClass("gr-markup")[0].click();
+  env.flush();
+  env.flush();
+  assert.equal(viewer.rendered, false);
+  assert.equal(viewer.active, 1);
+  assert.equal(get("counter").textContent, "2 / 2");
+});
+
+test("single-file Markdown keeps the reading line across a narrower layout and back", async (t) => {
+  const { page, get, env } = await setup(t, [{ newName: "guide.md", changes: 2 }], null, { filesOpen: false });
+  const viewer = await page.ready;
+  const workspace = get("workspace");
+  const rect = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    const box = rect(node);
+    // The page has already narrowed before the viewer selects Unified.
+    if (node.hasClass("gr-line") && (parseFloat(workspace.style.width) || workspace.clientWidth) === 562) {
+      return { ...box, top: box.top + 80, bottom: box.bottom + 80 };
+    }
+    return box;
+  };
+  viewer.activate(1);
+  assert.ok(viewer.restore({ side: "new", line: 14, offset: 0 }));
+  const anchor = viewer.anchor();
+  for (const width of [562, 1000]) {
+    workspace.clientWidth = width;
+    env.win.fire("resize");
+    env.resize(get("comparison"), width);
+    env.flush();
+    env.flush();
+    env.flush();
+    assert.equal(viewer.view, width === 562 ? "unified" : "split");
+    assert.equal(viewer.active, 1);
+    assert.deepEqual(viewer.anchor(), anchor);
+  }
+});
 
 test("a single file opens directly in Files with the first change active and both edges folded", async (t) => {
   const { page, get, reads, toggle } = await setup(t, [{ changes: 2 }]);

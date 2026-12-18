@@ -6,11 +6,12 @@ import { gzipSync } from "node:zlib";
 import { createReview } from "../../internal/report/comments.js";
 import { startReport } from "../../internal/report/page.js";
 import { mount } from "../viewer.js";
+import { reportMarkdown } from "../../internal/report/markdown.js";
 import { fakeDom } from "./fake-dom.js";
 
 // A kind of "image" or "binary" for an ordinal makes it an image comparison or a binary summary. An image mounts
 // a double that owns one tools element, so a test sees where the tools sit. A missing image fails to mount.
-function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
+function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}, paths = []) {
   const env = fakeDom();
   const { doc } = env;
   const root = env.container();
@@ -41,7 +42,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
     },
   };
   const files = counts.map((changes, ordinal) => {
-    const name = "lib/file-" + ordinal + ".txt";
+    const name = paths[ordinal] ?? "lib/file-" + ordinal + ".txt";
     const names = { oldName: name, newName: name };
     const kind = kinds[ordinal];
     if (changes && !kind) {
@@ -71,7 +72,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
     area.clientWidth = 1000;
     assert.equal(options.controls, false);
     assert.equal(options.keys, false);
-    return mount(area, record, options);
+    return mount(area, record, { ...options, formatter: reportMarkdown });
   }, review, images, { filesOpen: false });
   t.after(() => {
     page.dispose();
@@ -83,6 +84,42 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}) {
   const state = () => [get("picker").value, get("counter").textContent];
   return { env, page, root, get, button, key, state, reads, tools, review };
 }
+
+test("Rendered starts on, survives other files and layout changes, and resets on a new report", async (t) => {
+  const open = () => setup(t, [2, 1, 1, 1], -1, { 3: "image" }, ["a.MD", "b.js", "c.Markdown", "image.md"]);
+  const { get, page, key, button, state, env } = open();
+  const first = await page.ready;
+  const toggle = button("Rendered");
+  assert.ok(first.rendered);
+  assert.ok(!toggle.hidden);
+  key("ArrowDown");
+  toggle.click();
+  assert.equal(first.rendered, false);
+  assert.deepEqual(state(), ["0", "2 / 5"]);
+  key("ArrowRight");
+  assert.equal((await page.ready).rendered, false);
+  assert.ok(toggle.hidden);
+  key("ArrowRight");
+  const third = await page.ready;
+  assert.equal(third.rendered, false);
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  toggle.click();
+  for (const width of [719, 720]) {
+    env.resize(get("comparison"), width);
+    assert.equal(third.view, width === 719 ? "unified" : "split");
+    assert.equal(third.rendered, true);
+    assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  }
+  key("ArrowRight");
+  await page.ready;
+  assert.ok(toggle.hidden);
+  key("ArrowLeft");
+  await page.ready;
+  toggle.click();
+  assert.equal((await page.ready).rendered, false);
+  page.dispose();
+  assert.ok((await open().page.ready).rendered);
+});
 
 test("the header, arrows and picker agree across files and skip summaries only for changes", async (t) => {
   const { page, get, button, key, state, root } = setup(t);

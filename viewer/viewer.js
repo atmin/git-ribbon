@@ -1810,6 +1810,7 @@ export function mount(container, comparison, options = {}) {
   let view = "";
   let disposed = false;
   let observer = null;
+  let resizeFrame;
   let split = null;
   let uni = null;
   let syntax = null;
@@ -1842,6 +1843,9 @@ export function mount(container, comparison, options = {}) {
   }
 
   function scrolled() {
+    // Fractional row heights can produce a delayed one-pixel correction.
+    // Keep the last position so consecutive small scrolls still add up.
+    if (formatted && Math.abs(lastY - win.scrollY) <= 1 && (!scroller || Math.abs(lastTop - scroller.scrollTop) <= 1)) return false;
     const moved = lastY !== win.scrollY || lastTop !== scroller?.scrollTop;
     remember();
     return moved;
@@ -2062,7 +2066,9 @@ export function mount(container, comparison, options = {}) {
     const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false, format);
     content.replaceChildren(built.element);
     const ctx = {
-      win, scroller, inset, remember, scrolled: track ? scrolled : null,
+      // Restoring a formatted line measures Split synchronously. A
+      // shorter document can clamp the scroll during that measurement.
+      win, scroller, inset, remember, scrolled: track && !formatted ? scrolled : null,
       keys: options.keys !== false,
       active,
       changed: (index) => announce(index, built.blocks.length),
@@ -2070,6 +2076,7 @@ export function mount(container, comparison, options = {}) {
     split = { built, ctrl: mountSplit(doc, built, ctx) };
     remember();
     if (anchor) placeAnchor(anchor);
+    if (track) ctx.scrolled = scrolled;
   }
 
   function choose(choice) {
@@ -2099,7 +2106,15 @@ export function mount(container, comparison, options = {}) {
     observer = new ResizeObserver((entries) => {
       if (disposed || !entries.length) return;
       state.width = entries[entries.length - 1].contentRect.width;
-      update();
+      if (resizeFrame !== undefined) return;
+      // Changing layouts can resize this same container. When the host
+      // restores the formatted line, redraw outside the observer callback.
+      if (formatted && viewFor(state) !== view && options.ownsScroll?.() === false) {
+        resizeFrame = win.requestAnimationFrame(() => {
+          resizeFrame = undefined;
+          if (!disposed) update();
+        });
+      } else update();
     });
     observer.observe(container);
   }
@@ -2123,7 +2138,10 @@ export function mount(container, comparison, options = {}) {
       if (disposed) return false;
       const before = rendered;
       enableRendering(value);
-      if (rendered !== before) redraw(options.ownsScroll?.() === false ? null : readingPosition(true));
+      if (rendered !== before) {
+        const atStart = (scroller?.scrollTop ?? win.scrollY) <= 0;
+        redraw(atStart || options.ownsScroll?.() === false ? null : readingPosition(true));
+      }
       return rendered;
     },
     get view() {
@@ -2223,6 +2241,7 @@ export function mount(container, comparison, options = {}) {
       if (disposed) return;
       disposed = true;
       if (observer) observer.disconnect();
+      if (resizeFrame !== undefined) win.cancelAnimationFrame(resizeFrame);
       actions?.dispose();
       actions = null;
       markers = [];

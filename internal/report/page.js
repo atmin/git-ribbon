@@ -228,6 +228,14 @@ function fileIcon(path) {
   return ["source", "M6 5l-5 5 5 5m8-10 5 5-5 5M12 3 8 17"];
 }
 
+// A rename or copy needs two Markdown paths. Additions and deletions
+// have only one side, even when the index supplies both display names.
+function markdownFile(info) {
+  return info.kind === "full" &&
+    (info.status === "A" || fileIcon(info.oldName)[0] === "markdown") &&
+    (info.status === "D" || fileIcon(info.newName)[0] === "markdown");
+}
+
 // Sort a copy by reversed name. Each file shares its longest suffix with one
 // of its neighbors. Prefer the end that needs fewer characters to distinguish the pair.
 function distinguishEndings(entries) {
@@ -339,6 +347,10 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   const delta = element("span", "delta");
   file.append(choice, fileNav, status, mode, delta);
 
+  const formatNote = element("span", "format-note");
+  formatNote.setAttribute("role", "status");
+  const rendered = button("Rendered", "rendered", "M10 5Q6 2 2 4v12q4-2 8 1 4-3 8-1V4q-4-2-8 1v12");
+  rendered.append(element("span", "caption", "Rendered"));
   const views = element("div", "views");
   const split = button("Side by side", "split", "M3 3h14v14H3zM10 3v14");
   const unified = button("Unified", "unified", "M3 3h14v14H3zM3 10h14");
@@ -356,7 +368,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   previous.setAttribute("aria-keyshortcuts", "ArrowUp");
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
-  bar.append(filesButton, file, views, slot, steps);
+  bar.append(filesButton, file, formatNote, rendered, views, slot, steps);
   const heading = element("div", "heading");
   const tools = element("div", "tools");
   const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
@@ -514,14 +526,15 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   function sizeTree(width) {
     const available = workspace.clientWidth || root.clientWidth;
     const stacked = win.matchMedia("(max-width: 700px)").matches;
-    if (browsing && workspaceWidth && !destination && (available !== workspaceWidth || stacked !== divider.hidden)) {
+    const preserve = browsing || (handle && live.get(selected)?.markdown);
+    if (preserve && workspaceWidth && !destination && (available !== workspaceWidth || browsing && stacked !== divider.hidden)) {
       // The window already has its new width. Read the line with the old
       // wrapping and tree position before applying the new layout.
       workspace.style.width = workspaceWidth + "px";
       waitForLayout();
       workspace.style.width = "";
     }
-    workspaceWidth = browsing ? available : 0;
+    workspaceWidth = available;
     workspace.classList.toggle("ribbon-stacked", browsing && stacked);
     divider.hidden = !browsing || stacked;
     if (divider.hidden) {
@@ -628,6 +641,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   let active = -1;
   let handle = null;
   let wantedView = "split";
+  let wantRendered = true;
   let request = 0;
   let ready;
   let highlighted = null;
@@ -636,6 +650,32 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   function setDisabled(button, disabled) {
     if (disabled && !button.disabled && doc.activeElement === button) area.focus({ preventScroll: true });
     button.disabled = disabled;
+  }
+
+  function showRendering() {
+    const entry = live.get(selected);
+    const available = markdownFile(files[selected]) && (!entry?.loaded || !!entry.text);
+    const error = entry?.text?.renderError || "";
+    setDisabled(rendered, !available || !entry?.text || !!error);
+    rendered.hidden = !available;
+    rendered.setAttribute("aria-pressed", String(entry?.text?.rendered ?? wantRendered));
+    formatNote.hidden = !error;
+    formatNote.replaceChildren(error);
+  }
+
+  function setRendering(value) {
+    const atStart = browsing && Math.abs(sectionTop(selected) - inset) <= 1;
+    wantRendered = value;
+    // Restore the selected file's line before changing heights above it.
+    handle?.setRendered(value);
+    for (const entry of live.values()) {
+      if (entry.index !== selected && entry.markdown) entry.text?.setRendered(value);
+    }
+    showRendering();
+    if (browsing) measureHeader();
+    compensate();
+    pin(atStart);
+    rememberChange();
   }
 
   function showChange(index) {
@@ -749,7 +789,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     const info = files[index];
     const node = sections[index];
     const body = node ? element("div", "body") : area;
-    const entry = { index, node, body, slot: node ? null : slot };
+    const entry = { index, node, body, slot: node ? null : slot, markdown: markdownFile(info) };
     live.set(index, entry);
     if (node) {
       entry.head = sectionHeader(entry, info);
@@ -768,6 +808,17 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     entry.ready = entry.loader.loadFile(info, {
       view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
       host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
+      // Inflation can finish after the reader has changed the preference.
+      get rendered() { return entry.markdown && wantRendered; },
+      onViewMarkup(change) {
+        if (!current() || !entry.text || review.draft && !ownsScroll()) return;
+        cancelReflow();
+        if (!ownsScroll()) follow(index);
+        setRendering(false);
+        entry.text.goTo(change);
+        pin();
+        if (!review.draft) area.focus({ preventScroll: true });
+      },
       fold: node && { expanded: expanded.get(index) },
       stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
       onViewChange(view, canSplit) {
@@ -794,6 +845,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         entry.text.setView(wantedView);
         renderMarkers(entry);
       }
+      if (ownsScroll()) showRendering();
       if (node) {
         const before = win.scrollY;
         node.style.height = "";
@@ -942,6 +994,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     if (slot.contains(doc.activeElement) || (info.binary ? views : fileNav).contains(doc.activeElement)) area.focus({ preventScroll: true });
     views.hidden = !browsing && !!info.binary;
     slot.hidden = true;
+    showRendering();
     if (browsing) measureHeader();
     showFile(info);
     showFiles();
@@ -1547,6 +1600,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   listen(fileComment, "click", openFileEditor);
   click(previousFile, () => selectFile(selected - 1, true));
   click(nextFile, () => selectFile(selected + 1));
+  click(rendered, () => setRendering(!wantRendered));
   click(previous, () => step(-1));
   click(next, () => step(1));
   for (const [node, view] of [[split, "split"], [unified, "unified"]]) {

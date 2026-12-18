@@ -88,6 +88,91 @@ test("both layouts intersect source word marks with formatted spans and keep sou
   assert.equal(h.setRendered(true), false);
 });
 
+test("a format switch keeps the top pinned and ignores scroll clamping during Split measurement", (t) => {
+  const { root, doc, win, flush } = fixture(t);
+  const c = { oldName: "old", newName: "new", original: "line\n".repeat(10), edits: [[6, 1, "first\n"], [2, 1, "last\n"]] };
+  const rect = (top, height, width = 300, left = 0) => ({ top, bottom: top + height, left, right: left + width, width, height });
+  win.innerHeight = 100;
+  doc.rectOf = (node) => {
+    const height = root.byClass("gr-rendered").length ? 30 : 20;
+    // The browser can clamp the scroll when layout first reads the new body.
+    if (node.hasClass("gr-bands")) win.scrollY = Math.min(win.scrollY, 10 * height - win.innerHeight);
+    const top = -win.scrollY;
+    if (node.hasClass("gr-line")) return rect(top + Number(node.getAttribute("data-index")) * height, height);
+    if (node.hasClass("gr-gap")) return rect(top, 10 * height, 50, 300);
+    return rect(top, 10 * height, node.hasClass("gr-side") ? 300 : 650);
+  };
+  const active = [];
+  const h = mount(root, c, { trackScroll: true, onActiveChange: (i) => active.push(i),
+    formatter: (lines) => lines.map((line) => literal(line)) });
+  flush();
+  h.activate(0);
+  h.setRendered(true);
+  flush();
+  assert.equal(win.scrollY, 0);
+  win.scrollY = 160;
+  h.activate(0);
+  h.setRendered(false);
+  win.fire("scroll");
+  flush();
+  assert.ok(win.scrollY <= 100);
+  assert.equal(h.active, 0);
+  assert.deepEqual(active, [0]);
+  win.scrollBy(0, 100 - win.scrollY);
+  flush();
+  assert.equal(h.active, 1, "an actual scroll still tracks the last edit");
+});
+
+test("one pixel of delayed rounding keeps a Markdown jump but small scrolls accumulate", (t) => {
+  const { root, doc, win, flush } = fixture(t);
+  const c = { oldName: "old", newName: "new", original: "one\nkeep\ntwo\n", edits: [[0, 1, "a\n"], [1, 1, "b\n"]] };
+  // Rounding moves the top of a short section just past the sticky header.
+  doc.rectOf = (node) => {
+    const row = node.hasClass("gr-urow");
+    const top = 296.5 - win.scrollY + (row ? node.parent.children.indexOf(node) * 20 : 0);
+    const height = row ? 20 : 100;
+    return { top, bottom: top + height, height };
+  };
+  const h = mount(root, c, { trackScroll: true, view: "unified", rendered: true,
+    formatter: (lines) => lines.map((line) => literal(line)) });
+  for (const [rendered, start, step] of [[true, 0, 1], [false, 1, -1]]) {
+    h.setRendered(rendered);
+    win.scrollY = 296 + start;
+    h.activate(start);
+    win.scrollBy(0, step);
+    flush();
+    assert.equal(h.active, start, "the delayed correction cannot override a jump");
+    win.scrollBy(0, step);
+    flush();
+    assert.equal(h.active, 1 - start, "two single-pixel steps still move the selection");
+  }
+});
+
+test("a host coordinating Markdown reflow gets one layout switch outside the resize callback", (t) => {
+  const { root, resize, flush, frames, live } = fixture(t);
+  const c = comparison("old", "new");
+  const h = mount(root, c, {
+    rendered: true, trackScroll: true, ownsScroll: () => false,
+    formatter: (lines) => lines.map((line) => literal(line)),
+  });
+  flush();
+  resize(root, 700);
+  resize(root, 610);
+  assert.equal(h.view, "split", "a redraw inside ResizeObserver can resize its own container");
+  assert.equal(frames.size, 1);
+  resize(root, 740);
+  flush();
+  assert.equal(h.view, "split", "the latest width wins");
+  resize(root, 650);
+  flush();
+  assert.equal(h.view, "unified");
+  resize(root, 750);
+  assert.equal(h.view, "unified");
+  h.dispose();
+  assert.equal(frames.size, 0);
+  assert.equal(live().length, 0);
+});
+
 test("folding never hides context from the formatter or changes the address of a formatted row", (t) => {
   const { root } = fixture(t);
   const original = "~~~\n" + "raw\n".repeat(12) + "before\n~~~\n";

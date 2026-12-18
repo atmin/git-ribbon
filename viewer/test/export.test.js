@@ -7,7 +7,7 @@ import { createReview, formatReview } from "../../internal/report/comments.js";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const moduleText = [
-  "../viewer.js", "../../internal/report/comments.js", "../../internal/report/gif.js", "../../internal/report/images.js", "../../internal/report/page.js",
+  "../viewer.js", "../../internal/report/markdown.js", "../../internal/report/comments.js", "../../internal/report/gif.js", "../../internal/report/images.js", "../../internal/report/page.js",
 ].map(source).join("\n");
 const report = await import("data:text/javascript;base64," + Buffer.from(moduleText).toString("base64"));
 const left = "a".repeat(40);
@@ -136,7 +136,7 @@ test("scope and paths distinguish working, staged, root, unborn and merge-base c
   }
 });
 
-async function setup(t, writeText) {
+async function setup(t, writeText, first = plain, original = "before\r\n") {
   const env = fakeDom();
   const { doc, win } = env;
   const timers = new Map();
@@ -156,8 +156,8 @@ async function setup(t, writeText) {
   }
   win.navigator = writeText ? { clipboard: { writeText } } : {};
   const root = env.container();
-  const files = [plain, { ordinal: 1, oldName: "b.txt", newName: "b.txt" }].map((f) =>
-    ({ ...f, kind: "full", changes: 1, status: "M" }));
+  const files = [first, { ordinal: 1, oldName: "b.txt", newName: "b.txt" }].map((f) =>
+    ({ ...f, kind: "full", changes: 1, status: f.oldName === f.newName ? "M" : "R" }));
   files.push({
     ordinal: 2, oldName: "pic.bin", newName: "pic.bin", kind: "summary", changes: 0, status: "M", reason: "binary content",
     oldMode: "100644", newMode: "100644", binary: { old: { size: 1 }, new: { size: 3 } },
@@ -169,7 +169,7 @@ async function setup(t, writeText) {
     if (id === "ribbon") return root;
     if (id === "ribbon-index") return { textContent: encoded };
     reads.push(id);
-    const data = { ...files[id.at(-1)], original: "before\r\n", edits: [[0, 1, "after"]] };
+    const data = { ...files[id.at(-1)], original, edits: [[0, 1, "after"]] };
     return { textContent: gzipSync(JSON.stringify(data)).toString("base64") };
   };
   const create = doc.createElement;
@@ -183,7 +183,8 @@ async function setup(t, writeText) {
   };
   doc.selection.selectAllChildren = (node) => { doc.selected = node; };
   const review = createReview();
-  const page = report.startReport(doc, report.mount, review, null, { filesOpen: false });
+  const page = report.startReport(doc, (area, record, options) =>
+    report.mount(area, record, { ...options, formatter: report.reportMarkdown }), review, null, { filesOpen: false });
   t.after(() => {
     page.dispose();
     env.restore();
@@ -204,6 +205,21 @@ async function setup(t, writeText) {
   };
   return { page, review, root, get, open, copy, warns, env, reads, index, timers, expire };
 }
+
+test("copying from rendered Markdown preserves the original line and both paths of a rename", async (t) => {
+  const writes = [];
+  const names = { ordinal: 0, oldName: "before.markdown", newName: "after.md" };
+  const original = "## **Read** [this](a.md)\r\n";
+  const { get, page, open, copy, review } = await setup(t, async (text) => writes.push(text), names, original);
+  assert.ok((await page.ready).rendered);
+  await open("old", "Keep this link");
+  get("save").click();
+  assert.equal(review.list()[0].excerpt, original);
+  await copy();
+  assert.ok(writes[0].includes(names.oldName));
+  assert.ok(writes[0].includes(names.newName));
+  assert.ok(writes[0].includes(original));
+});
 
 test("copy is disabled while empty or editing, copies retained excerpts once, then clears the warning", async (t) => {
   const writes = [];

@@ -8,17 +8,17 @@ import { fakeDom } from "./fake-dom.js";
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const { Index, Records } = JSON.parse(source("./packed.json"));
 const moduleText = [
-  "../viewer.js", "../../internal/report/prism.js", "../../internal/report/comments.js", "../../internal/report/gif.js",
+  "../viewer.js", "../../internal/report/prism.js", "../../internal/report/markdown.js", "../../internal/report/comments.js", "../../internal/report/gif.js",
   "../../internal/report/images.js", "../../internal/report/page.js",
 ].map(source).join("\n");
 const loadModule = (text) => import("data:text/javascript;base64," + Buffer.from(text).toString("base64"));
-const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, { ...reportImages, gif: reportGIF });";
+const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });";
 const report = await loadModule(moduleText);
 
 // Exercise the picker and single-file loading with the same bundled assets.
 function openSingleFile(doc) {
   return report.startReport(doc, (container, record, options) =>
-    report.mount(container, record, { ...options, prism: report.reportPrism }),
+    report.mount(container, record, { ...options, prism: report.reportPrism, formatter: report.reportMarkdown }),
     undefined, { ...report.reportImages, gif: report.reportGIF }, { filesOpen: false });
 }
 
@@ -114,6 +114,59 @@ test("the inline report colors only the selected source", async (t) => {
   assert.equal(parsed.length, 4);
   assert.equal(root.byClass("ribbon-comparison")[0].textContent, "binary content");
   assert.deepEqual(read, ["ribbon-file-0", "ribbon-file-1", "ribbon-file-2", "ribbon-file-3"]);
+});
+
+test("the inline report offers Rendered only for complete Markdown comparisons", async (t) => {
+  const files = [];
+  const records = [];
+  function add(oldName, newName, status, kind = "full", text = "# Here\n") {
+    const ordinal = files.length;
+    const names = { oldName, newName };
+    files.push({ ...names, status, ordinal, kind, changes: kind === "summary" ? 0 : 1, reason: "large" });
+    const data = { original: status === "A" ? "" : text, edits: [[0, status === "A" ? 0 : 1, status === "D" ? "" : "# There\n"]] };
+    const record = kind === "excerpt" ? { reason: "large", excerpts: [
+      { oldStart: 2, newStart: 2, oldCount: 1, newCount: 1, ...data },
+    ] } : data;
+    records.push(gzipSync(JSON.stringify({ ...names, ...record })).toString("base64"));
+  }
+  add("old.MARKDOWN", "new.mD", "R");
+  add("other.md", "other.js", "R");
+  add("other.js", "other.md", "R");
+  add("large.md", "large.md", "M", "excerpt");
+  add("empty.md", "empty.md", "M", "summary");
+  add("", "added.md", "A");
+  add("deleted.markdown", "", "D");
+  add("long.md", "long.md", "M", "full", "x".repeat(17000) + "\n");
+  const index = Buffer.from(JSON.stringify({ scope: { title: "Work" }, files })).toString("base64");
+  const { page, root } = setup(t, index, records);
+  const [toggle] = root.byClass("ribbon-rendered");
+  const [picker] = root.byTag("select");
+  const select = (i) => {
+    picker.value = String(i);
+    picker.fire("change");
+    return page.ready;
+  };
+  assert.equal((await page.ready).rendered, true);
+  assert.equal(toggle.getAttribute("aria-label"), "Rendered");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(root.byClass("gr-md-h1").length, 2);
+  for (const i of [1, 2, 3, 4]) {
+    const viewer = await select(i);
+    assert.ok(toggle.hidden);
+    assert.ok(!viewer?.rendered);
+  }
+  for (const i of [5, 6]) {
+    assert.equal((await select(i)).rendered, true);
+    assert.ok(!toggle.hidden);
+  }
+  const large = await select(7);
+  assert.ok(large.renderError);
+  assert.equal(large.rendered, false);
+  assert.ok(toggle.disabled);
+  assert.ok(root.textContent.includes(large.renderError));
+  assert.equal((await select(0)).rendered, true);
+  assert.ok(!toggle.disabled);
+  assert.ok(!root.textContent.includes(large.renderError));
 });
 
 test("the first file opens and one picker can visit every file", async (t) => {

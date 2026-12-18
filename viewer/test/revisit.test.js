@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { mount } from "../viewer.js";
+import { reportMarkdown } from "../../internal/report/markdown.js";
 import { createReview } from "../../internal/report/comments.js";
 import { startReport } from "../../internal/report/page.js";
 import { fakeDom } from "./fake-dom.js";
@@ -14,7 +15,7 @@ const binaries = [
   { oldName: "p.png", newName: "p.png", kind: "image", changes: 1, binary: { old: side, new: side } },
 ];
 
-async function setup(t, extra = []) {
+async function setup(t, extra = [], markdown = false) {
   const env = fakeDom();
   const { doc } = env;
   const root = env.container();
@@ -24,6 +25,10 @@ async function setup(t, extra = []) {
       { oldStart: 79, newStart: 79, oldCount: 1, newCount: 2, original: "line", edits: [[0, 1, "first\nend"]] },
     ] },
   ];
+  if (markdown) {
+    records[0] = { oldName: "old.md", newName: "new.md", original: "# Heading\n**removed**\r\n_context_\n", edits: [[1, 1, ""]] };
+    records[1].oldName = records[1].newName = "huge.md";
+  }
   const files = records.map(({ oldName, newName, excerpts }, ordinal) => ({
     oldName, newName, ordinal, kind: excerpts ? "excerpt" : "full", changes: 1, status: ordinal ? "M" : "R",
   }));
@@ -37,7 +42,7 @@ async function setup(t, extra = []) {
   const review = createReview();
   const page = startReport(doc, (area, record, options) => {
     area.clientWidth = 1000;
-    return mount(area, record, options);
+    return mount(area, record, { ...options, formatter: reportMarkdown });
   }, review, null, { filesOpen: false });
   t.after(() => {
     page.dispose();
@@ -74,6 +79,30 @@ async function setup(t, extra = []) {
   await page.ready;
   return { env, page, review, root, all, get, type, add, choose, file, encoded };
 }
+
+test("a Markdown range survives unloading, source switches and a draft in Unified", async (t) => {
+  const { page, get, type, add, choose, file, review } = await setup(t, [], true);
+  assert.ok((await page.ready).rendered);
+  await add("old", 2, "Keep this", 3);
+  assert.equal(review.list()[0].excerpt, "**removed**\r\n_context_\n");
+  await file(1);
+  assert.ok(get("rendered").hidden);
+  choose(0);
+  const viewer = await page.ready;
+  assert.ok(viewer.rendered);
+  assert.ok(get("range", viewer.lineAt("old", 3)));
+  get("rendered").click();
+  get("unified").click();
+  assert.ok(get("marker", viewer.lineAt("old", 2)));
+  choose(0, "edit");
+  type("Updated note");
+  get("rendered").click();
+  assert.ok(viewer.rendered);
+  assert.equal(get("draft").value, "Updated note");
+  get("save").click();
+  assert.equal(review.list()[0].excerpt, "**removed**\r\n_context_\n");
+  assert.equal(review.list()[0].text, "Updated note");
+});
 
 test("the count and compact list keep duplicates separate and use text for comments and paths", async (t) => {
   const { add, get, all, root, env, page } = await setup(t);
