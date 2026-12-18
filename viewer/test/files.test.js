@@ -195,6 +195,254 @@ test("middle truncation preserves distinct endings for similar test files", asyn
   assert.equal(new Set(endings).size, names.length);
 });
 
+test("the Files separator adjusts by keyboard, clamps to the workspace and remembers the chosen width", async (t) => {
+  const { get, toggle, env, selected } = await setup(t, [{}, {}]);
+  const divider = get("divider");
+  const workspace = get("workspace");
+  const key = (key, shiftKey = false) => divider.fire("keydown", { key, shiftKey }).defaultPrevented;
+  const width = (pixels) => {
+    assert.equal(divider.getAttribute("aria-valuenow"), String(pixels));
+    assert.equal(divider.getAttribute("aria-valuetext"), pixels + " pixels");
+    assert.equal(workspace.style["--ribbon-tree-width"], pixels + "px");
+  };
+  assert.equal(divider.getAttribute("role"), "separator");
+  assert.equal(divider.getAttribute("tabindex"), "0");
+  assert.equal(divider.getAttribute("aria-orientation"), "vertical");
+  assert.equal(divider.getAttribute("aria-controls"), get("tree").getAttribute("id"));
+  assert.equal(divider.getAttribute("aria-valuemin"), "164");
+  assert.equal(divider.getAttribute("aria-valuemax"), "460");
+  width(225);
+  assert.ok(key("ArrowRight"));
+  width(233);
+  assert.ok(key("ArrowLeft", true));
+  width(201);
+  assert.ok(!key("ArrowUp"));
+  key("Home");
+  key("ArrowLeft");
+  width(164);
+  workspace.clientWidth = 1600;
+  env.win.fire("resize");
+  key("End");
+  width(520);
+  workspace.clientWidth = 800;
+  env.win.fire("resize");
+  width(368);
+  assert.equal(divider.getAttribute("aria-valuemax"), "368");
+  env.win.matchMedia = () => ({ matches: true });
+  env.win.fire("resize");
+  assert.ok(divider.hidden);
+  env.win.matchMedia = () => ({ matches: false });
+  workspace.clientWidth = 1600;
+  env.win.fire("resize");
+  width(520);
+  await toggle();
+  assert.ok(divider.hidden);
+  await toggle();
+  assert.equal(divider.hidden, false);
+  width(520);
+  assert.equal(selected(), 0);
+});
+
+test("stacking and unstacking Files retains the current file and keeps its row in the shorter tree", async (t) => {
+  const { get, all, env, page, selected } = await setup(t, [{}, {}, {}, {}]);
+  const tree = get("tree");
+  tree.scrollTop = 0;
+  const leaf = all("leaf")[2];
+  leaf.click();
+  await page.ready;
+  env.flush();
+  let stacked = true;
+  env.win.matchMedia = () => ({ matches: stacked });
+  const layout = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    const above = get("workspace").hasClass("ribbon-stacked");
+    if (node === tree) return { top: 50, height: above ? 56 : 250, bottom: above ? 106 : 300 };
+    if (node === leaf) return { top: 106 - tree.scrollTop, bottom: 134 - tree.scrollTop, height: 28 };
+    const box = layout(node);
+    if (above && box && node.closest(".ribbon-section")) return { ...box, top: box.top + 56, bottom: box.bottom + 56 };
+    return box;
+  };
+  env.win.fire("resize");
+  env.resize(tree, 390);
+  env.flush();
+  env.flush();
+  assert.equal(leaf.getBoundingClientRect().bottom, tree.getBoundingClientRect().bottom);
+  stacked = false;
+  env.win.fire("resize");
+  env.resize(tree, 225);
+  env.win.scrollBy(0, -3); // Reflow can round several section heights.
+  env.flush();
+  env.flush();
+  env.flush();
+  assert.equal(selected(), 2);
+  assert.equal(all("section")[2].getBoundingClientRect().top, 50);
+});
+
+test("resizing the tree leaves the names under inspection in place until its height changes", async (t) => {
+  const { get, env } = await setup(t, [{}]);
+  const tree = get("tree");
+  const layout = env.doc.rectOf;
+  let height = 250;
+  env.doc.rectOf = (node) => {
+    if (node === tree) return { top: 50, height, bottom: 50 + height };
+    if (node.hasClass("ribbon-leaf")) return { top: 50 - tree.scrollTop, bottom: 78 - tree.scrollTop, height: 28 };
+    return layout(node);
+  };
+  tree.scrollTop = 0;
+  env.resize(tree, 225);
+  tree.scrollTop = 510;
+  get("divider").fire("keydown", { key: "ArrowRight" });
+  env.resize(tree, 233);
+  env.flush();
+  env.flush();
+  assert.equal(tree.scrollTop, 510);
+  height = 80;
+  env.resize(tree, 233);
+  assert.equal(tree.scrollTop, 0);
+});
+
+test("stacking and unstacking Files restores the source line after the preceding lines wrap", async (t) => {
+  const { get, env, mounted, heights } = await setup(t, [{ changes: 4 }]);
+  const { area, viewer } = mounted.get(0);
+  const workspace = get("workspace");
+  let stacked = false;
+  heights[0] = 2200;
+  env.flush();
+  env.win.matchMedia = () => ({ matches: stacked });
+  const layout = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    const box = layout(node);
+    if (!node.hasClass("gr-line") && !node.hasClass("gr-urow")) return box;
+    const height = workspace.hasClass("ribbon-stacked") ? 60 : 20;
+    const top = 80 - env.win.scrollY + node.parent.children.indexOf(node) * height;
+    return { top, bottom: top + height, height };
+  };
+  viewer.activate(2);
+  const point = { side: "new", line: 17, offset: 0 };
+  assert.ok(viewer.restore(point));
+  for (const width of [680, 1230]) {
+    stacked = width === 680;
+    workspace.clientWidth = width;
+    env.win.fire("resize");
+    env.resize(area, stacked ? width : width - 225);
+    env.flush();
+    env.flush();
+    env.flush();
+    assert.equal(viewer.view, stacked ? "unified" : "split");
+    assert.deepEqual(viewer.anchor(), point);
+  }
+});
+
+test("a height-only resize while scrolling the stacked view still follows the next file", async (t) => {
+  const { env, selected } = await setup(t, [{}, {}, {}]);
+  env.win.matchMedia = () => ({ matches: true });
+  env.win.fire("resize");
+  env.flush();
+  env.flush();
+  env.win.innerHeight += 40;
+  env.win.fire("resize");
+  env.win.scrollBy(0, 185 - env.win.scrollY);
+  env.flush();
+  assert.equal(selected(), 1);
+});
+
+test("double-click and Enter fit visible names, then restore the manual width", async (t) => {
+  const { get, env, toggle } = await setup(t, [{ newName: "short.ts" }, { newName: "dir/long-name.test.ts" }]);
+  const divider = get("divider");
+  const width = () => Number(divider.getAttribute("aria-valuenow"));
+  const layout = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    if (node.hasClass("ribbon-tree")) return { width: width(), top: 0, bottom: 300 };
+    if (node.hasClass("ribbon-paths")) {
+      if (!node.hasClass("ribbon-measure")) return { width: width() - 13 };
+      return { width: get("branch").hidden ? 90 : 300.5 };
+    }
+    return layout(node);
+  };
+  divider.fire("keydown", { key: "ArrowRight" });
+  divider.fire("dblclick");
+  assert.equal(width(), 314);
+  get("folder").click();
+  assert.equal(width(), 164);
+  get("folder").click();
+  assert.equal(width(), 314);
+  await toggle();
+  await toggle();
+  assert.equal(width(), 314);
+  assert.ok(divider.fire("keydown", { key: "Enter" }).defaultPrevented);
+  assert.equal(width(), 233);
+  divider.fire("keydown", { key: " " });
+  assert.equal(width(), 314);
+  divider.fire("dblclick");
+  assert.equal(width(), 233);
+});
+
+test("dragging captures only the primary pointer and releases it on cancel, loss and disposal", async (t) => {
+  const { get, env, page } = await setup(t, [{}]);
+  const divider = get("divider");
+  let captured;
+  divider.setPointerCapture = (id) => { captured = id; };
+  divider.releasePointerCapture = (id) => { assert.equal(id, captured); captured = undefined; };
+  divider.hasPointerCapture = (id) => id === captured;
+  const pointer = (type, x, id = 1, button = 0) => divider.fire(type, { pointerId: id, clientX: x, button });
+  const width = () => Number(divider.getAttribute("aria-valuenow"));
+  pointer("pointerdown", 225, 1, 2);
+  assert.equal(captured, undefined);
+  pointer("pointerdown", 227);
+  assert.equal(captured, 1);
+  pointer("pointermove", 300, 2);
+  pointer("pointermove", 228);
+  assert.equal(width(), 225);
+  pointer("pointermove", 310);
+  assert.equal(width(), 308);
+  pointer("pointermove", 1000);
+  assert.equal(width(), 460);
+  pointer("pointercancel", 1000);
+  assert.equal(captured, undefined);
+  pointer("pointermove", 150);
+  assert.equal(width(), 460);
+  pointer("pointerdown", 460);
+  pointer("pointermove", 100);
+  assert.equal(width(), 164);
+  captured = undefined;
+  pointer("lostpointercapture", 100);
+  pointer("pointermove", 450);
+  assert.equal(width(), 164);
+  pointer("pointerdown", 164);
+  page.dispose();
+  assert.equal(captured, undefined);
+  assert.deepEqual([divider.listenerCount(), env.win.listenerCount(), env.frames.size, env.live().length], [0, 0, 0, 0]);
+});
+
+test("resizing Files preserves a wrapped line through reflow and automatic view switches", async (t) => {
+  const { env, get, mounted, selected, heights } = await setup(t, [{ changes: 4 }]);
+  const { area, viewer } = mounted.get(0);
+  const divider = get("divider");
+  heights[0] = 1200;
+  env.flush();
+  const layout = env.doc.rectOf;
+  env.doc.rectOf = (node) => {
+    const box = layout(node);
+    if (!node.hasClass("gr-line") && !node.hasClass("gr-urow")) return box;
+    const extra = Number(divider.getAttribute("aria-valuenow")) - 225;
+    return { ...box, top: box.top + extra, bottom: box.bottom + extra };
+  };
+  viewer.activate(2);
+  assert.ok(viewer.restore({ side: "new", line: 17, offset: 0 }));
+  const point = viewer.anchor();
+  for (const [key, width, view] of [["ArrowRight", 742, "split"], ["End", 515, "unified"], ["Home", 811, "split"]]) {
+    divider.fire("keydown", { key });
+    env.resize(area, width);
+    env.flush();
+    env.flush();
+    env.flush();
+    assert.equal(viewer.view, view);
+    assert.deepEqual(viewer.anchor(), point);
+    assert.equal(viewer.active, 2);
+    assert.equal(selected(), 0);
+  }
+});
+
 test("scroll selects the top section without jumping, mounts neighbors and releases distant files", async (t) => {
   const { env, page, selected, mounted, all, get, reads, jumps, key, waitFor } =
     await setup(t, [...Array(24).fill({ changes: 2 }), summary]);

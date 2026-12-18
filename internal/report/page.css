@@ -87,14 +87,14 @@ body { margin: 0; }
 .ribbon-comparison > p[role="status"] { color: var(--muted); }
 
 /* The document scrolls through the comparisons. Only the file tree has its own scrollbar. */
-.ribbon-file[hidden], .ribbon-tree[hidden] { display: none; }
+.ribbon-file[hidden], .ribbon-tree[hidden], .ribbon-divider[hidden] { display: none; }
 .ribbon-header .ribbon-files { gap: 6px; padding-inline: 8px; border: 1px solid var(--border); }
 .ribbon-files svg { width: 16px; }
 .ribbon-file-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 .ribbon-header .ribbon-files[aria-expanded="true"] { color: var(--focus); border-color: currentColor; background: var(--paper); }
 .ribbon-browsing {
   display: grid;
-  grid-template-columns: 225px minmax(0, 1fr);
+  grid-template-columns: var(--ribbon-tree-width, 225px) 0 minmax(0, 1fr);
   align-items: start;
   isolation: isolate;
   overflow-anchor: none;
@@ -127,6 +127,35 @@ body { margin: 0; }
   text-align: left;
 }
 .ribbon-tree button:hover { background: var(--bar); }
+.ribbon-paths.ribbon-measure, .ribbon-measure button { width: max-content; }
+.ribbon-measure .ribbon-basename { flex: none; }
+.ribbon-measure .ribbon-ending { max-width: none; }
+.ribbon-divider {
+  position: sticky;
+  top: var(--ribbon-header-height);
+  z-index: 3;
+  width: 11px;
+  margin-left: -6px;
+  height: calc(100dvh - var(--ribbon-header-height));
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.ribbon-divider::before {
+  content: "";
+  width: 3px;
+  height: 38px;
+  border: 1px solid var(--paper);
+  border-radius: 4px;
+  background: var(--border);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.ribbon-divider:is(:hover, :focus-visible, .ribbon-dragging) {
+  background: linear-gradient(var(--focus), var(--focus)) center / 3px 100% no-repeat;
+}
+.ribbon-divider:is(:hover, :focus-visible, .ribbon-dragging)::before { background: var(--focus); border-color: var(--focus); }
 .ribbon-tree button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .ribbon-tree svg, .ribbon-section-head .ribbon-file-comment svg {
   flex: none;
@@ -211,16 +240,17 @@ body { margin: 0; }
 .ribbon-body > p[role="status"] { color: var(--muted); }
 .ribbon-body > p + p { padding-top: 0; }
 
+.ribbon-stacked { display: block; }
+.ribbon-stacked .ribbon-tree { height: min(20dvh, 150px); border-right: none; border-bottom: 1px solid var(--border); }
+.ribbon-stacked .ribbon-section-head { gap: 3px 8px; padding-inline: 10px; }
+.ribbon-stacked .ribbon-section-head .ribbon-path { flex-basis: 110px; }
 @media (max-width: 700px) {
-  .ribbon-browsing { display: block; }
-  .ribbon-tree { height: min(20dvh, 150px); border-right: none; border-bottom: 1px solid var(--border); }
-  .ribbon-section-head { gap: 3px 8px; padding-inline: 10px; }
-  .ribbon-section-head .ribbon-path { flex-basis: 110px; }
   .ribbon-header .ribbon-files { gap: 4px; padding-inline: 5px; }
 }
 
 @media (pointer: coarse) {
   .ribbon-tree button, .ribbon-section-head .ribbon-file-comment { min-height: 40px; }
+  .ribbon-divider { width: 23px; margin-left: -12px; }
 }
 
 @media (forced-colors: active) {

@@ -380,7 +380,17 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   tree.setAttribute("id", "ribbon-tree");
   tree.setAttribute("aria-label", "Changed files");
   tree.hidden = true;
-  workspace.append(tree, area);
+  const paths = element("div", "paths");
+  tree.append(paths);
+  const divider = element("div", "divider");
+  divider.setAttribute("role", "separator");
+  divider.setAttribute("tabindex", "0");
+  divider.setAttribute("aria-orientation", "vertical");
+  divider.setAttribute("aria-controls", "ribbon-tree");
+  divider.setAttribute("aria-label", "Files width");
+  divider.setAttribute("title", "Drag to resize Files. Double-click or press Enter to fit or restore.");
+  divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space");
+  workspace.append(tree, divider, area);
   root.replaceChildren(header, workspace);
 
   function button(label, name, d) {
@@ -444,8 +454,10 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         folder.append(icon("M1 5q0-2 2-2h5l2 2h7q2 0 2 2v8q0 2-2 2H3q-2 0-2-2Z"), basename(characters(name)));
         const group = element("div", "branch");
         function expand(open) {
+          const changed = group.hidden === open;
           group.hidden = !open;
           folder.setAttribute("aria-expanded", String(open));
+          if (changed && fitting) sizeTree();
         }
         expand(true);
         listen(folder, "click", () => expand(group.hidden));
@@ -453,15 +465,124 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         branch(group, items, [...ancestors, expand]);
       }
     }
-    branch(tree, entries, []);
+    branch(paths, entries, []);
+  }
+
+  const minimum = 164;
+  let manualWidth = 225;
+  let treeWidth;
+  let workspaceWidth;
+  let fitting = false;
+  let drag;
+  let reflow;
+  divider.setAttribute("aria-valuemin", String(minimum));
+
+  function fitWidth() {
+    // Measure the whole visible tree once, including indentation, icons and status.
+    const extra = tree.getBoundingClientRect().width - paths.getBoundingClientRect().width;
+    paths.classList.add("ribbon-measure");
+    const width = Math.ceil(paths.getBoundingClientRect().width + extra);
+    paths.classList.remove("ribbon-measure");
+    return width;
+  }
+
+  function cancelReflow() {
+    if (reflow) win.cancelAnimationFrame(reflow.frame);
+    reflow = null;
+  }
+
+  // The viewers observe their new widths after layout and can switch between
+  // Split and Unified before the next frame. Keep the same file until then.
+  function waitForLayout() {
+    if (reflow) win.cancelAnimationFrame(reflow.frame);
+    else reflow = { anchor: drag?.anchor ?? handle?.anchor() };
+    reflow.frame = win.requestAnimationFrame(() => {
+      reflow.frame = win.requestAnimationFrame(restoreReadingLine);
+    });
+  }
+
+  function restoreReadingLine() {
+    const { anchor } = reflow;
+    measureHeader();
+    compensate();
+    if (anchor) handle.restore(anchor);
+    rememberChange();
+    reflow = null;
+    pin();
+  }
+
+  function sizeTree(width) {
+    const available = workspace.clientWidth || root.clientWidth;
+    const stacked = win.matchMedia("(max-width: 700px)").matches;
+    if (browsing && workspaceWidth && !destination && (available !== workspaceWidth || stacked !== divider.hidden)) {
+      // The window already has its new width. Read the line with the old
+      // wrapping and tree position before applying the new layout.
+      workspace.style.width = workspaceWidth + "px";
+      waitForLayout();
+      workspace.style.width = "";
+    }
+    workspaceWidth = browsing ? available : 0;
+    workspace.classList.toggle("ribbon-stacked", browsing && stacked);
+    divider.hidden = !browsing || stacked;
+    if (divider.hidden) {
+      endDrag();
+      return;
+    }
+    const maximum = Math.max(minimum, Math.min(520, Math.floor(available * .46)));
+    const clamp = (n) => Math.max(minimum, Math.min(maximum, Math.round(n)));
+    if (width !== undefined) {
+      manualWidth = clamp(width);
+      fitting = false;
+    }
+    const next = clamp(fitting ? fitWidth() : manualWidth);
+    divider.setAttribute("aria-valuemax", String(maximum));
+    if (next === treeWidth) return;
+    if (handle && !destination && live.get(selected)?.text === handle) waitForLayout();
+    treeWidth = next;
+    workspace.style.setProperty("--ribbon-tree-width", next + "px");
+    divider.setAttribute("aria-valuenow", String(next));
+    divider.setAttribute("aria-valuetext", next + " pixels");
+  }
+
+  function toggleFit() {
+    if (divider.hidden || review.draft) return;
+    fitting = !fitting;
+    sizeTree();
+  }
+
+  function adjustTree(event) {
+    if (divider.hidden || review.draft || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    const step = event.shiftKey ? 32 : 8;
+    switch (event.key) {
+      case "ArrowLeft": sizeTree(treeWidth - step); break;
+      case "ArrowRight": sizeTree(treeWidth + step); break;
+      case "Home": sizeTree(minimum); break;
+      case "End": sizeTree(520); break;
+      case "Enter": case " ": if (!event.repeat) toggleFit(); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  function endDrag(event) {
+    if (!drag || event && event.pointerId !== drag.id) return;
+    const { id } = drag;
+    drag = null;
+    divider.classList.remove("ribbon-dragging");
+    if (divider.hasPointerCapture(id)) divider.releasePointerCapture(id);
   }
 
   function showLeaf(index) {
     const { leaf, ancestors } = leaves[index];
     for (const expand of ancestors) expand(true);
     leaf.setAttribute("aria-current", "true");
+    scrollLeaf(leaf);
+  }
+
+  function scrollLeaf(leaf) {
     const box = tree.getBoundingClientRect();
     const row = leaf.getBoundingClientRect();
+    if (!row.height) return;
     if (row.top < box.top) tree.scrollTop += row.top - box.top;
     else if (row.bottom > box.bottom) tree.scrollTop += row.bottom - box.bottom;
   }
@@ -645,7 +766,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
     });
     entry.ready = entry.loader.loadFile(info, {
-      view: wantedView, controls: false, keys: false, trackScroll: true, host: entry.slot, ownsScroll,
+      view: wantedView, controls: false, keys: false, trackScroll: true, host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
       fold: node && { expanded: expanded.get(index) },
       stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
       onViewChange(view, canSplit) {
@@ -654,7 +775,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         if (ownsScroll()) showView(view, canSplit);
       },
       onActiveChange(change) {
-        if (ownsScroll() && !destination) showChange(change);
+        if (ownsScroll() && !destination && !reflow) showChange(change);
       },
       lineActionLabel: "Add comment",
       onLineAction(ranges) {
@@ -710,7 +831,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     frame = undefined;
     if (disposed || !browsing) return;
     compensate();
-    if (lastScroll !== win.scrollY && !review.draft) {
+    if (lastScroll !== win.scrollY && !review.draft && !reflow) {
       // A resize can round several section heights to fractional pixels.
       // Keep the current header until a sliver of the previous file is visible.
       const index = fileAt(inset + 0.5);
@@ -726,6 +847,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   function clearWindow() {
+    endDrag();
+    cancelReflow();
     for (const entry of live.values()) release(entry);
     observer?.disconnect();
     if (frame !== undefined) win.cancelAnimationFrame(frame);
@@ -736,7 +859,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   function toggleFiles() {
     if (review.draft) return;
-    const anchor = handle?.anchor() ?? destination?.anchor;
+    const anchor = reflow?.anchor ?? handle?.anchor() ?? destination?.anchor;
     const first = !browsing && !highlighted && anchor && handle?.lineAt(anchor.side, 1)?.getBoundingClientRect();
     const atFirst = first && first.top >= header.getBoundingClientRect().height - 1 && first.top < win.innerHeight;
     const box = live.get(selected)?.body.getBoundingClientRect();
@@ -764,15 +887,22 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         area.append(node);
         return node;
       });
-      observer = new ResizeObserver(() => {
+      let treeHeight = tree.getBoundingClientRect().height;
+      observer = new ResizeObserver((entries) => {
         if (disposed || !browsing) return;
         measureHeader();
+        if (entries.some((entry) => entry.target === tree)) {
+          const height = tree.getBoundingClientRect().height;
+          if (height !== treeHeight) scrollLeaf(leaves[selected].leaf);
+          treeHeight = height;
+        }
         compensate();
         schedule();
       });
       observer.observe(header);
       observer.observe(tree);
     }
+    sizeTree();
   }
 
   // Centering a line near the start of a short file can put the previous
@@ -790,6 +920,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   // Scroll and controls inside a neighbor can make it current without any jump.
   function follow(index, target = null) {
+    cancelReflow();
     const info = files[index];
     const id = ++request;
     const former = live.get(selected);
@@ -876,6 +1007,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   function step(direction) {
+    cancelReflow();
     pendingVisit = null;
     const target = active + direction;
     if (active >= 0 && target >= 0 && target < files[selected].changes) {
@@ -996,7 +1128,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     comments.disabled = !!review.draft;
     save.disabled = !review.draft?.text.trim();
     if (picker.disabled !== !!review.draft) {
-      picker.disabled = filesButton.disabled = tree.inert = !!review.draft;
+      picker.disabled = filesButton.disabled = tree.inert = divider.inert = !!review.draft;
+      if (review.draft) endDrag();
       for (const entry of live.values()) {
         if (entry.node) entry.node.inert = !!review.draft && entry.index !== selected;
         if (entry.comment) entry.comment.disabled = !!review.draft;
@@ -1205,6 +1338,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   function revealComment({ comment, edit }) {
+    cancelReflow();
     const { id, side, first } = comment;
     if (comment.file) {
       if (edit && review.edit(id)) {
@@ -1363,7 +1497,26 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   click(filesButton, toggleFiles);
   listen(win, "scroll", schedule);
-  listen(win, "resize", schedule);
+  listen(win, "resize", () => {
+    sizeTree();
+    schedule();
+  });
+  listen(divider, "keydown", adjustTree);
+  listen(divider, "dblclick", toggleFit);
+  listen(divider, "pointerdown", (event) => {
+    if (divider.hidden || review.draft || drag || event.button !== 0 || event.isPrimary === false) return;
+    drag = { id: event.pointerId, x: event.clientX, width: treeWidth, anchor: reflow?.anchor ?? handle?.anchor() };
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add("ribbon-dragging");
+  });
+  listen(divider, "pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const delta = event.clientX - drag.x;
+    if (!drag.moved && Math.abs(delta) < 3) return;
+    drag.moved = true;
+    sizeTree(drag.width + delta);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(divider, type, endDrag);
   function imageControl(event) {
     if (!browsing || review.draft || !event.target.closest(".ribbon-slot")) return;
     const node = event.target.closest(".ribbon-section");
