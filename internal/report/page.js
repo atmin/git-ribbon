@@ -209,6 +209,45 @@ function fileLabel(info) {
   return info.oldName === info.newName ? info.newName : `${info.newName} (was ${info.oldName})`;
 }
 
+// Only fixed SVG paths reach the icon. A test directory can also contain documentation and fixtures.
+function fileIcon(path) {
+  // DisplayPath quotes paths with tabs, quotes or other escaped characters.
+  if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
+  if (/\.json$/i.test(path)) return ["json", "M7 2C2 2 7 10 2 10c5 0 0 8 5 8M13 2c5 0 0 8 5 8-5 0 0 8-5 8"];
+  if (/\.(md|markdown)$/i.test(path)) return ["markdown", "M1 4h18v12H1zM4 13V7l3 3 3-3v6M15 7v6m-2-2 2 2 2-2"];
+  if (!/\.([cm]?[jt]sx?|go|rs|py|rb|sh|bash|zsh|html?|css|sql|java|c|cpp|h|hpp|cs|swift|kt|php)$/i.test(path)) {
+    return ["file", "M5 2h7l4 4v12H5zM12 2v5h4"];
+  }
+  if (/(^|\/)(tests?|__tests__)\/|(^|[./_-])(test|spec)[._-]/i.test(path)) {
+    return ["test", "M7 2h6M8 2v6L3 16q-1 2 1 2h12q2 0 1-2l-5-8V2M6 13h8"];
+  }
+  if (/\.[cm]?[jt]sx?$/i.test(path)) {
+    const letter = /\.[cm]?tsx?$/i.test(path) ? "M1 5h7M4.5 5v10" : "M8 5v7c0 3-4 4-6 1";
+    return ["source", letter + "M18 6c-3-2-7-1-7 1.5s7 2 7 5-4 3.5-7 1.5"];
+  }
+  return ["source", "M6 5l-5 5 5 5m8-10 5 5-5 5M12 3 8 17"];
+}
+
+// Sort a copy by reversed name. Each file shares its longest suffix with one
+// of its neighbors. Prefer the end that needs fewer characters to distinguish the pair.
+function distinguishEndings(entries) {
+  const files = entries.filter((entry) => entry.info);
+  for (const file of files) file.reversed = file.chars.slice().reverse().join("");
+  files.sort((a, b) => a.reversed < b.reversed ? -1 : a.reversed > b.reversed ? 1 : 0);
+  for (let i = 1; i < files.length; i++) {
+    const a = files[i - 1];
+    const b = files[i];
+    let shared = 0;
+    while (shared < a.chars.length && a.chars.at(-1 - shared) === b.chars.at(-1 - shared)) shared++;
+    let prefix = 0;
+    while (prefix < a.chars.length && a.chars[prefix] === b.chars[prefix]) prefix++;
+    // Allow eight characters for a file ending or at least three for the visible prefix.
+    if (prefix + 8 < shared + 3) continue;
+    a.keep = Math.max(a.keep || 0, shared + 3);
+    b.keep = Math.max(b.keep || 0, shared + 3);
+  }
+}
+
 function modeLabel(info) {
   if (info.status === "A") return `Mode ${info.newMode}`;
   if (info.status === "D") return `Mode ${info.oldMode}`;
@@ -358,6 +397,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   const leaves = [];
   function buildTree() {
     const entries = [];
+    const segmenter = Intl.Segmenter && new Intl.Segmenter();
+    const characters = (name) => segmenter ? Array.from(segmenter.segment(name), (part) => part.segment) : [name];
     for (const info of files) {
       const parts = info.newName.split("/");
       const name = parts.pop();
@@ -367,17 +408,29 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         if (!last?.items || last.name !== part) items.push({ name: part, items: [] });
         items = items.at(-1).items;
       }
-      items.push({ name, info });
+      items.push({ name, info, chars: characters(name) });
+    }
+
+    // Let flexbox shorten the stem as the tree narrows. Keep the full text for
+    // copying and for measuring the width that would show every visible name.
+    function basename(chars, keep = 0) {
+      const split = Math.max(5, chars.length - Math.max(8, keep));
+      const label = element("span", "basename");
+      label.append(element("span", "stem", chars.slice(0, split).join("")), element("span", "ending", chars.slice(split).join("")));
+      return label;
     }
 
     function branch(parent, entries, ancestors) {
-      for (let { name, items, info } of entries) {
+      distinguishEndings(entries);
+      for (let { name, items, info, chars, keep } of entries) {
         if (info) {
           const label = fileLabel(info) + " · " + statusNames[info.status];
-          const leaf = button(label, "leaf", "M5 2h7l4 4v12H5zM12 2v5h4");
+          const [type, shape] = fileIcon(info.newName);
+          const leaf = button(label, "leaf", shape);
+          leaf.setAttribute("data-type", type);
           const code = element("span", "code", info.status);
           code.setAttribute("data-status", info.status);
-          leaf.append(element("span", "basename", name), code);
+          leaf.append(basename(chars, keep), code);
           click(leaf, () => selectFile(info.ordinal));
           leaves[info.ordinal] = { leaf, ancestors };
           parent.append(leaf);
@@ -388,7 +441,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
           items = items[0].items;
         }
         const folder = button(name, "folder", "m6 3 7 7-7 7");
-        folder.append(icon("M2 5h6l2 2h8v10H2z"), element("span", "basename", name));
+        folder.append(icon("M1 5q0-2 2-2h5l2 2h7q2 0 2 2v8q0 2-2 2H3q-2 0-2-2Z"), basename(characters(name)));
         const group = element("div", "branch");
         function expand(open) {
           group.hidden = !open;

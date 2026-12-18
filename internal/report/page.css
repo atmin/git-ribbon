@@ -7,6 +7,8 @@
   --border: #dfded6;
   --focus: #2f5f9e;
   --comment: #754395;
+  --json: #9e6413;
+  --markdown: #106d75;
   --added: #236b42;
   --removed: #a64239;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -24,6 +26,8 @@
     --border: #41433e;
     --focus: #8fb4e8;
     --comment: #d7adf7;
+    --json: #ecbb79;
+    --markdown: #8bcbd9;
     --added: #8cddaa;
     --removed: #ffa59a;
   }
@@ -135,11 +139,18 @@ body { margin: 0; }
   fill: none;
 }
 .ribbon-tree svg { color: var(--muted); }
-.ribbon-tree .ribbon-folder { font-weight: 500; }
+.ribbon-tree .ribbon-folder { font-weight: 600; }
 .ribbon-folder svg:first-child { width: 13px; stroke-width: 2; }
 .ribbon-folder[aria-expanded="true"] svg:first-child { transform: rotate(90deg); }
+.ribbon-folder svg + svg { fill: var(--focus); stroke: none; opacity: .8; }
+.ribbon-leaf[data-type="source"] svg { color: var(--focus); stroke-width: 2; }
+.ribbon-leaf[data-type="test"] svg { color: var(--comment); }
+.ribbon-leaf[data-type="json"] svg { color: var(--json); stroke-width: 2; }
+.ribbon-leaf[data-type="markdown"] svg { color: var(--markdown); }
 .ribbon-branch { margin-left: 10px; padding-left: 5px; border-left: 1px solid var(--border); }
-.ribbon-basename { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.ribbon-basename { display: flex; flex: 1; min-width: 0; white-space: pre; }
+.ribbon-stem { overflow: hidden; text-overflow: ellipsis; }
+.ribbon-ending { display: flex; justify-content: flex-end; flex: none; max-width: max(50%, 100% - 4ch); overflow: hidden; }
 .ribbon-code { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--muted); }
 .ribbon-code[data-status="A"] { color: var(--added); }
 .ribbon-code[data-status="D"] { color: var(--removed); }

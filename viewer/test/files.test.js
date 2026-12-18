@@ -125,6 +125,76 @@ test("Files starts with a compact tree in review order and Escape keeps the curr
   assert.equal(root.byClass("gr-viewer").length, 1);
 });
 
+test("the tree marks folders, sources, tests, JSON, Markdown and unknown files without changing labels or order", async (t) => {
+  const files = [
+    { newName: "src/http/client.ts", status: "A" },
+    { newName: "src/http/client.spec.js" },
+    { newName: "src/http/client_test.go", status: "D" },
+    { newName: "src/http/settings.JSON" },
+    { newName: "src/http/README.md", status: "R", oldName: "guide.md" },
+    { newName: "src/http/<img>.unknown" },
+    { newName: "src/http/main.go" },
+    { newName: "test/client.js" },
+  ];
+  const { get, all, root } = await setup(t, files);
+  const leaves = all("leaf");
+  assert.equal(get("folder").textContent, "src/http");
+  assert.equal(get("folder").byTag("svg").length, 2);
+  assert.ok(get("folder").byTag("svg").every((svg) => svg.getAttribute("aria-hidden") === "true"));
+  assert.deepEqual(leaves.map((leaf) => leaf.getAttribute("data-type")),
+    ["source", "test", "test", "json", "markdown", "file", "source", "test"]);
+  const shapes = leaves.map((leaf) => leaf.byTag("path")[0].getAttribute("d"));
+  assert.equal(new Set(shapes.slice(0, 6)).size, 5);
+  assert.deepEqual(all("code").map((node) => node.textContent), ["A", "M", "D", "M", "R", "M", "M", "M"]);
+  for (const [i, leaf] of leaves.entries()) {
+    assert.equal(leaf.byTag("svg")[0].getAttribute("aria-hidden"), "true");
+    assert.equal(get("basename", leaf).textContent, files[i].newName.split("/").at(-1));
+    assert.equal(leaf.getAttribute("aria-label"), leaf.getAttribute("title"));
+    assert.ok(leaf.getAttribute("title").startsWith(files[i].newName));
+  }
+  assert.equal(leaves[4].getAttribute("title"), "src/http/README.md (was guide.md) · Renamed");
+  assert.equal(root.byTag("img").length, 0);
+});
+
+test("the tree classifies quoted paths and keeps combining marks with their letters", async (t) => {
+  const quoted = '"dir/file\\tname.test.ts"';
+  const { get, all } = await setup(t, [{ newName: quoted }, { newName: "caffe\u0301file.js" }]);
+  const [testFile, source] = all("leaf");
+  assert.equal(testFile.getAttribute("data-type"), "test");
+  assert.equal(testFile.getAttribute("title"), quoted + " · Modified");
+  assert.equal(get("basename", source).textContent, "caffe\u0301file.js");
+  assert.ok(get("stem", source).textContent.includes("e\u0301"));
+});
+
+test("a 225px tree keeps the distinguishing prefix when a long common suffix would crowd it out", async (t) => {
+  const names = ["client-A-long-shared-component.test.ts", "client-B-long-shared-component.test.ts",
+    "client_initialization.integration.spec.ts", "client_processing.integration.spec.ts"];
+  const { get, all } = await setup(t, names.map((name) => ({ newName: "test/" + name })));
+  // One folder indent, padding, icon, gaps and status leave about 21 monospaced characters.
+  const available = Math.floor((225 - 71) / 7.25);
+  const shown = all("leaf").map((leaf) => {
+    const end = get("ending", leaf).textContent.slice(4 - available);
+    return get("stem", leaf).textContent.slice(0, available - end.length - 1) + "…" + end;
+  });
+  assert.equal(new Set(shown).size, names.length);
+  assert.ok(shown.every((label, i) => label.startsWith(names[i].slice(0, 8)) && label.endsWith(names[i].slice(-8))));
+});
+
+test("middle truncation preserves distinct endings for similar test files", async (t) => {
+  const names = ["retry-policy.integration.test.ts", "retry-policy.test.ts",
+    "retry-policy.fast.browser.test.ts", "retry-policy.slow.browser.test.ts"];
+  const { get, all } = await setup(t, names.map((name) => ({ newName: "test/http/" + name })));
+  const endings = all("leaf").map((leaf, i) => {
+    const start = get("stem", leaf).textContent;
+    const end = get("ending", leaf).textContent;
+    assert.equal(start + end, names[i]);
+    assert.ok(start.startsWith("retry"));
+    assert.ok(end.endsWith(".test.ts"));
+    return end;
+  });
+  assert.equal(new Set(endings).size, names.length);
+});
+
 test("scroll selects the top section without jumping, mounts neighbors and releases distant files", async (t) => {
   const { env, page, selected, mounted, all, get, reads, jumps, key, waitFor } =
     await setup(t, [...Array(24).fill({ changes: 2 }), summary]);
