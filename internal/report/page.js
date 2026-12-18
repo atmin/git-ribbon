@@ -766,7 +766,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
     });
     entry.ready = entry.loader.loadFile(info, {
-      view: wantedView, controls: false, keys: false, trackScroll: true, host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
+      view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
+      host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
       fold: node && { expanded: expanded.get(index) },
       stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
       onViewChange(view, canSplit) {

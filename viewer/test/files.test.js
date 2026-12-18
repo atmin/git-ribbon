@@ -750,3 +750,15 @@ test("Unified jumps and comment visits center below the stacked tree and headers
   get("list").fire("click", { target: get("revisit") });
   assert.equal(center(), 240);
 });
+
+test("Git Ribbon hides pane headers in the single-file and continuous modes", async (t) => {
+  const { toggle, mounted, all } = await setup(t, [{ oldName: "a/old.js", newName: "a/new.js", status: "R" }]);
+  const check = () => {
+    assert.equal(mounted.get(0).options.paneHeaders, false);
+    assert.equal(mounted.get(0).area.byClass("gr-head").length, 0);
+    assert.match(all("path").map((n) => n.textContent).join(), /a\/old\.js/);
+  };
+  check();
+  await toggle();
+  check();
+});

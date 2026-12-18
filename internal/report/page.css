@@ -228,7 +228,6 @@ body { margin: 0; }
 .ribbon-section-head .ribbon-file-comment:focus-visible { outline: 2px solid var(--focus); }
 .ribbon-section-head .ribbon-file-comment:enabled:hover { background: var(--border); }
 .ribbon-section-head .ribbon-file-comment:disabled { opacity: .4; cursor: default; }
-.ribbon-section .gr-head { display: none; }
 /* All viewers track their nearest change. Only the current file highlights it. */
 .ribbon-section :is(.gr-band-add, .gr-block-add) { --ribbon-outline: var(--gr-add-stroke); }
 .ribbon-section :is(.gr-band-del, .gr-block-del) { --ribbon-outline: var(--gr-del-stroke); }

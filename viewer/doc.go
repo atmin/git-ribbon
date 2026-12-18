@@ -22,6 +22,9 @@
 // stickyInset gives the number of pixels covered at the top of the viewport
 // or a function that returns it. The viewer follows the container width.
 //
+// Split shows the old and new names by default. Pass { paneHeaders: false } to
+// opt out. Syntax and the raw Unified filenames stay the same.
+//
 // For syntax colors, a host can pass its own Prism tokenizer in the options.
 //
 //	const comparison = mount(container, input, { prism });

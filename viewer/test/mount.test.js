@@ -328,6 +328,45 @@ test("dispose removes the viewer, listeners and observers, and is safe to repeat
   });
 });
 
+const heads = (root) => root.byClass("gr-head");
+const names = (root) => root.byClass("gr-name").map((n) => n.textContent);
+
+test("Split labels both names by default", () => {
+  withDom((env) => {
+    const c = env.container(1000);
+    const h = mount(c, cmp());
+    assert.deepEqual(names(c), ["old.txt", "new.txt"]);
+    h.setView("unified");
+    assert.equal(heads(c).length, 0);
+    h.setView("split");
+    assert.equal(heads(c).length, 1);
+  });
+});
+
+test("paneHeaders: false omits the Split labels but keeps the view controls", () => {
+  withDom((env) => {
+    const c = env.container(1000);
+    const h = mount(c, cmp(), { paneHeaders: false });
+    assert.ok(isSplit(c));
+    assert.equal(heads(c).length, 0);
+    assert.equal(buttons(c).length, 2);
+    h.setView("unified");
+    h.setView("split");
+    assert.equal(heads(c).length, 0);
+  });
+});
+
+test("raw Unified keeps its --- and +++ names after opting out of Split labels", () => {
+  withDom((env) => {
+    const c = env.container(1000);
+    const h = mount(c, cmp(), { paneHeaders: false });
+    h.setView("unified");
+    const got = c.byClass("gr-diff")[0].byTag("span").map((s) => s.textContent).join("");
+    assert.match(got, /--- old\.txt/);
+    assert.match(got, /\+\+\+ new\.txt/);
+  });
+});
+
 test("mount rejects input that is not text", () => {
   withDom((env) => {
     assert.throws(() => mount(env.container(), { oldName: "a", newName: "b", oldText: null, newText: "" }), TypeError);

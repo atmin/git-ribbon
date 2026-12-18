@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; img-src blob:; style-src 'sha256-QKtg9enAhexpoXhvpDe4awFum2fUYDwcZoMXM1ZD2ac='; script-src 'sha256-5SjWM+GeAUirboa1g4IYtZLBZqJK/Kw+/yqK0zgM01A='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; img-src blob:; style-src 'sha256-bjUJ3+RJFVz6OhgGnQyykbKIFxzVX1t6EJjZO8IZ0A0='; script-src 'sha256-vIF5ZwDgbd8D3VzhCzr0mU+hdunA0A3hfHlfGH8hTX0='">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Git Ribbon</title>
 <style>/* Styles of the Git Ribbon viewer. Every selector sits under .gr-viewer. The colors come from the viewer's own
@@ -408,7 +408,6 @@ body { margin: 0; }
 .ribbon-section-head .ribbon-file-comment:focus-visible { outline: 2px solid var(--focus); }
 .ribbon-section-head .ribbon-file-comment:enabled:hover { background: var(--border); }
 .ribbon-section-head .ribbon-file-comment:disabled { opacity: .4; cursor: default; }
-.ribbon-section .gr-head { display: none; }
 /* All viewers track their nearest change. Only the current file highlights it. */
 .ribbon-section :is(.gr-band-add, .gr-block-add) { --ribbon-outline: var(--gr-add-stroke); }
 .ribbon-section :is(.gr-band-del, .gr-block-del) { --ribbon-outline: var(--gr-del-stroke); }
@@ -1256,7 +1255,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // splitView builds the two columns and their shared overlay. Each side
 // holds the rows of its column, then its end marker.
-function splitView(doc, c, { a, b, blocks }, syntax, fold) {
+function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
   const oldInfo = new Map();
   const newInfo = new Map();
   blocks.forEach((block, index) => {
@@ -1300,7 +1299,10 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold) {
     sides[0].tail, build(doc, "div", { class: "gr-gap", "aria-hidden": "true" }), sides[1].tail,
   ]);
   const element = build(doc, "div", { class: "gr-split" }, [
-    build(doc, "div", { class: "gr-head" }, [build(doc, "span", { class: "gr-name" }, [c.oldName]), build(doc, "span", { class: "gr-name" }, [c.newName])]),
+    ...(paneHeaders ? [build(doc, "div", { class: "gr-head" }, [
+      build(doc, "span", { class: "gr-name" }, [c.oldName]),
+      build(doc, "span", { class: "gr-name" }, [c.newName]),
+    ])] : []),
     ...(start ? [foldRow(doc, fold, start)] : []),
     body,
     ...(end ? [foldRow(doc, fold, end)] : []),
@@ -2198,7 +2200,8 @@ function lineActions(root, handle, model, options, viewport) {
 // mount shows a comparison in container. It compares two raw texts { oldName, newName, oldText, newText } itself.
 // Prepared edits { oldName, newName, original, edits } and numbered excerpts (see doc.go) keep the supplied changes.
 // The options:
-// view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons), keys
+// view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons),
+// paneHeaders (false omits the names above Split), keys
 // (false lets the host own focus and Up/Down; the default viewer handles them in the split view only, and a report that
 // wants them in both views owns them), scroller (the element that scrolls the comparison, or none for the
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
@@ -2478,7 +2481,7 @@ export function mount(container, comparison, options = {}) {
       return;
     }
     const lines = model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText);
-    const built = splitView(doc, c, lines, syntax, fold);
+    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false);
     content.replaceChildren(built.element);
     const ctx = {
       win, scroller, inset, remember, scrolled: track ? scrolled : null,
@@ -4819,7 +4822,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
     });
     entry.ready = entry.loader.loadFile(info, {
-      view: wantedView, controls: false, keys: false, trackScroll: true, host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
+      view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
+      host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
       fold: node && { expanded: expanded.get(index) },
       stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
       onViewChange(view, canSplit) {

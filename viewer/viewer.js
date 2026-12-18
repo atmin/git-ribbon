@@ -591,7 +591,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // splitView builds the two columns and their shared overlay. Each side
 // holds the rows of its column, then its end marker.
-function splitView(doc, c, { a, b, blocks }, syntax, fold) {
+function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
   const oldInfo = new Map();
   const newInfo = new Map();
   blocks.forEach((block, index) => {
@@ -635,7 +635,10 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold) {
     sides[0].tail, build(doc, "div", { class: "gr-gap", "aria-hidden": "true" }), sides[1].tail,
   ]);
   const element = build(doc, "div", { class: "gr-split" }, [
-    build(doc, "div", { class: "gr-head" }, [build(doc, "span", { class: "gr-name" }, [c.oldName]), build(doc, "span", { class: "gr-name" }, [c.newName])]),
+    ...(paneHeaders ? [build(doc, "div", { class: "gr-head" }, [
+      build(doc, "span", { class: "gr-name" }, [c.oldName]),
+      build(doc, "span", { class: "gr-name" }, [c.newName]),
+    ])] : []),
     ...(start ? [foldRow(doc, fold, start)] : []),
     body,
     ...(end ? [foldRow(doc, fold, end)] : []),
@@ -1533,7 +1536,8 @@ function lineActions(root, handle, model, options, viewport) {
 // mount shows a comparison in container. It compares two raw texts { oldName, newName, oldText, newText } itself.
 // Prepared edits { oldName, newName, original, edits } and numbered excerpts (see doc.go) keep the supplied changes.
 // The options:
-// view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons), keys
+// view ("split" or "unified", the reader's first choice), controls (false lets the host own the view buttons),
+// paneHeaders (false omits the names above Split), keys
 // (false lets the host own focus and Up/Down; the default viewer handles them in the split view only, and a report that
 // wants them in both views owns them), scroller (the element that scrolls the comparison, or none for the
 // page), stickyInset (the pixels of the viewport top that a sticky host header covers, as a number or a function) and
@@ -1813,7 +1817,7 @@ export function mount(container, comparison, options = {}) {
       return;
     }
     const lines = model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText);
-    const built = splitView(doc, c, lines, syntax, fold);
+    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false);
     content.replaceChildren(built.element);
     const ctx = {
       win, scroller, inset, remember, scrolled: track ? scrolled : null,
