@@ -155,11 +155,11 @@ func TestStyles(t *testing.T) {
 		t.Error("Split has internal borders or active stripes")
 	}
 	checkRule(normal, ".gr-bands", "position: absolute", "inset: 0", "z-index: 1", "pointer-events: none")
-	checkRule(normal, ".gr-fill", "stroke: none")
+	checkRule(normal, ".gr-fill", "stroke: none", "fill: var(--gr-fill)", "fill: color-mix(in srgb, var(--gr-fill) 80%, var(--gr-gap))")
 	checkRule(normal, ".gr-band", "fill: none", "stroke-width: 1px", "stroke-linejoin: round")
 	checkRule(normal, ".gr-anchor", "fill: none", "stroke-width: 1px", "stroke-linecap: butt")
 	for _, kind := range []struct{ name, color string }{{"change", "chg"}, {"add", "add"}, {"del", "del"}} {
-		checkRule(normal, ".gr-fill-"+kind.name, "fill: var(--gr-"+kind.color+")")
+		checkRule(normal, ".gr-fill-"+kind.name, "--gr-fill: var(--gr-"+kind.color+")")
 		stroke := "stroke: var(--gr-" + kind.color + "-stroke)"
 		checkRule(normal, ".gr-band-"+kind.name, stroke)
 		checkRule(normal, ".gr-block-"+kind.name+"::before", "border-color: var(--gr-"+kind.color+"-stroke)")

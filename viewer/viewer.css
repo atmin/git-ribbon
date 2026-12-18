@@ -82,10 +82,17 @@
 .gr-viewer .gr-body > .gr-fold { grid-column: 1 / -1; }
 .gr-viewer .gr-gap { background: var(--gr-gap); }
 .gr-viewer .gr-bands { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
-.gr-viewer .gr-fill { stroke: none; }
-.gr-viewer .gr-fill-add { fill: var(--gr-add); }
-.gr-viewer .gr-fill-del { fill: var(--gr-del); }
-.gr-viewer .gr-fill-change { fill: var(--gr-chg); }
+.gr-viewer .gr-fill {
+  stroke: none;
+  fill: var(--gr-fill);
+}
+@supports (color: color-mix(in srgb, black, white)) {
+  /* Mix with the gap so stacked red and green fills stay opaque over yellow. */
+  .gr-viewer .gr-fill { fill: color-mix(in srgb, var(--gr-fill) 80%, var(--gr-gap)); }
+}
+.gr-viewer .gr-fill-add { --gr-fill: var(--gr-add); }
+.gr-viewer .gr-fill-del { --gr-fill: var(--gr-del); }
+.gr-viewer .gr-fill-change { --gr-fill: var(--gr-chg); }
 .gr-viewer .gr-band, .gr-viewer .gr-anchor { fill: none; stroke-width: 1px; stroke-linejoin: round; stroke-linecap: butt; vector-effect: non-scaling-stroke; }
 .gr-viewer .gr-band-add, .gr-viewer .gr-anchor-add { stroke: var(--gr-add-stroke); }
 .gr-viewer .gr-band-del, .gr-viewer .gr-anchor-del { stroke: var(--gr-del-stroke); }
