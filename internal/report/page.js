@@ -1161,8 +1161,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       } else commentControl().focus({ preventScroll: true });
       return;
     }
-    handle.reveal(side, first);
-    handle.reveal(side, comment.last);
+    handle.reveal(side, first, comment.last);
     const row = handle.lineAt(side, first);
     if (!row || !handle.lineAt(side, comment.last)) {
       invalid.replaceChildren(`Could not locate ${describe(comment)}. Your comment is still in Comments.`);

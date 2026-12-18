@@ -1,4 +1,4 @@
-// Tests of the optional folds of long unchanged edges of a prepared comparison, in both views, with source anchors.
+// Tests of optional folds in a prepared comparison, in both views, with source anchors.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { foldRuns, mount, preparedLines } from "../viewer.js";
@@ -17,6 +17,8 @@ const text = (n) => Array.from({ length: n }, (_, i) => `l${i + 1}\n`).join("");
 const prep = (original, edits) => ({ oldName: "a.txt", newName: "b.txt", original, edits });
 // HUNDRED changes line 50, so lines 1-46 and 54-100 are hidden by a fold, and three lines of context stay around it.
 const hundred = () => prep(text(100), [[49, 1, "X\n"]]);
+// Insert three lines, remove two and replace one. The gaps hide old lines 4–23 and 32–52.
+const separated = () => prep(text(56), [[0, 0, "A\nB\nC\n"], [26, 2, ""], [27, 1, "last\n"]]);
 const urows = (root) => root.byClass("gr-urow");
 const folds = (root) => root.byClass("gr-fold");
 const labels = (root) => root.byClass("gr-fold-button").map((b) => b.textContent);
@@ -30,10 +32,30 @@ function lay(env, lh = 20) {
   const shift = (e) => Number(e.style.transform?.match(/translateY\((.*)px\)/)?.[1] ?? 0);
   const base = () => 5 - env.win.scrollY;
   const column = (e) => e.children.filter((k) => k.hasClass("gr-line")).length * lh;
+  const grid = (body) => {
+    let top = base();
+    const boxes = new Map();
+    const old = body.byClass("gr-old-side");
+    const next = body.byClass("gr-new-side");
+    const buttons = folds(body);
+    const tracks = body.style.gridTemplateRows?.split(" auto ");
+    for (let i = 0; i < old.length; i++) {
+      for (const side of [old[i], next[i]]) boxes.set(side, rect(top + shift(side), 100, column(side)));
+      top += parseFloat(tracks?.[i]) || Math.max(column(old[i]), column(next[i]));
+      if (buttons[i]) {
+        boxes.set(buttons[i], rect(top, 230, lh));
+        top += lh;
+      }
+    }
+    boxes.set(body, rect(base(), 230, parseFloat(body.style.height) || top - base()));
+    return boxes;
+  };
   const tailTop = (e) => env.doc.rectOf(e.closest(".gr-split").byClass("gr-body")[0]).bottom + lh;
   env.doc.rectOf = (e) => {
-    if (e.hasClass("gr-side")) return rect((e.closest(".gr-tail") ? tailTop(e) : base()) + shift(e), 100, column(e));
-    if (e.hasClass("gr-body")) return rect(base(), 230, parseFloat(e.style.height) || Math.max(...e.children.filter((k) => k.hasClass("gr-side")).map(column)));
+    if (e.hasClass("gr-side") && e.closest(".gr-tail")) return rect(tailTop(e), 100, column(e));
+    if (e.hasClass("gr-body") || e.hasClass("gr-side") || (e.hasClass("gr-fold") && e.closest(".gr-body"))) {
+      return grid(e.closest(".gr-body")).get(e);
+    }
     if (e.hasClass("gr-gap")) return rect(base(), 30, 100, 117);
     if (e.tag === "svg") return env.doc.rectOf(e.parent);
     if (!kinds.some((k) => e.hasClass(k))) return null;
@@ -61,8 +83,95 @@ test("foldRuns hides an edge only when three lines or more stay hidden after thr
   assert.deepEqual(runs(text(13), [[6, 1, "X\n"]]).map((r) => [r.key, r.hidden]), [["start", 3], ["end", 3]]);
   assert.deepEqual(runs(text(11), [[5, 1, "X\n"]]), [], "two hidden lines are shown");
   assert.deepEqual(runs(text(40), []), [], "no change leaves nothing to anchor a fold");
-  // Never between changes.
-  assert.deepEqual(runs(text(40), [[0, 1, "A\n"], [30, 1, "B\n"]]).map((r) => r.key), ["end"]);
+});
+
+test("foldRuns leaves three lines beside each change and hides at least twenty between changes", () => {
+  const gap = (count) => foldRuns(preparedLines(prep(text(count + 2), [[0, 1, "A\n"], [count, 1, "B\n"]])));
+  assert.deepEqual(gap(25), []);
+  assert.deepEqual(gap(26).map((run) => [run.hidden, run.old]), [[20, { from: 4, to: 24 }]]);
+  const runs = foldRuns(preparedLines(separated()));
+  assert.deepEqual(runs.map(({ hidden, ops, old, new: now }) => [hidden, ops, old, now]), [
+    [20, { from: 6, to: 26 }, { from: 3, to: 23 }, { from: 6, to: 26 }],
+    [21, { from: 34, to: 55 }, { from: 31, to: 52 }, { from: 32, to: 53 }],
+  ]);
+  assert.equal(new Set(runs.map((r) => r.key)).size, 2);
+});
+
+test("the middle folds keep line numbers, the active change and independent state across views and mounts", () => {
+  withDom((env) => {
+    const expanded = new Set();
+    const c = env.container(1000);
+    const h = mount(c, separated(), { fold: { expanded } });
+    assert.deepEqual(labels(c), ["Show 20 unchanged lines", "Show 21 unchanged lines"]);
+    assert.deepEqual(nums(c, "gr-old"), [1, 2, 3, 24, 25, 26, 27, 28, 29, 30, 31, 53, 54, 55, 56]);
+    assert.deepEqual(nums(c, "gr-new"), [1, 2, 3, 4, 5, 6, 27, 28, 29, 30, 31, 32, 54, 55, 56, 57]);
+    assert.ok(h.goTo(1));
+    c.byClass("gr-fold-button")[1].click();
+    assert.deepEqual(labels(c), ["Show 20 unchanged lines", "Hide 21 unchanged lines"]);
+    assert.equal(h.active, 1);
+    assert.ok(h.lineAt("old", 27).hasClass("gr-active"));
+    h.setView("unified");
+    assert.deepEqual(labels(c), ["Show 20 unchanged lines", "Hide 21 unchanged lines"]);
+    assert.equal(h.lineAt("new", 26), null);
+    assert.equal(h.lineAt("old", 24), h.lineAt("new", 27));
+    assert.equal(h.lineAt("old", 32), h.lineAt("new", 33));
+    assert.ok(h.lineAt("old", 27).hasClass("gr-active"));
+    assert.ok(h.goTo(2));
+    assert.ok(h.lineAt("new", 57).hasClass("gr-active"));
+    h.dispose();
+    const g = mount(c, separated(), { fold: { expanded } });
+    assert.deepEqual(g.folds.map((f) => f.expanded), [false, true]);
+  });
+});
+
+test("line actions reject a selection across a hidden run and accept the same text after expansion", () => {
+  for (const width of [500, 1000]) {
+    withDom((env) => {
+      const c = env.container(width);
+      const calls = [];
+      const h = mount(c, separated(), { fold: true, onLineAction: (choices) => calls.push(choices) });
+      function select(side, first, last) {
+        const row = h.lineAt(side, first);
+        const node = (line) => ({ parentElement: h.lineAt(side, line).byClass("gr-text")[0] });
+        const range = { startContainer: node(first), endContainer: node(last), endOffset: 1 };
+        env.doc.selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => range };
+        c.byClass("gr-viewer")[0].fire("pointermove", { target: row });
+        row.byClass("gr-action")[0].click();
+        return calls.pop().map(({ side, first, last }) => [side, first, last]);
+      }
+      assert.deepEqual(select("new", 6, 27), []);
+      assert.deepEqual(select("old", 3, 24), []);
+      c.byClass("gr-fold-button")[0].click();
+      const both = [["new", 6, 27], ["old", 3, 24]];
+      assert.deepEqual(select("new", 6, 27), width === 500 ? both : [both[0]]);
+      assert.deepEqual(select("old", 3, 24), width === 500 ? both : [both[1]]);
+      assert.deepEqual(select("old", 31, 53), []);
+    });
+  }
+});
+
+test("reveal opens every intersecting run in one redraw, even between visible endpoints", () => {
+  for (const width of [500, 1000]) {
+    withDom((env) => {
+      const c = env.container(width);
+      const h = mount(c, separated(), { fold: true });
+      const content = c.byClass("gr-content")[0];
+      let redraws = 0;
+      const replace = content.replaceChildren.bind(content);
+      content.replaceChildren = (...nodes) => { redraws++; replace(...nodes); };
+      assert.equal(h.reveal("new", 6, 58), false);
+      assert.equal(h.reveal("old", 24, 3), false);
+      assert.equal(h.reveal("new", 6, 6.5), false);
+      assert.equal(h.reveal("new", 1, 6), true);
+      assert.equal(redraws, 0);
+      assert.ok(h.reveal("new", 6, 54));
+      assert.ok(h.lineAt("old", 4));
+      assert.ok(h.lineAt("new", 53));
+      assert.equal(redraws, 1);
+      assert.ok(h.reveal("old", 4, 52));
+      assert.equal(redraws, 1);
+    });
+  }
 });
 
 test("without the option nothing folds, and raw input and excerpts ignore it", () => {
@@ -279,6 +388,108 @@ test("clicking a fold keeps its button in place and shows the extra lines below 
       }
     });
   }
+});
+
+test("folds separate unequal changes and keep their positions, ribbons and navigation", () => {
+  for (const width of [500, 1000]) {
+    withDom((env) => {
+      lay(env);
+      env.win.innerHeight = 200;
+      const c = env.container(width);
+      const h = mount(c, prep(text(98), [[0, 0, "added\n".repeat(45)], [26, 45, ""], [26, 1, "last\n"]]),
+        { fold: true, trackScroll: true });
+      env.flush();
+      assert.equal(folds(c).length, 2);
+      assert.equal(c.byClass("gr-fold-button").length, 2);
+      if (h.view === "split") {
+        assert.ok(folds(c).every((row) => !row.closest(".gr-side")));
+        assert.equal(c.byClass("gr-band").length, 3);
+      }
+      for (const [i, old, next] of [[0, 4, 49], [1, 75, 75]]) {
+        assert.ok(h.goTo(i));
+        env.flush();
+        const row = () => folds(c)[i];
+        const button = () => c.byClass("gr-fold-button")[i];
+        env.win.scrollBy(0, middle(row()) - 90);
+        env.flush();
+        const before = middle(row());
+        assert.equal(before, 90);
+        for (const [side, first] of [["old", old], ["new", next]]) {
+          assert.ok(middle(h.lineAt(side, first - 1)) < before);
+          assert.ok(middle(h.lineAt(side, first + 20)) > before);
+        }
+        button().click();
+        env.flush();
+        assert.equal(middle(row()), before);
+        assert.equal(button().focused, 1);
+        assert.equal(middle(h.lineAt("old", old)), before + 20);
+        assert.equal(middle(h.lineAt("new", next)), before + 20);
+        const anchor = h.anchor();
+        env.win.scrollBy(0, 100);
+        assert.ok(h.restore(anchor));
+        env.flush();
+        assert.equal(middle(h.lineAt(anchor.side, anchor.line)), 100 + anchor.offset);
+        button().click();
+        env.flush();
+        assert.equal(middle(row()), before);
+      }
+      assert.ok(h.goTo(2));
+      env.flush();
+      assert.ok(h.lineAt("new", 98).hasClass("gr-active"));
+      if (h.view === "split") {
+        assert.ok(middle(h.lineAt("new", 98)) < 200);
+        assert.ok(c.byClass("gr-band")[2].hasClass("gr-active"));
+      }
+    });
+  }
+});
+
+for (const following of ["middle", "end"]) test(`Split keeps the reading line after a long deletion before a ${following} fold`, () => {
+  withDom((env) => {
+    lay(env);
+    env.win.innerHeight = 640;
+    const c = env.container(1000);
+    const edits = [[0, 0, "added\n".repeat(45)], [26, 45, ""], [1, 1, "foo\n"]];
+    if (following === "middle") edits.push([26, 1, "last\n"]);
+    const h = mount(c, prep(text(130), edits), { fold: true, trackScroll: true, view: "unified" });
+    const anchor = { side: "new", line: 73, offset: 0 };
+    h.activate(2);
+    assert.ok(h.restore(anchor));
+    env.flush();
+    assert.deepEqual(h.anchor(), anchor);
+    h.setView("split");
+    env.flush();
+    assert.equal(middle(h.lineAt("new", 73)), 320);
+    assert.deepEqual(h.anchor(), anchor);
+    assert.ok(middle(h.lineAt("new", 76)) < middle(folds(c)[1]));
+  });
+});
+
+test("Split uses linked distances between folds only while the columns need to scroll", () => {
+  withDom((env) => {
+    lay(env);
+    const c = env.container(1000);
+    // Both sides show eight lines before the fold. The linked distance includes both edits.
+    const h = mount(c, prep(text(32), [[0, 0, "added\n".repeat(4)], [1, 4, ""], [26, 1, "last\n"]]),
+      { fold: true, trackScroll: true });
+    const foldTop = () => folds(c)[0].getBoundingClientRect().top + env.win.scrollY;
+    env.flush();
+    assert.equal(foldTop(), 5 + 8 * 20);
+    env.win.innerHeight = 120;
+    env.win.fire("resize");
+    env.flush();
+    assert.equal(foldTop(), 5 + 12 * 20);
+    assert.ok(h.goTo(2));
+    env.flush();
+    const band = c.byClass("gr-band")[2];
+    assert.match(band.getAttribute("d"), /^M\d+ 321C/);
+    assert.equal(middle(h.lineAt("old", 32)), 110);
+    env.win.innerHeight = 800;
+    env.win.fire("resize");
+    env.flush();
+    assert.equal(foldTop(), 5 + 8 * 20);
+    assert.match(band.getAttribute("d"), /^M\d+ 241C/);
+  });
 });
 
 test("Split keeps the expanded tail outside linked scrolling with correct actions, markers and anchors", () => {

@@ -51,8 +51,8 @@ async function setup(t, extra, images, options) {
     const i = Number(id.slice("ribbon-file-".length));
     reads.push(i);
     const { oldName, newName, changes } = files[i];
-    const edits = Array.from({ length: changes }, (_, k) => [k ? 2 : files[i].firstEdit ?? 10, 1, "changed\n"]);
-    const record = { oldName, newName, original: ("line " + i + "\n").repeat(26), edits };
+    const edits = Array.from({ length: changes }, (_, k) => [k ? files[i].gap ?? 2 : files[i].firstEdit ?? 10, 1, "changed\n"]);
+    const record = { oldName, newName, original: ("line " + i + "\n").repeat(files[i].lines ?? 26), edits };
     return { textContent: gzipSync(JSON.stringify(record)).toString("base64") };
   };
   const review = createReview();
@@ -210,6 +210,27 @@ test("mode switches restore the reading line and revisits open both hidden ends 
   assert.ok(shown.folds.every((f) => f.expanded));
   assert.ok(get("range", shown.lineAt("new", 24)));
   assert.ok(get("marker", shown.lineAt("new", 2)));
+});
+
+test("revisiting a comment opens the folds between its two visible endpoints", async (t) => {
+  const { page, get, review, all, toggle } = await setup(t, [{ changes: 3, firstEdit: 0, gap: 26, lines: 55 }]);
+  await toggle();
+  const full = await page.ready;
+  assert.deepEqual(full.folds, []);
+  const start = { ordinal: 0, side: "new", line: 4, order: 4 };
+  review.begin(start, { ...start, line: 52 }, full.rangeText);
+  review.write("check the whole range");
+  review.save();
+  await toggle();
+  const folded = await page.ready;
+  assert.deepEqual(folded.folds.map((f) => f.expanded), [false, false]);
+  assert.ok(folded.lineAt("new", 4));
+  assert.ok(folded.lineAt("new", 52));
+  get("comments").click();
+  get("list").fire("click", { target: get("revisit") });
+  assert.deepEqual(folded.folds.map((f) => f.expanded), [true, true]);
+  assert.equal(all("range").length, 49);
+  assert.ok(get("marker", folded.lineAt("new", 4)));
 });
 
 test("a visible neighbor owns its line draft, and a binary summary takes its own file comment", async (t) => {

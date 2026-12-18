@@ -517,14 +517,22 @@ function textRuns(doc, line, runs, kind, syntax) {
 // splitSide returns the column of one side: a row for each line. info has the kind and the runs of the lines that a
 // block changes. The number and the sign are empty elements that the style draws from data attributes, so a copy of
 // the source leaves them out.
-function splitSide(doc, side, lines, info, syntax, fold) {
+function splitSide(doc, side, lines, info, syntax, fold, middle) {
   const sign = side === "old" ? "-" : "+";
   const word = side === "old" ? "del" : "add";
-  const hidden = collapsed(fold, side);
   // A hidden line has no row, so the array has a hole at its index.
   const rows = new Array(lines.length);
-  lines.forEach((line, i) => {
-    if (hidden.some((span) => i >= span.from && i < span.to)) return;
+  let nextRun = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const run = fold?.runs[nextRun];
+    if (run?.[side].from === i) {
+      nextRun++;
+      if (!fold.expanded.has(run.key)) {
+        i += run.hidden - 1;
+        continue;
+      }
+    }
+    const line = lines[i];
     const at = info.get(i);
     const kind = at ? at.kind : "same";
     const label = kind === "chg" ? (side === "old" ? "Changed, old line" : "Changed, new line") : side === "old" ? "Removed line" : "Added line";
@@ -537,16 +545,25 @@ function splitSide(doc, side, lines, info, syntax, fold) {
     const attrs = { class: `gr-line gr-${side} gr-${kind}`, "data-index": String(i) };
     if (at) attrs["data-block"] = String(at.block);
     rows[i] = build(doc, "div", attrs, kids);
-  });
+  }
   // The end marker anchors an insertion after the last line. It has no height.
   rows.push(build(doc, "div", { class: `gr-end gr-${side}-end`, "data-index": String(lines.length), "aria-hidden": "true" }));
   // The revealed tail follows the fold button, outside the linked columns.
   // Keep its rows in the same array so all source addresses still work.
   const end = fold?.runs.find((run) => run.key === "end");
   const from = end && fold.expanded.has("end") ? end[side].from : rows.length;
-  const column = build(doc, "div", { class: `gr-side gr-${side}-side` }, rows.slice(0, from).filter(Boolean));
+  // Keep the text of one side contiguous for browser selections across expanded folds.
+  const columns = [];
+  let start = 0;
+  for (let i = 0; i <= middle.length; i++) {
+    const stop = middle[i]?.[side].from ?? from;
+    const column = build(doc, "div", { class: `gr-side gr-${side}-side` }, rows.slice(start, stop).filter(Boolean));
+    column.style.gridRow = String(2 * i + 1);
+    columns.push(column);
+    start = stop;
+  }
   const tail = from < rows.length ? build(doc, "div", { class: "gr-side" }, rows.slice(from)) : null;
-  return { column, tail, rows };
+  return { columns, tail, rows };
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -569,13 +586,27 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold) {
       n.runs = pair.newRuns;
     }
   });
-  const sides = [splitSide(doc, "old", a, oldInfo, syntax?.old, fold), splitSide(doc, "new", b, newInfo, syntax?.new, fold)];
+  const middle = fold ? fold.runs.filter((r) => r.key !== "start" && r.key !== "end") : [];
+  const sides = [splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle), splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle)];
   const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
+  gap.style.gridRow = `1 / span ${2 * middle.length + 1}`;
   const svg = doc.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", "gr-bands");
   svg.setAttribute("aria-hidden", "true");
-  const body = build(doc, "div", { class: "gr-body" }, [sides[0].column, gap, sides[1].column, svg]);
-  // A fold is one full-width row outside the columns, so the layout never measures it.
+  const body = build(doc, "div", { class: "gr-body" }, [...sides[0].columns, gap, ...sides[1].columns, svg]);
+  // A fold occupies a full grid row between pairs of independently linked columns.
+  let block = 0;
+  const groups = sides[0].columns.map((column, i) => {
+    const run = middle[i];
+    const first = block;
+    while (block < blocks.length && (!run || blocks[block].old.from < run.old.from)) block++;
+    const row = run && foldRow(doc, fold, run);
+    if (row) {
+      row.style.gridRow = String(2 * i + 2);
+      body.append(row);
+    }
+    return { columns: [column, sides[1].columns[i]], blocks: blocks.slice(first, block), row };
+  });
   const edge = (key) => fold?.runs.find((run) => run.key === key);
   const start = edge("start");
   const end = edge("end");
@@ -589,7 +620,7 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold) {
     ...(end ? [foldRow(doc, fold, end)] : []),
     ...(tail ? [tail] : []),
   ]);
-  return { element, blocks, columns: sides.map((s) => s.column), sides: sides.map((s) => s.rows), gap, body, svg };
+  return { element, blocks, groups, sides: sides.map((s) => s.rows), gap, body, svg };
 }
 
 // unifiedView returns the raw Unified patch, one row for each line, with three lines of context.
@@ -613,36 +644,38 @@ function omittedLines(oldNext, newNext, oldStart, newStart) {
   return `Omitted old ${range(oldNext, oldStart)} and new ${range(newNext, newStart)}`;
 }
 
-// foldContext is the count of unchanged lines that stay next to a change. An edge folds only when at least foldMinimum
-// further lines would be hidden.
+// Keep context beside each change. Inside the file, hide only longer gaps.
 const foldContext = 3;
-const foldMinimum = 3;
+const edgeMinimum = 3;
+const middleMinimum = 20;
 
-// foldRuns returns the unchanged edges of a full prepared model that a fold can hide: the run before the first change
-// (key "start") and the run after the last (key "end"). A run is { key, hidden, ops: { from, to }, old: { from, to },
-// new: { from, to } }, the half-open intervals of the ops and of the zero-based lines of each side. Runs between changes
-// never fold, and a model with no change has none.
+// A run holds half-open intervals in the operations and the zero-based lines of each side.
+// The first hidden old line identifies an interior run in either view.
 export function foldRuns(model) {
   const { ops } = model;
-  const first = ops.findIndex((op) => op.kind !== " ");
-  if (first < 0) return [];
-  let last = ops.length - 1;
-  while (ops[last].kind === " ") last--;
   const runs = [];
-  const lead = first - foldContext;
-  if (lead >= foldMinimum) {
-    runs.push({ key: "start", hidden: lead, ops: { from: 0, to: lead }, old: { from: 0, to: lead }, new: { from: 0, to: lead } });
-  }
-  const trail = ops.length - 1 - last - foldContext;
-  if (trail >= foldMinimum) {
-    const from = last + 1 + foldContext;
-    let o = 0;
-    let n = 0;
-    for (let i = 0; i < from; i++) {
+  let o = 0;
+  let n = 0;
+  for (let i = 0; i < ops.length;) {
+    if (ops[i].kind !== " ") {
       if (ops[i].kind !== "+") o++;
       if (ops[i].kind !== "-") n++;
+      i++;
+      continue;
     }
-    runs.push({ key: "end", hidden: trail, ops: { from, to: ops.length }, old: { from: o, to: o + trail }, new: { from: n, to: n + trail } });
+    const start = i;
+    while (ops[i]?.kind === " ") i++;
+    if (start === 0 && i === ops.length) break;
+    const before = start === 0 ? 0 : foldContext;
+    const after = i === ops.length ? 0 : foldContext;
+    const hidden = i - start - before - after;
+    if (hidden >= (before && after ? middleMinimum : edgeMinimum)) {
+      const span = (at) => ({ from: at + before, to: at + before + hidden });
+      const key = !before ? "start" : !after ? "end" : `gap-${o + before}`;
+      runs.push({ key, hidden, ops: span(start), old: span(o), new: span(n) });
+    }
+    o += i - start;
+    n += i - start;
   }
   return runs;
 }
@@ -659,11 +692,6 @@ function foldRow(doc, fold, run) {
   fold.buttons.set(run.key, button);
   fold.rows.set(run.key, row);
   return row;
-}
-
-// collapsed returns the intervals of one side that the folds hide now.
-function collapsed(fold, side) {
-  return fold ? fold.runs.filter((run) => !fold.expanded.has(run.key)).map((run) => run[side]) : [];
 }
 
 // preparedUnified returns the Unified view of prepared edits: { element, blocks, oldRows, newRows, changed }. Every line
@@ -695,21 +723,29 @@ function preparedUnified(doc, model, syntax, fold) {
     if (model.digits > 5) cell.style.width = `${model.digits}ch`;
     return cell;
   }
-  const hidden = fold ? fold.runs.filter((run) => !fold.expanded.has(run.key)).map((run) => run.ops) : [];
-  const rows = ops.map((op, at) => {
+  const rows = [];
+  let nextRun = 0;
+  for (let at = 0; at < ops.length; at++) {
+    const run = fold?.runs[nextRun];
+    if (run?.ops.from === at) {
+      rows.push(foldRow(doc, fold, run));
+      nextRun++;
+      if (!fold.expanded.has(run.key)) {
+        oldNumber += run.hidden;
+        newNumber += run.hidden;
+        o += run.hidden;
+        n += run.hidden;
+        at += run.hidden - 1;
+        continue;
+      }
+    }
+    const op = ops[at];
     if (op.kind === "gap") {
       const label = omittedLines(oldNumber, newNumber, op.oldStart, op.newStart);
       oldNumber = op.oldStart;
       newNumber = op.newStart;
-      return build(doc, "div", { class: "gr-omitted" }, [label]);
-    }
-    // A hidden line is always kept, so it moves both numbers and builds nothing.
-    if (hidden.some((span) => at >= span.from && at < span.to)) {
-      oldNumber++;
-      newNumber++;
-      o++;
-      n++;
-      return null;
+      rows.push(build(doc, "div", { class: "gr-omitted" }, [label]));
+      continue;
     }
     const kind = kinds[op.kind];
     const attrs = { class: `gr-urow gr-${kind}` };
@@ -744,20 +780,14 @@ function preparedUnified(doc, model, syntax, fold) {
       newNumber++;
       n++;
     }
-    return row;
-  }).filter(Boolean);
+    rows.push(row);
+  }
   for (const group of changed) {
     group[0].classList.add("gr-first");
     group.at(-1).classList.add("gr-last");
   }
   if (model.reason) rows.unshift(build(doc, "div", { class: "gr-reduced" }, ["Reduced context · ", model.reason]));
-  const edge = (key) => fold?.runs.find((run) => run.key === key);
-  const start = edge("start");
-  const end = edge("end");
-  const all = rows.slice();
-  if (end) all.splice(rows.length - (fold.expanded.has("end") ? end.hidden : 0), 0, foldRow(doc, fold, end));
-  if (start) all.unshift(foldRow(doc, fold, start));
-  const element = build(doc, "div", { class: "gr-unified" }, all);
+  const element = build(doc, "div", { class: "gr-unified" }, rows);
   return { element, blocks, oldRows, newRows, changed, rows };
 }
 
@@ -897,16 +927,18 @@ export function splitPositions({ spans, height, heights }, distance) {
 const clamp = (value, limit) => Math.min(Math.max(0, limit), Math.max(0, value));
 
 // splitOffsets gives the column translations for the visible interval in shared coordinates.
-export function splitOffsets(layout, start, end) {
+// Between folds, center the shared reading point even if a whole column fits on screen.
+export function splitOffsets(layout, start, end, center) {
   const visible = end - start;
   const last = layout.spans.at(-1);
-  return splitPositions(layout, start + visible / 2).map((position, side) => {
+  return splitPositions(layout, center ?? start + visible / 2).map((position, side) => {
     const height = layout.heights[side];
     if (last?.from[side] === height && last.start < end) {
       // Follow the start of the final unpaired lines until the end marker reaches the top.
       const bottom = Math.max(start, last.start);
       return Math.min(start, bottom - height);
     }
+    if (center !== undefined) return center - position;
     return start - clamp(position - visible / 2, height - visible);
   });
 }
@@ -997,7 +1029,7 @@ function visibleBounds(win, scroller, inset) {
 // covers), keys (whether the viewer owns focus and Up/Down), active (the active change on entry) and changed(index),
 // which reports each new active change. It reads rows only at the changes, and never on a scroll. It returns
 // { goTo, dispose }.
-function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ctx) {
+function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx) {
   const { win, scroller, keys } = ctx;
   const changedRows = blocks.map((block) => [...sides[0].slice(block.old.from, block.old.to), ...sides[1].slice(block.new.from, block.new.to)]);
   if (keys) {
@@ -1011,7 +1043,6 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
   let layout;
   let bounds;
   let aligned = false;
-  let shifts = [0, 0];
   let active = ctx.active;
   let disposed = false;
   let dirty = false;
@@ -1025,7 +1056,6 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
   function measure(visible) {
     const box = svg.getBoundingClientRect();
     const middle = gap.getBoundingClientRect();
-    const rects = columns.map((col) => col.getBoundingClientRect());
     if (!(box.width > 0) || !(box.height > 0) || !(middle.width > 0)) {
       layout = undefined;
       aligned = false;
@@ -1034,10 +1064,29 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
       svg.replaceChildren();
       return;
     }
-    const heights = rects.map((rect) => rect.height);
-    layout = splitLayout(blocks, sides.map((rows, side) => measureAt(rows, rects[side])), heights);
-    aligned = visible > 0 && Math.max(...heights) > visible;
-    const height = aligned ? layout.height : body.style.height ? Math.max(...heights) : box.height;
+    // Measure each pair relative to its own columns, then place all changes in one
+    // scroll range. A full-width button takes its own space between pairs.
+    let natural = 0;
+    for (const group of groups) {
+      const rects = group.columns.map((col) => col.getBoundingClientRect());
+      const heights = rects.map((rect) => rect.height);
+      group.layout = splitLayout(group.blocks, sides.map((rows, side) => measureAt(rows, rects[side])), heights);
+      group.buttonHeight = group.row?.getBoundingClientRect().height ?? 0;
+      natural += Math.max(...heights) + group.buttonHeight;
+    }
+    aligned = visible > 0 && natural > visible;
+    layout = { blocks: [], height: 0 };
+    for (const group of groups) {
+      group.start = layout.height;
+      for (const block of group.layout.blocks) {
+        layout.blocks.push({ ...block, group, start: group.start + block.start, end: group.start + block.end });
+      }
+      layout.height += (aligned ? group.layout.height : Math.max(...group.layout.heights)) + group.buttonHeight;
+    }
+    if (groups.length > 1) {
+      body.style.gridTemplateRows = aligned ? groups.map((group) => `${group.layout.height}px`).join(" auto ") : "";
+    }
+    const height = aligned || body.style.height ? layout.height : box.height;
     bounds = { width: box.width, height, gapLeft: middle.left - box.left, gapRight: middle.right - box.left };
     body.style.height = aligned ? `${height}px` : "";
     svg.setAttribute("viewBox", `0 0 ${box.width} ${height}`);
@@ -1062,12 +1111,19 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
   }
 
   function drawBlock(block, index) {
-    const shape = splitGeometry(block, bounds, shifts, index === active ? 2 : 1);
+    const shape = splitGeometry(block, bounds, block.group.shifts, index === active ? 2 : 1);
     paths[index] ??= createPaths(index, shape);
     const nodes = paths[index];
     shape.fills.forEach(({ d }, i) => nodes.fills[i].setAttribute("d", d));
     nodes.outline.setAttribute("d", shape.outline);
     if (shape.marker) nodes.marker.setAttribute("d", shape.marker.d);
+  }
+
+  function groupOffsets(group, start, end) {
+    const local = (position) => clamp(position - group.start, group.layout.height);
+    // Clamp the viewport center to the grid row, so neither side covers a fold.
+    const center = groups.length > 1 ? local((start + end) / 2) : undefined;
+    return splitOffsets(group.layout, local(start), local(end), center);
   }
 
   function paint() {
@@ -1078,33 +1134,36 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
     dirty = false;
     if (changed) measure(scroller ? scroller.clientHeight : last - first);
     if (!layout) return;
-    let offsets = [0, 0];
+    let top;
     let next = active;
     if (aligned) {
-      let { top } = body.getBoundingClientRect();
+      top = body.getBoundingClientRect().top;
       const found = selection;
       selection = undefined;
       if (found) top = revealSelection(found, top, first, last);
       const start = Math.min(layout.height, Math.max(0, first - top));
       const end = Math.max(start, Math.min(layout.height, last - top));
       if (!changed && start === end) return;
-      offsets = splitOffsets(layout, start, end);
       if (ctx.scrolled && ctx.scrolled() && start < end && blocks.length) {
         const center = start === 0 ? 0 : end === layout.height ? end : (start + end) / 2;
         next = nearestInterval(blocks.length, (i) => layout.blocks[i], center);
       }
     }
-    const redraw = changed || offsets.some((offset, side) => offset !== shifts[side]);
+    let redraw = changed;
+    for (const group of groups) {
+      const offsets = aligned ? groupOffsets(group, first - top, last - top) : [0, 0];
+      if (!changed && offsets.every((offset, side) => group.start + offset === group.shifts[side])) continue;
+      redraw = true;
+      group.shifts = offsets.map((offset) => group.start + offset);
+      for (const [side, column] of group.columns.entries()) {
+        column.style.transform = offsets[side] ? `translateY(${offsets[side]}px)` : "";
+      }
+    }
     if (next !== active) {
       markActive(next, !redraw);
       ctx.changed(next);
     }
-    if (!redraw) return;
-    shifts = offsets;
-    for (const [side, column] of columns.entries()) {
-      column.style.transform = shifts[side] ? `translateY(${shifts[side]}px)` : "";
-    }
-    layout.blocks.forEach(drawBlock);
+    if (redraw) layout.blocks.forEach(drawBlock);
   }
 
   function schedule() {
@@ -1136,24 +1195,23 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
     if (!aligned || !range || pointer !== null || range === pointerRange) return;
     const parent = range.startContainer.parentElement;
     const column = parent && parent.closest(".gr-side");
-    const side = columns.indexOf(column);
-    if (side < 0 || !column.contains(range.endContainer)) return;
-    selection = { range, side };
+    const group = groups.find((g) => g.columns.includes(column));
+    if (!group || !column.contains(range.endContainer)) return;
+    selection = { range, group, side: group.columns.indexOf(column) };
     schedule();
   }
 
   // The browser can find text at its current position before the columns catch up to the native scroll. Reveal that
   // match once in shared coordinates, then leave subsequent scrolling alone.
-  function revealSelection({ range, side }, top, first, last) {
+  function revealSelection({ range, group, side }, top, first, last) {
     if (range !== selectedRange() || last <= first) return top;
     const { top: from, bottom: to } = range.getBoundingClientRect();
-    const center = (from + to) / 2 - shifts[side];
-    const start = Math.min(layout.height, Math.max(0, first - top));
-    const end = Math.max(start, Math.min(layout.height, last - top));
-    const shifted = center + splitOffsets(layout, start, end)[side];
+    const center = (from + to) / 2 - group.shifts[side];
+    const shifted = center + group.start + groupOffsets(group, first - top, last - top)[side];
     if (shifted >= first && shifted < last) return top;
-    const destination = splitSelection(layout, side, center - top, last - first);
-    if (destination === null) return top;
+    const point = splitSelection(group.layout, side, center - top, 0);
+    if (point === null) return top;
+    const destination = clamp(group.start + point - (last - first) / 2, layout.height - (last - first));
     (scroller || win).scrollBy(0, top + destination - first);
     return body.getBoundingClientRect().top;
   }
@@ -1174,7 +1232,8 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
     if (!path) return;
     path.classList.toggle("gr-active", selected);
     // When the columns stay put, only the old and new insets change.
-    if (updateOutline) path.setAttribute("d", splitGeometry(layout.blocks[block], bounds, shifts, selected ? 2 : 1).outline);
+    const range = layout.blocks[block];
+    if (updateOutline) path.setAttribute("d", splitGeometry(range, bounds, range.group.shifts, selected ? 2 : 1).outline);
   }
 
   function markActive(next, updateOutline = true) {
@@ -1216,7 +1275,10 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
 
   const geometry = typeof ResizeObserver === "function" ? new ResizeObserver(remeasure) : null;
   if (geometry) {
-    for (const column of columns) geometry.observe(column);
+    for (const group of groups) {
+      for (const column of group.columns) geometry.observe(column);
+      if (group.row) geometry.observe(group.row);
+    }
     geometry.observe(gap);
   }
   const fonts = doc.fonts;
@@ -1249,12 +1311,14 @@ function mountSplit(doc, { element, blocks, columns, sides, gap, body, svg }, ct
       const rect = row.getBoundingClientRect();
       const [first, last] = viewport();
       let delta;
-      if (layout && aligned && columns[side].contains(row)) {
+      const column = row.closest(".gr-side");
+      const group = groups.find((g) => g.columns[side] === column);
+      if (layout && aligned && group) {
         // Take the shared position of the row with no clamp to the section, then let the scroller clamp the result.
-        const position = (rect.top + rect.bottom) / 2 - columns[side].getBoundingClientRect().top;
-        const shared = splitSelection(layout, side, position, 0);
+        const position = (rect.top + rect.bottom) / 2 - column.getBoundingClientRect().top;
+        const shared = splitSelection(group.layout, side, position, 0);
         if (shared === null) return false;
-        delta = body.getBoundingClientRect().top + shared - (first + last) / 2 - offset;
+        delta = body.getBoundingClientRect().top + group.start + shared - (first + last) / 2 - offset;
       } else {
         // Short columns and the expanded tail stay in document coordinates.
         if (!(rect.height > 0)) return false;
@@ -1352,8 +1416,9 @@ function lineActions(root, handle, model, options, viewport) {
       if (start || end) {
         if (!start || !end || start.pane !== end.pane) return [];
         if (start.pane === current.pane && start.index <= current.index && current.index <= end.index) {
-          // order counts gap records. The pane index counts only visible lines.
-          if (unified && end.order - start.order !== end.index - start.index) return [];
+          // Unified counts operations, including gaps. Split counts source lines on the selected side.
+          const distance = unified ? end.order - start.order : (end.old ?? end.new) - (start.old ?? start.new);
+          if (distance !== end.index - start.index) return [];
           a = start;
           b = start !== end && range.endOffset === 0 && startsLine(range.endContainer)
             ? end.pane.lines[end.index - 1] : end;
@@ -1672,7 +1737,6 @@ export function mount(container, comparison, options = {}) {
   }
 
   const sideName = (side) => (side ? "new" : "old");
-  const hiddenRun = (side, line) => fold?.runs.find((run) => !fold.expanded.has(run.key) && line - 1 >= run[side].from && line - 1 < run[side].to);
 
   // A click keeps the button under the pointer. Programmatic reveals use
   // the source line instead, as do changes of view and width.
@@ -1815,15 +1879,20 @@ export function mount(container, comparison, options = {}) {
     get folds() {
       return fold ? fold.runs.map((run) => ({ key: run.key, lines: run.hidden, expanded: fold.expanded.has(run.key) })) : [];
     },
-    reveal(side, line) {
-      if (!model || disposed || (side !== "old" && side !== "new") || !Number.isSafeInteger(line)) return false;
-      // A shown line needs no change, even in an excerpt whose numbers pass the count of its rows.
-      if (handle.lineAt(side, line)) return true;
-      const run = hiddenRun(side, line);
-      if (!run) return false;
-      fold.expanded.add(run.key);
-      redraw(readingPosition(true));
-      return !!handle.lineAt(side, line);
+    reveal(side, first, last = first) {
+      if (!model || disposed || (side !== "old" && side !== "new")) return false;
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return false;
+      if (reduced) return handle.rangeText(side, first, last) !== null;
+      if (last > (side === "old" ? model.oldLines : model.newLines).length) return false;
+      let changed = false;
+      for (const run of fold?.runs || []) {
+        if (run[side].from >= last) break;
+        if (run[side].to < first || fold.expanded.has(run.key)) continue;
+        fold.expanded.add(run.key);
+        changed = true;
+      }
+      if (changed) redraw(readingPosition(true));
+      return true;
     },
     anchor() {
       const found = disposed ? null : readingPosition(true);
