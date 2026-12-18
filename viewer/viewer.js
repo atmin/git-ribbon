@@ -1532,13 +1532,14 @@ function lineActions(root, handle, model, options, viewport) {
 // With prepared input, onLineAction(ranges) adds a gutter button with lineActionLabel. Each choice is
 // { side, first, last, order }. Unified context can offer both sides. A mixed or broken range gives no choices.
 // focusLine(side, line) returns focus to the button. setMarkers([{ side, line, element }]) replaces host markers.
-// For a full prepared comparison, fold (true, or { expanded: Set }) hides the unchanged lines at the start and the end
-// of the file, except three lines of context, when at least three would be hidden. One button per run shows or hides it.
-// The optional set holds the keys "start" and "end" of the open runs, so a host keeps them across mounts. Hidden lines
-// keep their numbers, have no row, and lineAt gives null for them. reveal(side, line) opens the run that hides a line
-// and returns whether the line has a row. folds lists { key, lines, expanded }. anchor() captures the reading position
-// { side, line, offset } and restore(anchor) returns to it, opening a run that hides the line; it returns whether it
-// could. ownsScroll(), when it returns false, stops a change of width from restoring the reading position.
+// For full prepared input, fold (true or { expanded: Set }) leaves three unchanged lines beside each change.
+// Each fold hides at least three lines at either end of the file or at least 20 between changes.
+// folds lists { key, lines, expanded }. Reuse the set of open keys across mounts of the same comparison.
+// Hidden lines keep their numbers and text. lineAt returns null for them. Selections across them give no choices.
+// reveal(side, first, last = first) opens all folds in the inclusive range in one redraw. It returns false for
+// an invalid range or missing lines. Look up rows again after expansion.
+// anchor() captures the reading position { side, line, offset }. restore(anchor) reveals the line and returns
+// whether it could restore the position. When ownsScroll() returns false, width changes skip this restoration.
 export function mount(container, comparison, options = {}) {
   const c = comparison;
   const prepared = c.original !== undefined || c.edits !== undefined;

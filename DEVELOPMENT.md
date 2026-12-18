@@ -235,25 +235,35 @@ Use real images for the PNG, JPEG and WebP samples. Make one commit per comparis
 
 Start with a report of one text change. Check that **Files** opens and the report reads the file record once.
 Then prepare a comparison with nested paths, many short files and a final summary.
-Include a rename and two adjacent images, starting with an animated GIF.
-In a long text file, make two changes and leave at least six unchanged lines at both ends.
+Include a rename, similarly named tests, JSON, Markdown and two adjacent images, starting with an animated GIF.
+In a long file with wrapped lines, leave at least six unchanged lines at both ends.
+Separate edits with 25, 26 and 30 unchanged lines. Include a long insertion and a long deletion.
 Open the report offline. Check that the tree highlights the first file and only nearby comparisons load.
 
 1. Collapse and expand folders. Check the order, statuses and names, including both names of a rename.
+   At the default 225 pixels, check the icons and shortened test names in both themes. Hover for full paths.
    Scroll down and back up. As each file header reaches the top, check the tree highlight, change counter and active outline.
    Choose several files quickly, ending with the final summary. Expect its header to stay in place as earlier files load.
-2. Check both edges of the long file in Split and Unified. Expect three context lines at each fold and all lines between changes.
-   Click **Show** and expect extra lines below the button. Click **Hide**. The button should stay in place through both clicks.
-   Expand the fold again. Close **Files** partway through those lines, then reopen it. Check the reading line and its number.
-3. Resize the comparison across 720 pixels with two files visible. At a window size of 390 × 430 pixels, expect the tree above the comparison.
-   Test all four arrow keys. Check that jumps and comment visits leave the target below the headers.
-4. Expand a fold in a neighboring file and comment on a range there.
+2. In Split and Unified, check both ends and the three stretches between edits. Expect 25 lines visible, then folds hiding 20 and 24 lines.
+   Check for three context lines beside each change. Click **Show** and expect extra lines below the full-width button.
+   Click **Hide**. The button should stay in place through both clicks. Leave one fold open, switch views and revisit the file.
+   Check each fold, the ribbons and line numbers. Close **Files** partway through the expanded lines, then reopen it.
+3. Scroll the tree away from the selected file. Drag the divider and check that the tree keeps its scroll position.
+   Double-click to fit the longest visible name. Collapse a folder and check the fit again. Double-click to restore the previous width.
+   Tab to the divider. Test Left and Right with and without Shift, Home, End, Enter and Space.
+   Expect widths from 164 pixels to the smaller of 520 pixels and 46% of the workspace. Close and reopen **Files** to check the width.
+4. Drag across the 720-pixel comparison width with two files visible. Resize the window to 390 × 430 pixels and back.
+   Expect the tree above the comparison at 700 pixels or narrower. Check the selected file and reading line through each resize.
+   Return focus to the comparison. Test all four arrow keys. Check that jumps and comment visits leave the target below the headers.
+5. Select across a closed fold in a neighboring file and click **+**. Expect “Select consecutive lines on one side.”
+   Expand the fold and comment across it.
    With the draft open, check that the current file stays selected and **Files** stays disabled.
-   Save, fold the range and revisit it. Check both ends, the markers and the copied text. Check that Escape closes the comment list before the tree.
-5. Check each image's controls and file comments. Click **Play**, then press Right. Expect playback to pause, or stop for native playback.
-   Repeat the memory and read checks with **Files** open. Each nearby image pair can have two live posters.
-   Nearby files can load together and a return visit can read a file again.
-   Check that distant comparisons release their viewers and images. Close **Files** and expect only the current comparison to remain.
+   Save, close the fold and revisit the comment. Check the whole range, markers and copied text. Check that Escape closes the comment list before the tree.
+
+Check each image's controls and file comments. Click **Play**, then press Right. Expect playback to pause, or stop for native playback.
+Repeat the memory and read checks with **Files** open. Each nearby image pair can have two live posters.
+Nearby files can load together and a return visit can read a file again.
+Check that distant comparisons release their viewers and images. Close **Files** and expect only the current comparison to remain.
 
 ## Release
 

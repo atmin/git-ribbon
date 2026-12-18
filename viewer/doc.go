@@ -127,19 +127,26 @@
 //
 // # Folding unchanged lines
 //
-// Pass { fold: true } to fold the unchanged ends of a full prepared comparison.
-// Each fold hides at least three lines and leaves three beside the change.
-// The viewer never folds between changes. Raw input and excerpts ignore fold.
+// Pass { fold: true } to fold unchanged lines in a full prepared comparison.
+// Each fold leaves three lines beside each change. It hides at least three
+// lines at either end of the file or at least 20 between changes.
+// Raw input and excerpts ignore fold.
 //
 // To keep expansions across mounts, pass { fold: { expanded } } with a Set
-// for each file. The viewer adds and removes the keys "start" and "end".
+// for each file. The viewer adds and removes keys as folds open and close.
+// The ends use "start" and "end". Treat keys between changes as opaque.
 // The handle's folds property lists { key, lines, expanded } for each fold.
 // lines counts the lines that the fold can hide.
 //
 // lineAt(side, line) takes a one-based line number and returns the row or null.
 // Hidden lines keep their numbers and source text but have no row.
-// reveal(side, line) opens the relevant fold and returns whether a row exists.
-// Opening a fold rebuilds the rows. Look them up again after revealing a range.
+// rangeText includes hidden lines. If a selection crosses hidden lines,
+// onLineAction receives an empty array.
+//
+// reveal(side, first, last = first) takes an inclusive, one-based range.
+// It opens every fold that overlaps the range, even if both ends are visible.
+// It returns false for an invalid range or missing lines, including gaps
+// in excerpts. Expansion rebuilds the rows once. Look them up again afterward.
 //
 // # Numbered excerpts
 //

@@ -76,6 +76,11 @@ Delete the temporary copy when you finish.
 
 Every report starts with **Files** open. Scroll through the changed files on one page.
 The tree highlights the current file. Choose a file to jump to its first change or summary.
+Icons distinguish source files, tests, JSON and Markdown. Hover over a shortened filename to see the full path and status.
+
+Drag the divider beside **Files** to give more space to names or code.
+Double-click to fit the longest visible name within the available space. Double-click again to restore the previous width.
+The report remembers your choice when you reopen **Files**. On narrow screens the tree moves above the comparison.
 
 Choose **Show** to reveal folded lines and **Hide** to fold them again.
 Close **Files** to focus on one file at full width. Use the picker to switch files.
@@ -89,6 +94,14 @@ With the page focused and no text selected, use these keys.
 | Up or Down | Visit the previous or next change across files. Skip summaries. |
 | Escape | Close a dialog or cancel a draft first. Otherwise, close **Files**. |
 
+Tab to the divider to adjust **Files** with the keyboard.
+
+| Key | Action |
+| --- | --- |
+| Left or Right | Resize by 8 pixels. Hold Shift to move 32 pixels. |
+| Home or End | Set the minimum or maximum width. |
+| Enter or Space | Fit visible names or restore the previous width. |
+
 <details>
 <summary>How do I read the ribbons, colors and folds?</summary>
 
@@ -99,8 +112,9 @@ At the end of either file, up to one screen of blank space shows where the other
 **Unified** puts removed and added lines in one column. Comparisons narrower than 720 pixels use this view automatically.
 Both views highlight changed phrases.
 
-With **Files** open, full text comparisons fold long unchanged sections before the first change and after the last.
-Each fold leaves three lines of context. Lines between changes stay visible.
+With **Files** open, Git Ribbon folds long stretches of unchanged lines and leaves three beside each change.
+Each fold hides at least 20 lines between changes or at least three at either end of the file.
+Open each fold separately. It stays open when you switch views or return to the file.
 Closing **Files** expands the full text. Gaps in numbered excerpts stay in both views.
 
 </details>
@@ -157,7 +171,7 @@ In that mode, **Divider** and **Difference** use the first frames. Animated PNG 
 ## 3. Leave comments
 
 For one line, hover over it and click **+**. For a range, select text on one side and click **+** beside a selected line.
-The selection cannot cross a gap.
+Expand any folds in the range before selecting it. A selection cannot cross a gap in an excerpt.
 You can comment on deleted lines and unchanged context. In **Unified**, choose **Old** or **New** for unchanged lines.
 
 | Task | How to do it |
