@@ -41,7 +41,7 @@ func sampleFiles(visit func(gitdiff.Prepared) error) error {
 			info.Kind, info.Reason = "summary", gitdiff.ReasonBinary
 			info.Counts, info.Changes = nil, 0
 		case 2:
-			info.Kind, info.Reason = "excerpt", gitdiff.ReasonOriginalSize
+			info.Kind, info.Reason = "excerpt", "old side has 10,001 lines (limit 10,000)"
 			p.Excerpt = &gitdiff.ExcerptRecord{OldName: name, NewName: name, Reason: info.Reason, Excerpts: []gitdiff.Excerpt{
 				{OldStart: 700, NewStart: 700, OldCount: 1, NewCount: 1, Original: "was\n", Edits: []gitdiff.Edit{{Remove: 1, Insert: "now\n"}}},
 			}}

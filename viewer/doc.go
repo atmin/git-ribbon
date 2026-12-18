@@ -42,9 +42,11 @@
 // skips a side with a run longer than 4,096 UTF-16 units made up of letters,
 // digits, underscores, dollar signs or non-ASCII characters.
 //
-// Split and numbered Unified show syntax on full comparisons within the size
-// limits. Raw Unified and excerpts keep their plain text. The viewer reads
-// no global Prism and bundles no grammars.
+// Split allows up to 1 MiB of UTF-8 text and 10,000 lines per side.
+// Each side counts one line plus each LF. Larger inputs use Unified.
+// Split and numbered Unified skip syntax coloring on both sides if either
+// exceeds 256 KiB. Raw Unified and excerpts always skip syntax coloring.
+// The viewer reads no global Prism and bundles no grammars.
 //
 // Call comparison.dispose() before replacing or removing the container.
 // This releases the listeners and observers and removes the comparison.
@@ -156,7 +158,7 @@
 //	{
 //	  "oldName": "a/path.txt",
 //	  "newName": "b/path.txt",
-//	  "reason": "the original is larger than the limit",
+//	  "reason": "old side has 1.4 MiB (limit 1 MiB)",
 //	  "excerpts": [
 //	    {"oldStart": 97, "oldCount": 2, "newStart": 97, "newCount": 3,
 //	     "original": "context\nold\n", "edits": [[1, 1, "new\nextra\n"]]},

@@ -202,32 +202,27 @@ func TestParseHunks(t *testing.T) {
 		if hs := fits(rows(MaxSideLines + 1)); hs.Unsupported == "" || len(hs.List) != 0 {
 			t.Errorf("one row over: %+v", hs)
 		}
-		line := func(n int) string {
-			return "@@ -0,0 +1 @@\n+" + strings.Repeat("y", n) + "\n"
+		if hs := fits("@@ -0,0 +1 @@\n+" + strings.Repeat("y", MaxLineBytes) + "\n"); hs.Unsupported != "" {
+			t.Errorf("maximum patch line plus LF: %q", hs.Unsupported)
 		}
-		if hs := fits(line(MaxSideBytes - 1)); hs.Unsupported != "" {
-			t.Errorf("line plus LF at the limit: %q", hs.Unsupported)
-		}
-		if hs := fits(line(MaxSideBytes)); hs.Unsupported == "" {
-			t.Errorf("one byte over")
-		}
-		noEOL := "@@ -0,0 +1 @@\n+" + strings.Repeat("y", MaxSideBytes) + "\n\\ No newline at end of file\n"
+		noEOL := fullPatchWithLF() + noEOLMarkerLine
 		if hs := fits(noEOL); hs.Unsupported != "" {
 			t.Errorf("a last line without LF counts no LF: %q", hs.Unsupported)
 		}
 		// A removal counts on the old side only.
-		over := "@@ -1,2 +1,2 @@\n-" + strings.Repeat("a", MaxSideBytes-3) + "\n b\n+c\n"
+		padding := strings.Repeat("-"+strings.Repeat("a", MaxLineBytes-1)+"\n", 3)
+		over := "@@ -1,5 +1,2 @@\n" + padding + "-" + strings.Repeat("a", MaxLineBytes-3) + "\n b\n+c\n"
 		if hs := fits(over); hs.Unsupported != "" {
 			t.Errorf("old side exactly full: %q", hs.Unsupported)
 		}
-		over = "@@ -1,2 +1,2 @@\n-" + strings.Repeat("a", MaxSideBytes-2) + "\n b\n+c\n"
+		over = "@@ -1,5 +1,2 @@\n" + padding + "-" + strings.Repeat("a", MaxLineBytes-2) + "\n b\n+c\n"
 		if hs := fits(over); hs.Unsupported == "" {
 			t.Errorf("old side one byte over")
 		}
 	})
 
 	t.Run("oversized input is drained without retaining it", func(t *testing.T) {
-		huge := "@@ -0,0 +1 @@\n+" + strings.Repeat("y", 5*MaxSideBytes) + "\n" + "garbage that is never parsed\n"
+		huge := "@@ -0,0 +1 @@\n+" + strings.Repeat("y", 5*MaxLineBytes) + "\n" + "garbage that is never parsed\n"
 		cr := &countingReader{r: strings.NewReader(huge)}
 		hs, err := ParseHunks(cr)
 		if err != nil {
@@ -246,7 +241,7 @@ func TestParseHunks(t *testing.T) {
 		}
 		// A read error while draining still surfaces.
 		boom := errors.New("boom")
-		_, err = ParseHunks(&failingReader{data: "@@ -0,0 +1 @@\n+" + strings.Repeat("y", 2*MaxSideBytes), err: boom})
+		_, err = ParseHunks(&failingReader{data: "@@ -0,0 +1 @@\n+" + strings.Repeat("y", 2*MaxLineBytes), err: boom})
 		if !errors.Is(err, boom) {
 			t.Errorf("got %v", err)
 		}

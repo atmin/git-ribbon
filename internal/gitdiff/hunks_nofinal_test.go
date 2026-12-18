@@ -73,15 +73,21 @@ func TestParseHunksLineLimitAndFragmentation(t *testing.T) {
 	}
 }
 
+// The final LF puts the new side one byte over its limit.
+func fullPatchWithLF() string {
+	return "@@ -0,0 +1,4 @@\n" + strings.Repeat("+"+strings.Repeat("y", MaxLineBytes-1)+"\n", 3) +
+		"+" + strings.Repeat("y", MaxLineBytes) + "\n"
+}
+
 func TestParseHunksUnsupportedReasons(t *testing.T) {
 	cases := []struct {
 		name, in, want string
 	}{
-		{"line too long", "@@ -0,0 +1 @@\n+" + strings.Repeat("y", MaxLineBytes+1) + "\n", ReasonLineTooLong},
+		{"line too long", "@@ -0,0 +1 @@\n+" + strings.Repeat("y", MaxLineBytes+1) + "\n", "a patch line exceeds 256 KiB"},
 		{"too many rows", fmt.Sprintf("@@ -0,0 +1,%d @@\n", MaxSideLines) + strings.Repeat("+x\n", MaxSideLines) +
-			"@@ -1 +10001 @@\n-a\n+b\n", ReasonTooManyRows},
-		{"too many bytes, actual final LF counted", "@@ -0,0 +1 @@\n+" + strings.Repeat("y", MaxSideBytes) + "\n", ReasonTooManyBytes},
-		{"hunk too large", fmt.Sprintf("@@ -1,%d +1 @@\n x\n", MaxSideLines+1), ReasonHunkTooLarge},
+			"@@ -1 +10001 @@\n-a\n+b\n", "the new side of the patch exceeds 10,000 lines"},
+		{"too many bytes, actual final LF counted", fullPatchWithLF(), "the new side of the patch exceeds 1 MiB"},
+		{"hunk too large", fmt.Sprintf("@@ -1,%d +1 @@\n x\n", MaxSideLines+1), "the old side of a hunk exceeds 10,000 lines"},
 	}
 	for _, c := range cases {
 		hs, err := ParseHunks(strings.NewReader(c.in))

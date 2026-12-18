@@ -11,16 +11,21 @@ import (
 
 func TestClassify(t *testing.T) {
 	t.Run("full sides and excerpt sides include both limits", func(t *testing.T) {
+		if MaxSideBytes != 1<<20 || MaxSideLines != 10_000 || MaxLineBytes != 256<<10 {
+			t.Errorf("side limits %d bytes and %d lines, patch line limit %d bytes", MaxSideBytes, MaxSideLines, MaxLineBytes)
+		}
 		// In the first two pairs the large prefix stays outside the hunk.
 		// In the last two pairs the hunk has three rows of leading context.
 		context := "1\n2\n3\n"
 		prefix := strings.Repeat("ø", (MaxSideBytes-len(context)-4)/2) + "\n" + context
 		lines := strings.Repeat("a\n", MaxSideLines-2)
 		hidden := "omitted\n" + context
+		// Split the visible text across lines to stay within the patch line limit.
+		visible := strings.Repeat(strings.Repeat("x", (256<<10)-1)+"\n", 3) + strings.Repeat("x", (256<<10)-len(context))
 		cases := []struct{ name, common, at, over, smaller, kind, overKind string }{
 			{"bytes", prefix, "xx\n", "xxx\n", "y\n", "full", "excerpt"},
 			{"lines", lines, "x\n", "x\nx\n", "y", "full", "excerpt"},
-			{"excerpt-bytes", hidden, strings.Repeat("x", MaxSideBytes-len(context)), strings.Repeat("x", MaxSideBytes-len(context)+1), "y\n", "excerpt", "summary"},
+			{"excerpt-bytes", hidden, visible, visible + "x", "y\n", "excerpt", "summary"},
 			{"excerpt-lines", hidden, strings.Repeat("x\n", MaxSideLines-4), strings.Repeat("x\n", MaxSideLines-3), "y\n", "excerpt", "summary"},
 		}
 		r := newRepo(t)
@@ -47,7 +52,16 @@ func TestClassify(t *testing.T) {
 		s := r.scope("HEAD")
 		s.Runner.Git = git
 		s.Runner.Env = []string{"RIBBON_LOG=" + log}
+		reasons := map[string]string{
+			"bytes-old-over": "old side has 1,048,577 bytes (limit 1 MiB)",
+			"bytes-new-over": "new side has 1,048,577 bytes (limit 1 MiB)",
+			"lines-old-over": "old side has 10,001 lines (limit 10,000)",
+			"lines-new-over": "new side has 10,001 lines (limit 10,000)",
+		}
 		for _, p := range prepareAll(t, s) {
+			if reason := reasons[p.Path]; reason != "" && (p.Info.Reason != reason || p.Excerpt == nil || p.Excerpt.Reason != reason) {
+				t.Errorf("%s: reason %q, want %q in the index and excerpt", p.Path, p.Info.Reason, reason)
+			}
 			if p.Info.Kind != want[p.Path] || (p.Record != nil) != (p.Info.Kind == "full") ||
 				(p.Excerpt != nil) != (p.Info.Kind == "excerpt") || (p.Info.Reason == "") != (p.Info.Kind == "full") {
 				t.Errorf("%s: got %+v, want %s", p.Path, p.Prepared, want[p.Path])
@@ -70,6 +84,17 @@ func TestClassify(t *testing.T) {
 		}
 	})
 
+	t.Run("larger sizes use MiB", func(t *testing.T) {
+		r := newRepo(t)
+		prefix := strings.Repeat("x", 1_500_000) + "\n1\n2\n3\n"
+		r.commit("base", map[string]string{"f": prefix + "old\n"})
+		r.write("f", prefix+"new\n")
+		got := prepareAll(t, r.scope())
+		if len(got) != 1 || got[0].Excerpt == nil || got[0].Info.Reason != "old side has 1.4 MiB (limit 1 MiB)" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+
 	t.Run("numbered excerpts keep context and line ends", func(t *testing.T) {
 		r := newRepo(t)
 		old := numbered(MaxSideLines, "l")
@@ -86,7 +111,7 @@ func TestClassify(t *testing.T) {
 		}
 		var want any
 		if err := json.Unmarshal([]byte(`{
-			"oldName":"f","newName":"f","reason":"the original is larger than the limit",
+			"oldName":"f","newName":"f","reason":"old side has 10,001 lines (limit 10,000)",
 			"excerpts":[
 				{"oldStart":97,"oldCount":7,"newStart":97,"newCount":8,
 				"original":"l97\nl98\nl99\nl100\nl101\nl102\nl103\n","edits":[[3,1,"one\r\ntwo\n"]]},
@@ -140,7 +165,7 @@ func TestClassify(t *testing.T) {
 		}
 		for name, content := range map[string]string{
 			"bad-old": large + "new\n", "bad-new": large + "new\xff\n", "binary": "a\x00b",
-			"edit": "new\n", "empty": "", "huge": strings.Repeat("x", 5*MaxSideBytes),
+			"edit": "new\n", "empty": "", "huge": strings.Repeat("x", 5*MaxLineBytes),
 			"after\\tname": "", "z": "last\n",
 		} {
 			r.write(name, content)

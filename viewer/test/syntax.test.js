@@ -269,7 +269,7 @@ test("invalid token streams, exceptions and text mismatches drop all syntax for 
 test("check both size limits before tokenization", () => {
   const sizes = [];
   const prism = { languages: { go: {} }, tokenize(text) { sizes.push(text.length); return [text]; } };
-  const bytes = "é".repeat(maxBytes / 2);
+  const bytes = "é".repeat((256 << 10) / 2);
   const lines = "\n".repeat(maxLines - 1) + "x";
   checked("a.go", bytes, prism);
   checked("a.go", lines, prism);
@@ -461,6 +461,42 @@ test("a slow word leaves one side plain without losing text or phrase marks", (t
     assert.equal(c.byClass("gr-word-add")[0].textContent, "name");
   }
   assert.deepEqual(calls, [next]);
+});
+
+test("the 256 KiB syntax limit applies to both sides without losing full comparisons", (t) => {
+  const env = viewerDom(t);
+  const names = { oldName: "a.go", newName: "b.go" };
+  const calls = [];
+  const prism = { languages: { go: {} }, tokenize(text) { calls.push(text.length); return [text]; } };
+  const at = "é".repeat((256 << 10) / 2);
+  const small = "x";
+  for (const [oldText, newText] of [[at, small], [at + "x", small], [small, at + "x"]]) {
+    const h = mount(env.container(), { ...names, oldText, newText }, { prism });
+    assert.equal(h.view, "split");
+    h.dispose();
+  }
+  assert.deepEqual(calls, [at.length, small.length]);
+  const c = env.container();
+  const original = "old value\n" + ("é".repeat(8191) + "x\n").repeat(32) + "last\n";
+  const input = { ...names, original, edits: [[0, 1, "new value\n"], [32, 1, "end\n"]] };
+  const actions = [];
+  // The viewer draws ribbons only after the browser gives them space.
+  env.doc.rectOf = () => ({ top: 0, bottom: 20, left: 0, right: 100, width: 100, height: 20 });
+  const h = mount(c, input, { prism, fold: true, onLineAction: (choices) => actions.push(choices) });
+  env.flush();
+  assert.equal(h.view, "split");
+  assert.equal(c.byClass("gr-band").length, 2);
+  for (const view of ["split", "unified"]) {
+    h.setView(view);
+    assert.equal(h.folds[0].lines, 26);
+    assert.equal(h.lineAt("old", 5), null);
+    assert.equal(c.byClass("gr-word-add")[0].textContent, "new");
+    assert.equal(h.rangeText("new", 1, 1), "new value\n");
+    h.focusLine("new", 1);
+    h.lineAt("new", 1).byClass("gr-action")[0].click();
+    assert.equal(actions.at(-1)[0].side, "new");
+  }
+  assert.deepEqual(calls, [at.length, small.length]);
 });
 
 test("oversized comparisons and excerpts skip syntax on both sides", (t) => {

@@ -102,37 +102,30 @@ func Prepare(ctx context.Context, s Scope, f *File) (Prepared, error) {
 	}
 }
 
-// readOriginal fetches a blob by its full ID. It reads the size first and never
-// fetches a body over the limits.
-func readOriginal(ctx context.Context, r Runner, id string) (text, reason string, err error) {
+// readOriginal returns the blob's size and fetches its body only when it fits.
+func readOriginal(ctx context.Context, r Runner, id string) ([]byte, int64, error) {
 	if len(id) < 40 || strings.Trim(id, "0123456789abcdef") != "" || strings.Trim(id, "0") == "" {
-		return "", "", fmt.Errorf("%w: object ID %.64q", ErrMismatch, id)
+		return nil, 0, fmt.Errorf("%w: object ID %.64q", ErrMismatch, id)
 	}
 	out, err := r.Output(ctx, nil, "cat-file", "-s", id)
 	if err != nil {
-		return "", "", err
+		return nil, 0, err
 	}
-	size, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	size, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 	if err != nil {
-		return "", "", fmt.Errorf("object size %q: %w", out, err)
+		return nil, 0, fmt.Errorf("object size %q: %w", out, err)
 	}
 	if size > MaxSideBytes {
-		return "", ReasonOriginalSize, nil
+		return nil, size, nil
 	}
 	body, err := r.Output(ctx, nil, "cat-file", "blob", id)
 	if err != nil {
-		return "", "", err
+		return nil, 0, err
 	}
-	if len(body) != size {
-		return "", "", fmt.Errorf("object %s has %d bytes, expected %d", id, len(body), size)
+	if int64(len(body)) != size {
+		return nil, 0, fmt.Errorf("object %s has %d bytes, expected %d", id, len(body), size)
 	}
-	if reason := textReason(body); reason != "" {
-		return "", reason, nil
-	}
-	if sideLines(string(body)) > MaxSideLines {
-		return "", ReasonOriginalSize, nil
-	}
-	return string(body), "", nil
+	return body, size, nil
 }
 
 // sideLines counts one line plus each LF, as the viewer does.
@@ -152,10 +145,7 @@ func checkResult(rec *Record) string {
 		newLines += strings.Count(e.Insert, "\n")
 		at += e.Keep + e.Remove
 	}
-	if newBytes > MaxSideBytes || newLines > MaxSideLines {
-		return ReasonResultSize
-	}
-	return ""
+	return sideLimit("new", int64(newBytes), newLines)
 }
 
 // splitKeep splits text into lines that keep their LF.

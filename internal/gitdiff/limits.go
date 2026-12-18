@@ -4,30 +4,24 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// Limits on what is kept from one file while its patch is streamed. They are the
-// thresholds of the memcore viewer. A side counts one line plus each LF, so a last
-// line without a newline adds only its text. A side fits when it reaches either
-// number, inclusive.
+// Full text and numbered excerpts share the viewer's inclusive limits.
+// Each side counts one line plus each LF.
 const (
 	// MaxSideBytes is the most UTF-8 bytes of one side.
-	MaxSideBytes = 262144
+	MaxSideBytes = 1 << 20
 	// MaxSideLines is the most lines of one side.
-	MaxSideLines = 10000
-	// MaxLineBytes is the longest line text, without its newline. A longer line
-	// cannot fit on a side, so the reader stops keeping text when it meets one.
-	MaxLineBytes = MaxSideBytes
+	MaxSideLines = 10_000
+	// MaxLineBytes bounds one patch line without its sign and newline.
+	MaxLineBytes = 256 << 10
 )
 
-// Reasons that ParseHunks gives when it keeps nothing.
 const (
-	ReasonLineTooLong   = "a line is longer than the limit"
-	ReasonTooManyRows   = "the patch has more lines than the limit"
-	ReasonTooManyBytes  = "the patch has more bytes than the limit"
-	ReasonHunkTooLarge  = "a hunk declares more lines than the limit"
+	ReasonLineTooLong   = "a patch line exceeds 256 KiB"
 	maxPosition         = 1<<31 - 1
 	maxLineWithEnding   = MaxLineBytes + 2 // the sign, the text and the LF
 	hunkReadBufferBytes = 64 << 10
@@ -44,9 +38,30 @@ const (
 	ReasonRename       = "the file was renamed without text changes"
 	ReasonMode         = "only the file mode changed"
 	ReasonNoTextChange = "no changed lines"
-	ReasonOriginalSize = "the original is larger than the limit"
-	ReasonResultSize   = "the new text is larger than the limit"
 )
+
+func grouped(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// sideLimit describes a measured file, never a partial patch.
+func sideLimit(name string, size int64, lines int) string {
+	if size > MaxSideBytes {
+		mib := float64(size) / (1 << 20)
+		if mib < 1.05 { // One decimal would round back to the limit.
+			return name + " side has " + grouped(size) + " bytes (limit 1 MiB)"
+		}
+		return fmt.Sprintf("%s side has %.1f MiB (limit 1 MiB)", name, mib)
+	}
+	if lines > MaxSideLines {
+		return name + " side has " + grouped(int64(lines)) + " lines (limit 10,000)"
+	}
+	return ""
+}
 
 // FileInfo is the index entry for one file. A summary needs only this entry.
 type FileInfo struct {
@@ -151,13 +166,16 @@ func Classify(ctx context.Context, r Runner, f *File, hunks Hunks) (Prepared, er
 
 	var original, reason string
 	if f.OldMode != "000000" {
-		var err error
-		original, reason, err = readOriginal(ctx, r, f.OldID)
+		body, size, err := readOriginal(ctx, r, f.OldID)
 		if err != nil {
 			return Prepared{}, err
 		}
-		if reason != "" && reason != ReasonOriginalSize {
+		if reason := textReason(body); reason != "" {
 			return summary(reason)
+		}
+		reason = sideLimit("old", size, 1+bytes.Count(body, []byte{'\n'}))
+		if reason == "" {
+			original = string(body)
 		}
 	}
 	if reason == "" {

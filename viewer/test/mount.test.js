@@ -20,9 +20,9 @@ const label = (b) => b.textContent;
 const isSplit = (root) => root.byClass("gr-split").length === 1;
 const isUnified = (root) => root.byClass("gr-diff").length === 1;
 
-test("viewFor and the limits are those of memcore", () => {
+test("viewFor requires enough width and both sides within the text limits", () => {
   assert.equal(splitMinWidth, 720);
-  assert.equal(maxBytes, 262144);
+  assert.equal(maxBytes, 1 << 20);
   assert.equal(maxLines, 10000);
   assert.equal(viewFor({ fits: true, width: 720 }), "split");
   assert.equal(viewFor({ fits: true, width: 719 }), "unified");
@@ -34,10 +34,10 @@ test("fits counts lines and UTF-8 bytes, inclusive", () => {
   assert.deepEqual(fits(""), { lines: 1, linesFit: true, bytesFit: true });
   assert.equal(fits("\n".repeat(9999)).linesFit, true);
   assert.equal(fits("\n".repeat(10000)).linesFit, false);
-  assert.equal(fits("x".repeat(262144)).bytesFit, true);
-  assert.equal(fits("x".repeat(262145)).bytesFit, false);
-  assert.equal(fits("é".repeat(131072)).bytesFit, true);
-  assert.equal(fits("é".repeat(131072) + "x").bytesFit, false);
+  assert.equal(fits("x".repeat(maxBytes)).bytesFit, true);
+  assert.equal(fits("x".repeat(maxBytes + 1)).bytesFit, false);
+  assert.equal(fits("é".repeat(maxBytes / 2)).bytesFit, true);
+  assert.equal(fits("é".repeat(maxBytes / 2) + "x").bytesFit, false);
 });
 
 test("719 pixels show Unified and 720 pixels show both sides", () => {
@@ -97,9 +97,9 @@ test("raw Unified is the patch of memcore with three lines of context", () => {
 test("size limits are inclusive and a larger side falls back to Unified without an observer", () => {
   withDom((env) => {
     const sets = [
-      ["x".repeat(262143) + "\n", "y" + "x".repeat(262142) + "\n", true],
-      ["x".repeat(262144), "y" + "x".repeat(262143), true],
-      ["x".repeat(262144), "y" + "x".repeat(262144), false],
+      ["x".repeat(maxBytes - 1) + "\n", "y" + "x".repeat(maxBytes - 2) + "\n", true],
+      ["x".repeat(maxBytes), "y" + "x".repeat(maxBytes - 1), true],
+      ["x".repeat(maxBytes + 1), "x".repeat(maxBytes), false],
       ["\n".repeat(9999), "y\n" + "\n".repeat(9998), true],
       ["\n".repeat(10000), "y\n" + "\n".repeat(9999), false],
     ];
@@ -117,7 +117,7 @@ test("size limits are inclusive and a larger side falls back to Unified without 
 test("a larger new side also falls back", () => {
   withDom((env) => {
     const c = env.container(1200);
-    mount(c, cmp("a\n", "x".repeat(262145)));
+    mount(c, cmp("a\n", "x".repeat(maxBytes + 1)));
     assert.ok(isUnified(c) && env.observers.length === 0);
   });
 });

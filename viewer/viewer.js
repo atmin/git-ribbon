@@ -325,21 +325,39 @@ function excerptLines(c) {
   return { oldLines, newLines, ops, blocks: blocksOf(ops, oldLines, newLines), reason: c.reason, digits };
 }
 
-// The limits of a full comparison, copied from memcore (internal/wiki/static/tokens.js at 2de07e8). A text counts one
-// line, plus one for each line feed.
-export const maxBytes = 262144;
+// Full comparisons and excerpts share these per-side limits. Syntax coloring has a lower byte limit.
+export const maxBytes = 1 << 20;
 export const maxLines = 10000;
+const maxSyntaxBytes = 256 << 10;
 
 // splitMinWidth is the least width in pixels that shows both sides.
 export const splitMinWidth = 720;
 
-// fits measures text against the limits: { lines, linesFit, bytesFit }. It counts the line feeds in one scan, with no
-// array. It encodes the text only when its length could fit, since each UTF-16 unit takes one byte or more.
-export function fits(text) {
+// A side counts one line plus each line feed.
+function lineCount(text, limit = Infinity) {
   let lines = 1;
-  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lines++;
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) {
+    if (++lines > limit) break;
+  }
+  return lines;
+}
+
+// fits reports the full line count and each limit independently.
+export function fits(text) {
+  const lines = lineCount(text);
   const bytesFit = text.length <= maxBytes && new TextEncoder().encode(text).byteLength <= maxBytes;
   return { lines, linesFit: lines <= maxLines, bytesFit };
+}
+
+// Measure the larger side once for both Split and syntax. Each UTF-16 unit takes at least one byte.
+function displayBytes(limit, ...sides) {
+  let bytes = 0;
+  for (const text of sides) {
+    if (text.length > limit || lineCount(text, maxLines) > maxLines) return Infinity;
+    bytes = Math.max(bytes, new TextEncoder().encode(text).byteLength);
+    if (bytes > limit) break;
+  }
+  return bytes;
 }
 
 // File names and token names can contain arbitrary strings. Neither map
@@ -445,10 +463,13 @@ function slowSyntaxInput(language, text) {
 // A null role uses ordinary text. A null result leaves the whole side plain.
 export function syntaxRuns(name, text, prism) {
   if (!prism || typeof name !== "string" || typeof text !== "string") return null;
+  if (displayBytes(maxSyntaxBytes, text) > maxSyntaxBytes) return null;
+  return tokenize(name, text, prism);
+}
+
+function tokenize(name, text, prism) {
   const language = syntaxLanguage(name, text);
-  if (!language) return null;
-  const { linesFit, bytesFit } = fits(text);
-  if (!linesFit || !bytesFit || slowSyntaxInput(language, text)) return null;
+  if (!language || slowSyntaxInput(language, text)) return null;
   try {
     const { languages } = prism;
     if (!languages || !Object.hasOwn(languages, language) || typeof prism.tokenize !== "function") return null;
@@ -1562,10 +1583,8 @@ export function mount(container, comparison, options = {}) {
     for (const key of ["oldText", "newText"]) if (typeof c[key] !== "string") throw new TypeError(`${key} must be a string`);
   }
   const doc = container.ownerDocument;
-  const canSplit = !reduced && [oldText, newText].every((text) => {
-    const { linesFit, bytesFit } = fits(text);
-    return linesFit && bytesFit;
-  });
+  const bytes = reduced ? Infinity : displayBytes(maxBytes, oldText, newText);
+  const canSplit = bytes <= maxBytes;
   const state = { fits: canSplit, width: contentWidth(container), choice: options.view === "unified" ? "unified" : "split" };
   let view = "";
   let disposed = false;
@@ -1778,10 +1797,10 @@ export function mount(container, comparison, options = {}) {
     }
     // Raw Unified can stay a plain patch for the entire mount. Prepare
     // both sides on first use and cache even failed tokenizations.
-    if (!syntax && canSplit && options.prism) {
+    if (!syntax && bytes <= maxSyntaxBytes && options.prism) {
       syntax = {
-        old: syntaxRuns(c.oldName, oldText, options.prism),
-        new: syntaxRuns(c.newName, newText, options.prism),
+        old: tokenize(c.oldName, oldText, options.prism),
+        new: tokenize(c.newName, newText, options.prism),
       };
     }
     if (view === "unified") {

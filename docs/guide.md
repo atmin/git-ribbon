@@ -122,8 +122,9 @@ Closing **Files** expands the full text. Gaps in numbered excerpts stay in both 
 <details>
 <summary>Why do I see excerpts or a summary?</summary>
 
-A full text comparison allows 262,144 UTF-8 bytes and 10,000 lines per side.
-If either side exceeds a limit, Git Ribbon tries numbered excerpts. If those also exceed a limit, it shows a summary.
+Each side can contain up to 1 MiB of UTF-8 text and 10,000 lines. A final newline counts as an extra line.
+If either side exceeds a limit, Git Ribbon explains why and shows numbered excerpts.
+You get a summary if the excerpts also exceed a limit or a patch line exceeds 256 KiB.
 
 Unsupported binary files, invalid UTF-8, symlinks, submodules, type changes, pure renames and mode-only changes also get summaries.
 
@@ -137,7 +138,8 @@ Git Ribbon checks the final extension on each side, ignoring case. It recognizes
 `.html .xml .svg .css`, `.md`, `.sql` and `.diff .patch`.
 If the extension gives no match, Git Ribbon checks for a shell, Python or Node.js shebang.
 
-Excerpts and unknown languages keep change marks without syntax colors.
+If either side exceeds 256 KiB, both sides keep change marks without syntax colors.
+Excerpts and unknown languages also skip syntax colors.
 In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code units disables syntax colors on that side.
 
 </details>

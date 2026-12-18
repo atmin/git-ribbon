@@ -37,7 +37,7 @@ test("the Go fixture has a small index and two independent gzip records", async 
   ]);
   assert.deepEqual(await inflateRecord(Records[0]), full);
   assert.deepEqual(await inflateRecord(Records[2]), {
-    oldName: "long.txt", newName: "long.txt", reason: "the original is larger than the limit",
+    oldName: "long.txt", newName: "long.txt", reason: "old side has 10,001 lines (limit 10,000)",
     excerpts: [{ oldStart: 700, newStart: 700, oldCount: 1, newCount: 1, original: "was\n", edits: [[0, 1, "now\n"]] }],
   });
   assert.equal(Records[1], undefined);

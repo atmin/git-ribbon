@@ -14,7 +14,7 @@ function record() {
   return {
     oldName: "old.txt",
     newName: "new.txt",
-    reason: "the original is larger than the limit",
+    reason: "old side has 1.4 MiB (limit 1 MiB)",
     excerpts: [
       { oldStart: 97, oldCount: 4, newStart: 97, newCount: 5, original: "one\nold word\nthree\r\nfour\n", edits: [[1, 1, "new word\nextra\n"], [1, 1, "last\n"]] },
       { oldStart: 120, oldCount: 2, newStart: 121, newCount: 1, original: "gone\nend", edits: [[0, 1, ""]] },
@@ -31,7 +31,7 @@ test("excerpts show labeled Unified rows with both original numbers and explicit
   assert.equal(c.byClass("gr-button")[0].disabled, true);
   assert.equal(c.byClass("gr-split").length, 0);
   assert.equal(env.live().length, 0);
-  assert.match(c.byClass("gr-reduced")[0].textContent, /Reduced context.*the original is larger than the limit/);
+  assert.equal(c.byClass("gr-reduced")[0].textContent, "Reduced context · " + record().reason);
   const gaps = c.byClass("gr-omitted");
   assert.equal(gaps.length, 2);
   assert.match(gaps[0].textContent, /1–96/);

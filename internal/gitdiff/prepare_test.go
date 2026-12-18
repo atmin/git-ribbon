@@ -339,7 +339,7 @@ func TestPrepare(t *testing.T) {
 		// The original fits at the limit. One inserted line makes the new side too long.
 		r.write("h.txt", many+"x\n")
 		got := prepareAll(t, r.scope())
-		if len(got) != 1 || got[0].Excerpt == nil || got[0].Info.Reason != ReasonResultSize {
+		if len(got) != 1 || got[0].Excerpt == nil || got[0].Info.Reason != "new side has 10,001 lines (limit 10,000)" {
 			t.Fatalf("got %+v", got)
 		}
 		// Replacing one line keeps both sides at the limit.

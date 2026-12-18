@@ -97,12 +97,12 @@ type side struct {
 }
 
 func (s *side) add(n int) { s.rows++; s.text += n }
-func (s *side) over() error {
+func (s *side) over(name string) error {
 	switch {
 	case s.rows+1-s.noEOL > MaxSideLines: // one line plus each LF, as sideLines counts
-		return unsupported(ReasonTooManyRows)
+		return unsupported("the " + name + " side of the patch exceeds 10,000 lines")
 	case s.text+s.rows-s.noEOL > MaxSideBytes:
-		return unsupported(ReasonTooManyBytes)
+		return unsupported("the " + name + " side of the patch exceeds 1 MiB")
 	}
 	return nil
 }
@@ -123,10 +123,10 @@ func (p *hunkParser) run() error {
 	for {
 		line, err := p.readLine()
 		if err == io.EOF {
-			if err := p.oldSide.over(); err != nil {
+			if err := p.oldSide.over("old"); err != nil {
 				return err
 			}
-			if err := p.newSide.over(); err != nil {
+			if err := p.newSide.over("new"); err != nil {
 				return err
 			}
 			return p.finish()
@@ -140,10 +140,10 @@ func (p *hunkParser) run() error {
 			}
 			continue
 		}
-		if err := p.oldSide.over(); err != nil {
+		if err := p.oldSide.over("old"); err != nil {
 			return err
 		}
-		if err := p.newSide.over(); err != nil {
+		if err := p.newSide.over("new"); err != nil {
 			return err
 		}
 		switch {
@@ -221,8 +221,11 @@ func (p *hunkParser) header(line string) error {
 	if err != nil {
 		return fmt.Errorf("%w: hunk header %.60q", err, line)
 	}
-	if oldCount > MaxSideLines || newCount > MaxSideLines {
-		return unsupported(ReasonHunkTooLarge)
+	if oldCount > MaxSideLines {
+		return unsupported("the old side of a hunk exceeds 10,000 lines")
+	}
+	if newCount > MaxSideLines {
+		return unsupported("the new side of a hunk exceeds 10,000 lines")
 	}
 	// Each number is at most maxPosition, so these sums cannot overflow an int64
 	// and, once checked, cannot overflow an int on any platform.
