@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; img-src blob:; style-src 'sha256-bjUJ3+RJFVz6OhgGnQyykbKIFxzVX1t6EJjZO8IZ0A0='; script-src 'sha256-vIF5ZwDgbd8D3VzhCzr0mU+hdunA0A3hfHlfGH8hTX0='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; img-src blob:; style-src 'sha256-0RAWcliNZ3yiF3gjTXc9ymFYImJVKtCVesr8v+K2Zr8='; script-src 'sha256-I8XFRQWgowipgwWY8oiMlrclwu/w17K065d4/XSYroU='">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Git Ribbon</title>
 <style>/* Styles of the Git Ribbon viewer. Every selector sits under .gr-viewer. The colors come from the viewer's own
@@ -142,6 +142,68 @@
 .gr-viewer .gr-word-del { background: var(--gr-del-word); border-radius: 2px; }
 .gr-viewer .gr-word-add { background: var(--gr-add-word); border-radius: 2px; }
 
+/* Only the text changes font. Gutters, actions and markers keep their source positions. */
+.gr-viewer .gr-rendered { font: 15px/1.6 system-ui, sans-serif; padding-block: 1px; }
+.gr-viewer .gr-rendered[role="heading"] { font-weight: 650; letter-spacing: -.025em; line-height: 1.25; padding-block: 9px 5px; }
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-num,
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-sign,
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-action,
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-marker,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-num,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-sign,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-action,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-marker {
+  margin-block-start: 12px;
+}
+/* A missing final LF must not narrow the last row of a table. */
+.gr-viewer .gr-line:has(> .gr-rendered + .gr-eof) { display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
+.gr-viewer .gr-urow:has(> .gr-rendered + .gr-eof) { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); }
+.gr-viewer .gr-rendered + .gr-eof { grid-column: -2; justify-self: start; }
+.gr-viewer .gr-md-h1 { font-size: 26px; }
+.gr-viewer .gr-md-h2 { font-size: 22px; }
+.gr-viewer .gr-md-h3 { font-size: 19px; }
+.gr-viewer .gr-md-h4 { font-size: 17px; }
+.gr-viewer .gr-md-h5 { font-size: 16px; }
+.gr-viewer .gr-md-quote { border-inline-start: 3px solid var(--gr-border); padding-inline-start: 12px; color: var(--gr-muted); }
+.gr-viewer .gr-inline-marker { font: 13px/1.5 var(--gr-mono); color: var(--gr-muted); }
+.gr-viewer .gr-md-done .gr-inline-marker { color: var(--gr-syntax-string); }
+.gr-viewer .gr-md-fence, .gr-viewer .gr-md-separator { color: var(--gr-muted); font: 12px/1.5 var(--gr-mono); padding-block: 0; }
+.gr-viewer .gr-md-code, .gr-viewer .gr-inline-code {
+  background: color-mix(in srgb, var(--gr-fg) 6%, transparent);
+  font: 13px/1.55 var(--gr-mono);
+}
+.gr-viewer .gr-md-code { padding: 2px 8px; }
+.gr-viewer .gr-inline-code { border-radius: 4px; padding: 1px 4px; }
+.gr-viewer .gr-inline-link, .gr-viewer .gr-inline-image { color: var(--gr-hunk); font-weight: 500; }
+.gr-viewer .gr-inline-image { font-style: italic; }
+.gr-viewer .gr-inline-destination { color: var(--gr-muted); font: 12px/1.5 var(--gr-mono); }
+.gr-viewer .gr-md-header, .gr-viewer .gr-md-table {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding-block: 0;
+}
+.gr-viewer .gr-cell { min-width: 0; padding: 4px 6px; border-bottom: 1px solid var(--gr-border); white-space: normal; font-size: 14px; }
+.gr-viewer .gr-md-header .gr-cell { background: color-mix(in srgb, var(--gr-fg) 6%, transparent); font-weight: 600; }
+.gr-viewer .gr-md-rule { align-self: center; border-top: 1px solid var(--gr-border); margin-inline-end: 10px; }
+.gr-viewer .gr-align-right { text-align: right; }
+.gr-viewer .gr-align-center { text-align: center; }
+.gr-viewer .gr-select-old .gr-new, .gr-viewer .gr-select-new .gr-old,
+.gr-viewer .gr-marker, .gr-viewer .gr-markup { user-select: none; -webkit-user-select: none; }
+.gr-viewer .gr-markup {
+  margin-inline-start: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--gr-border);
+  border-radius: 4px;
+  background: var(--gr-bg);
+  color: var(--gr-active);
+  font: 12px/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+.gr-viewer .gr-markup::before { content: attr(aria-label); }
+.gr-viewer .gr-markup:hover { text-decoration: underline; }
+.gr-viewer .gr-markup:focus-visible { outline: 2px solid var(--gr-active); outline-offset: 1px; }
+
 .gr-viewer.gr-annotated .gr-line, .gr-viewer.gr-annotated .gr-urow { position: relative; }
 .gr-viewer .gr-action {
   position: absolute;
@@ -245,6 +307,16 @@ body { margin: 0; }
 .ribbon-header .ribbon-copy.ribbon-copied { background: var(--added); }
 .ribbon-count { font-variant-numeric: tabular-nums; min-width: 1.6em; padding: 2px 3px; border-radius: 6px; background: var(--bar); }
 .ribbon-comments[aria-expanded="true"] { color: var(--comment); background: var(--bar); }
+.ribbon-format-note { font-size: 12px; color: var(--muted); }
+.ribbon-header .ribbon-rendered { margin-left: auto; padding-inline: 8px; border: 1px solid var(--border); color: var(--muted); }
+.ribbon-header .ribbon-rendered[hidden] { display: none; }
+.ribbon-rendered svg { width: 16px; height: 16px; }
+.ribbon-header .ribbon-rendered[aria-pressed="true"] {
+  color: var(--focus);
+  border-color: currentColor;
+  background: color-mix(in srgb, var(--focus) 9%, var(--paper));
+}
+.ribbon-rendered:not([hidden]) + .ribbon-views { margin-left: 0; }
 .ribbon-views { margin-left: auto; padding: 2px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); }
 .ribbon-views button { min-height: 25px; padding-inline: 8px; }
 .ribbon-views svg { width: 15px; height: 15px; }
@@ -434,6 +506,7 @@ body { margin: 0; }
 
 @media (forced-colors: active) {
   .ribbon-section:not(.ribbon-current) .gr-active { --ribbon-outline: CanvasText; }
+  .ribbon-header .ribbon-rendered[aria-pressed="true"],
   .ribbon-tree .ribbon-leaf[aria-current], .ribbon-header .ribbon-files[aria-expanded="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
@@ -1159,6 +1232,149 @@ function build(doc, tag, attrs, kids) {
   return e;
 }
 
+// The host supplies ranges, never markup or replacement text. Accept a
+// complete partition of each line and keep only the fields we use.
+const formatBlocks = new Set(["paragraph", "h1", "h2", "h3", "h4", "h5", "h6", "quote", "list",
+  "task", "done", "fence", "code", "header", "separator", "table"]);
+const formatTokens = new Set(["text", "break", "marker", "syntax", "strong", "em", "code", "link", "image", "destination"]);
+
+function formatSide(formatter, lines) {
+  const rows = formatter(lines.slice());
+  if (!Array.isArray(rows) || rows.length !== lines.length) return null;
+  let left = 32768;
+  const result = [];
+  for (let i = 0; i < lines.length; i++) {
+    const { block, tokens, cells } = rows[i];
+    const line = lines[i];
+    if (!formatBlocks.has(block) || !Array.isArray(tokens) || tokens.length > 512 || tokens.length > left) return null;
+    left -= tokens.length;
+    const end = line.length - (line.endsWith("\r\n") ? 2 : line.endsWith("\n") ? 1 : 0);
+    const row = { block, tokens: [] };
+    let cursor = 0;
+    for (const { from, to, kind } of tokens) {
+      if (from !== cursor || !Number.isInteger(to) || to <= from || !formatTokens.has(kind)) return null;
+      if (kind === "break" ? from !== end || to !== line.length : to > end) return null;
+      if (/[\uD800-\uDBFF]/.test(line[to - 1]) && /[\uDC00-\uDFFF]/.test(line[to])) return null;
+      row.tokens.push({ from, to, kind });
+      cursor = to;
+    }
+    if (cursor !== line.length) return null;
+    if (["header", "separator", "table"].includes(block)) {
+      if (!Array.isArray(cells) || cells.length < 2 || cells.length > 12) return null;
+      row.cells = [];
+      cursor = 0;
+      let index = 0;
+      for (const { from, to, align } of cells) {
+        if (from !== cursor || !Number.isInteger(to) || to <= from || !["left", "center", "right"].includes(align)) return null;
+        while (row.tokens[index]?.to < to) index++;
+        if (row.tokens[index++]?.to !== to) return null;
+        row.cells.push({ from, to, align });
+        cursor = to;
+      }
+      if (cursor !== end) return null;
+    } else if (cells !== undefined) return null;
+    result.push(row);
+  }
+  return result;
+}
+
+function visibleToken(block, kind) {
+  return kind !== "break" && kind !== "syntax" && !(kind === "marker" && (block === "quote" || /^h[1-6]$/.test(block)));
+}
+
+// Keep the original edits and their word runs. Comparing visible text only
+// decides whether to offer a shortcut to inspect an edit in source.
+function formatComparison(model, formatter, viewMarkup) {
+  const old = formatSide(formatter, model.oldLines);
+  const next = formatSide(formatter, model.newLines);
+  if (!old || !next) return null;
+  function visible(lines, rows, { from, to }) {
+    const text = [];
+    for (let i = from; i < to; i++) {
+      const row = rows[i];
+      const parts = [];
+      let cell = 0;
+      for (const token of row.tokens) {
+        if (row.cells?.[cell]?.from === token.from) {
+          parts.push(" ");
+          cell++;
+        }
+        if (!visibleToken(row.block, token.kind)) continue;
+        const value = lines[i].slice(token.from, token.to);
+        parts.push(token.kind === "destination" ? " (" + value + ")" : value);
+      }
+      text.push(parts.join("").replace(/\s+/g, " ").trim());
+    }
+    return text;
+  }
+  model.blocks.forEach((block, index) => {
+    const a = visible(model.oldLines, old, block.old);
+    const b = visible(model.newLines, next, block.new);
+    const same = a.findIndex((text, i) => text === b[i]);
+    if (same < 0 && a.filter(Boolean).join(" ") !== b.filter(Boolean).join(" ")) return;
+    const row = b.length ? next[block.new.from + Math.max(0, same)] : old[block.old.from];
+    row.viewMarkup = () => viewMarkup(index);
+  });
+  return { old, new: next };
+}
+
+// Walk the original word runs once, even through hidden delimiters. A
+// phrase that spans several tokens keeps the formatting of each part.
+function formattedText(doc, line, runs, kind, row, changed) {
+  const { block, cells } = row;
+  const text = build(doc, "span", { class: "gr-text gr-rendered gr-md-" + block });
+  if (/^h[1-6]$/.test(block)) {
+    text.setAttribute("role", "heading");
+    text.setAttribute("aria-level", block[1]);
+  }
+  if (!changed && (block === "fence" || block === "separator")) {
+    const info = block === "fence" && line.replace(/^ {0,3}(?:`{3,}|~{3,})/, "").trim();
+    if (info) text.append(info);
+    else text.classList.add("gr-md-rule");
+    return text;
+  }
+  let parent = text;
+  let cell = 0;
+  const marks = runs?.map((part, i) => part.changed ||
+    runs[i - 1]?.changed && runs[i + 1]?.changed && /^[\t\p{Zs}]+$/u.test(part.text));
+  let run = 0;
+  let end = runs?.[0]?.text.length ?? line.length;
+  for (const token of row.tokens) {
+    const { from, to } = token;
+    if (block !== "separator" && cells?.[cell]?.from === from) {
+      parent = build(doc, "span", { class: "gr-cell gr-align-" + cells[cell++].align });
+      text.append(parent);
+    }
+    if (!visibleToken(block, token.kind)) continue;
+    const tag = ["strong", "em", "code"].includes(token.kind) ? token.kind : "span";
+    let span = parent;
+    if (token.kind !== "text") {
+      span = build(doc, tag, { class: "gr-inline-" + token.kind });
+      if (token.kind === "destination") span.append(" (");
+      parent.append(span);
+    }
+    for (let at = from; at < to;) {
+      while (end <= at) end += runs[++run].text.length;
+      const stop = Math.min(end, to);
+      const slice = line.slice(at, stop);
+      span.append(marks?.[run] ? build(doc, "span", { class: "gr-word gr-word-" + kind }, [slice]) : slice);
+      at = stop;
+    }
+    if (token.kind === "destination") span.append(")");
+  }
+  if (row.viewMarkup) {
+    const button = build(doc, "button", { class: "gr-markup", type: "button", "aria-label": "View markup" });
+    button.addEventListener("click", row.viewMarkup);
+    parent.append(button);
+  }
+  return text;
+}
+
+function lineText(doc, line, runs, kind, syntax, format, changed) {
+  if (format) return formattedText(doc, line, runs, kind, format, changed);
+  return build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs, kind, syntax));
+}
+
 // Walk both sets of boundaries from left to right, always slicing the
 // source. A marked phrase replaces every syntax color under it.
 function textRuns(doc, line, runs, kind, syntax) {
@@ -1202,7 +1418,7 @@ function textRuns(doc, line, runs, kind, syntax) {
 // splitSide returns the column of one side: a row for each line. info has the kind and the runs of the lines that a
 // block changes. The number and the sign are empty elements that the style draws from data attributes, so a copy of
 // the source leaves them out.
-function splitSide(doc, side, lines, info, syntax, fold, middle) {
+function splitSide(doc, side, lines, info, syntax, fold, middle, format) {
   const sign = side === "old" ? "-" : "+";
   const word = side === "old" ? "del" : "add";
   // A hidden line has no row, so the array has a hole at its index.
@@ -1225,7 +1441,7 @@ function splitSide(doc, side, lines, info, syntax, fold, middle) {
     const mark = kind === "same"
       ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
       : build(doc, "span", { class: "gr-sign", "data-sign": sign, role: "img", "aria-label": label });
-    const kids = [num, mark, build(doc, "span", { class: "gr-text" }, textRuns(doc, line, at?.runs, word, syntax?.[i]))];
+    const kids = [num, mark, lineText(doc, line, at?.runs, word, syntax?.[i], format?.[i], !!at)];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const attrs = { class: `gr-line gr-${side} gr-${kind}`, "data-index": String(i) };
     if (at) attrs["data-block"] = String(at.block);
@@ -1255,7 +1471,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // splitView builds the two columns and their shared overlay. Each side
 // holds the rows of its column, then its end marker.
-function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
+function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders, format) {
   const oldInfo = new Map();
   const newInfo = new Map();
   blocks.forEach((block, index) => {
@@ -1272,7 +1488,10 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
     }
   });
   const middle = fold ? fold.runs.filter((r) => r.key !== "start" && r.key !== "end") : [];
-  const sides = [splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle), splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle)];
+  const sides = [
+    splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle, format?.old),
+    splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle, format?.new),
+  ];
   const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
   gap.style.gridRow = `1 / span ${2 * middle.length + 1}`;
   const svg = doc.createElementNS(SVG_NS, "svg");
@@ -1308,7 +1527,7 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
     ...(end ? [foldRow(doc, fold, end)] : []),
     ...(tail ? [tail] : []),
   ]);
-  return { element, blocks, groups, sides: sides.map((s) => s.rows), gap, body, svg };
+  return { element, blocks, groups, sides: sides.map((s) => s.rows), gap, body, svg, tail };
 }
 
 // unifiedView returns the raw Unified patch, one row for each line, with three lines of context.
@@ -1386,7 +1605,7 @@ function foldRow(doc, fold, run) {
 // shown on either side has a row. A fold replaces the lines it hides with one row of its own, and keeps their numbers. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
 // from data attributes so a copy of the source leaves them out. data-old and data-new hold the numbers, which make each
 // row addressable. oldRows and newRows map the actual numbers to rows and dense indices in the visible text.
-function preparedUnified(doc, model, syntax, fold) {
+function preparedUnified(doc, model, syntax, fold, format) {
   const { ops, blocks, oldLines, newLines } = model;
   const oldRuns = new Map();
   const newRuns = new Map();
@@ -1440,6 +1659,7 @@ function preparedUnified(doc, model, syntax, fold) {
     const line = op.kind === "+" ? newLines[n] : oldLines[o];
     const runs = op.kind === "-" ? oldRuns.get(o) : op.kind === "+" ? newRuns.get(n) : null;
     const colors = op.kind === "-" ? syntax?.old?.[o] : syntax?.new?.[n];
+    const formatted = op.kind === "-" ? format?.old[o] : format?.new[n];
     if (op.kind !== "+") attrs["data-old"] = String(oldNumber);
     if (op.kind !== "-") attrs["data-new"] = String(newNumber);
     const kids = [
@@ -1448,7 +1668,7 @@ function preparedUnified(doc, model, syntax, fold) {
       op.kind === " "
         ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
         : build(doc, "span", { class: "gr-sign", "data-sign": op.kind, role: "img", "aria-label": op.kind === "-" ? "Removed line" : "Added line" }),
-      build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs, op.kind === "-" ? "del" : "add", colors)),
+      lineText(doc, line, runs, op.kind === "-" ? "del" : "add", colors, formatted, op.kind !== " "),
     ];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const row = build(doc, "div", attrs, kids);
@@ -1717,7 +1937,7 @@ function visibleBounds(win, scroller, inset) {
 // covers), keys (whether the viewer owns focus and Up/Down), active (the active change on entry) and changed(index),
 // which reports each new active change. It reads rows only at the changes, and never on a scroll. It returns
 // { goTo, dispose }.
-function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx) {
+function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg, tail }, ctx) {
   const { win, scroller, keys } = ctx;
   const changedRows = blocks.map((block) => [...sides[0].slice(block.old.from, block.old.to), ...sides[1].slice(block.new.from, block.new.to)]);
   if (keys) {
@@ -1737,6 +1957,7 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
   let frame;
   let pointer = null;
   let pointerRange;
+  let drag;
   let selection;
 
   const viewport = () => visibleBounds(win, scroller, ctx.inset);
@@ -1877,8 +2098,22 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
     return current && current.rangeCount && !current.isCollapsed ? current.getRangeAt(0) : null;
   }
 
+  // Expanded end lines follow both linked panes in document order. For
+  // a range crossing that fold, exclude the intervening opposite pane
+  // from native selection and copy until the user starts a new selection.
+  function tailSelection(range) {
+    if (!tail) return;
+    const crosses = range && tail.contains(range.startContainer) !== tail.contains(range.endContainer);
+    if (!crosses || drag) {
+      element.classList.toggle("gr-select-old", !!crosses && drag.side === "gr-old");
+      element.classList.toggle("gr-select-new", !!crosses && drag.side === "gr-new");
+    }
+  }
+
   function selectionChanged() {
+    if (drag) constrainSelection();
     const range = selectedRange();
+    tailSelection(range);
     selection = undefined;
     if (!aligned || !range || pointer !== null || range === pointerRange) return;
     const parent = range.startContainer.parentElement;
@@ -1904,14 +2139,66 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
     return body.getBoundingClientRect().top;
   }
 
+  // Leave native selection alone inside a pane. Across the divider the
+  // next node in document order can be hundreds of lines away. Extend the
+  // original selection to the text edge at the pointer's actual height.
+  function constrainSelection() {
+    const current = doc.getSelection();
+    if (!current?.extend || !drag.text.contains(current.anchorNode) || !Number.isFinite(drag.x)) return;
+    function inPane(node) {
+      const target = node?.nodeType === 3 ? node.parentElement : node;
+      const row = target?.closest?.(".gr-line");
+      return row && element.contains(row) && row.classList.contains(drag.side) && target.closest(".gr-text");
+    }
+    const rect = drag.text.getBoundingClientRect();
+    // A vertical drag can reach another file without crossing the divider.
+    if (drag.x >= rect.left && drag.x < rect.right && inPane(current.focusNode)) return;
+    const x = Math.max(rect.left + 1, Math.min(drag.x, rect.right - 1));
+    const caret = doc.caretPositionFromPoint?.(x, drag.y);
+    const range = !caret && doc.caretRangeFromPoint?.(x, drag.y);
+    let node = caret?.offsetNode ?? range?.startContainer;
+    let offset = caret?.offset ?? range?.startOffset;
+    if (!inPane(node)) {
+      // A fold, gutter or the space past a short side has no text caret.
+      drag.rows ??= sides[drag.side === "gr-old" ? 0 : 1].slice(0, -1).filter(Boolean);
+      const index = nearestInterval(drag.rows.length, (i) => {
+        const { top, bottom } = drag.rows[i].getBoundingClientRect();
+        return { start: top, end: bottom };
+      }, drag.y);
+      node = drag.rows[index].children[2];
+      const { top, bottom } = drag.rows[index].getBoundingClientRect();
+      const before = drag.y < top || (drag.y < bottom && drag.x < rect.left);
+      offset = before ? 0 : node.childNodes.length;
+    }
+    if (node !== current.focusNode || offset !== current.focusOffset) current.extend(node, offset);
+  }
+
+  function pointerMove(e) {
+    if (!drag || pointer !== e.pointerId) return;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    constrainSelection();
+  }
+
   function pointerDown(e) {
-    if (e.isPrimary && e.button === 0) pointer = e.pointerId;
+    if (!e.isPrimary || e.button !== 0) return;
+    pointer = e.pointerId;
+    const text = e.target.closest(".gr-text");
+    if (text && !e.target.closest(".gr-markup")) {
+      tailSelection(null);
+      drag = { text, side: text.closest(".gr-old") ? "gr-old" : "gr-new" };
+      win.addEventListener("pointermove", pointerMove);
+    }
   }
 
   function pointerEnd(e) {
     if (pointer !== e.pointerId) return;
-    pointer = null;
+    if (e.type === "pointerup" && drag?.x !== undefined) pointerMove(e);
+    win.removeEventListener("pointermove", pointerMove);
     pointerRange = selectedRange();
+    tailSelection(pointerRange);
+    drag = null;
+    pointer = null;
   }
 
   function markBlock(block, selected, updateOutline) {
@@ -2024,6 +2311,7 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
       if (scroller) scroller.removeEventListener("scroll", scroll);
       win.removeEventListener("scroll", scroll);
       win.removeEventListener("resize", remeasure);
+      win.removeEventListener("pointermove", pointerMove);
       win.removeEventListener("pointerup", pointerEnd);
       win.removeEventListener("pointercancel", pointerEnd);
       doc.removeEventListener("selectionchange", selectionChanged);
@@ -2209,6 +2497,8 @@ function lineActions(root, handle, model, options, viewport) {
 // nearest the visible center and keeps the current line across view switches. onViewChange(view, canSplit) reports
 // the effective view and whether the host can offer split. A host may pass prism with languages and
 // tokenize(text, grammar) for syntax colors in Split and numbered Unified.
+// For full prepared input, formatter(lines) and rendered enable formatted rows (see doc.go).
+// setRendered toggles this mode. rendered gives the effective mode and renderError explains a fallback.
 // It returns { view, setView, goTo, activate, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
 // limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
 // prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
@@ -2257,9 +2547,13 @@ export function mount(container, comparison, options = {}) {
   let view = "";
   let disposed = false;
   let observer = null;
+  let resizeFrame;
   let split = null;
   let uni = null;
   let syntax = null;
+  let formatted = null;
+  let rendered = false;
+  let renderError = "";
   let active = -1;
   const foldable = options.fold && model && !reduced ? foldRuns(model) : [];
   const fold = foldable.length
@@ -2286,6 +2580,9 @@ export function mount(container, comparison, options = {}) {
   }
 
   function scrolled() {
+    // Fractional row heights can produce a delayed one-pixel correction.
+    // Keep the last position so consecutive small scrolls still add up.
+    if (formatted && Math.abs(lastY - win.scrollY) <= 1 && (!scroller || Math.abs(lastTop - scroller.scrollTop) <= 1)) return false;
     const moved = lastY !== win.scrollY || lastTop !== scroller?.scrollTop;
     remember();
     return moved;
@@ -2393,6 +2690,27 @@ export function mount(container, comparison, options = {}) {
     }
   }
 
+  function viewMarkup(index) {
+    if (disposed || !rendered) return;
+    if (options.onViewMarkup) options.onViewMarkup(index);
+    else {
+      handle.setRendered(false);
+      handle.goTo(index);
+    }
+  }
+
+  function enableRendering(value) {
+    if (value && prepared && canSplit && options.formatter && !formatted && !renderError) {
+      try {
+        formatted = formatComparison(model, options.formatter, viewMarkup);
+      } catch {
+        // A broken formatter leaves both sides in source view.
+      }
+      if (!formatted) renderError = "Formatting unavailable. Showing source.";
+    }
+    rendered = !!(value && formatted);
+  }
+
   function update() {
     const next = viewFor(state);
     if (splitButton) {
@@ -2465,14 +2783,15 @@ export function mount(container, comparison, options = {}) {
     }
     // Raw Unified can stay a plain patch for the entire mount. Prepare
     // both sides on first use and cache even failed tokenizations.
-    if (!syntax && bytes <= maxSyntaxBytes && options.prism) {
+    const format = rendered ? formatted : null;
+    if (!format && !syntax && bytes <= maxSyntaxBytes && options.prism) {
       syntax = {
         old: tokenize(c.oldName, oldText, options.prism),
         new: tokenize(c.newName, newText, options.prism),
       };
     }
     if (view === "unified") {
-      const built = preparedUnified(doc, model, syntax, fold);
+      const built = preparedUnified(doc, model, syntax, fold, format);
       content.replaceChildren(built.element);
       uni = built;
       for (const row of built.changed[active] || []) row.classList.add("gr-active");
@@ -2481,10 +2800,12 @@ export function mount(container, comparison, options = {}) {
       return;
     }
     const lines = model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText);
-    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false);
+    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false, format);
     content.replaceChildren(built.element);
     const ctx = {
-      win, scroller, inset, remember, scrolled: track ? scrolled : null,
+      // Restoring a formatted line measures Split synchronously. A
+      // shorter document can clamp the scroll during that measurement.
+      win, scroller, inset, remember, scrolled: track && !formatted ? scrolled : null,
       keys: options.keys !== false,
       active,
       changed: (index) => announce(index, built.blocks.length),
@@ -2492,6 +2813,7 @@ export function mount(container, comparison, options = {}) {
     split = { built, ctrl: mountSplit(doc, built, ctx) };
     remember();
     if (anchor) placeAnchor(anchor);
+    if (track) ctx.scrolled = scrolled;
   }
 
   function choose(choice) {
@@ -2521,7 +2843,15 @@ export function mount(container, comparison, options = {}) {
     observer = new ResizeObserver((entries) => {
       if (disposed || !entries.length) return;
       state.width = entries[entries.length - 1].contentRect.width;
-      update();
+      if (resizeFrame !== undefined) return;
+      // Changing layouts can resize this same container. When the host
+      // restores the formatted line, redraw outside the observer callback.
+      if (formatted && viewFor(state) !== view && options.ownsScroll?.() === false) {
+        resizeFrame = win.requestAnimationFrame(() => {
+          resizeFrame = undefined;
+          if (!disposed) update();
+        });
+      } else update();
     });
     observer.observe(container);
   }
@@ -2534,6 +2864,22 @@ export function mount(container, comparison, options = {}) {
       if (!model || disposed) return;
       markers = entries;
       drawMarkers();
+    },
+    get rendered() {
+      return rendered;
+    },
+    get renderError() {
+      return renderError;
+    },
+    setRendered(value) {
+      if (disposed) return false;
+      const before = rendered;
+      enableRendering(value);
+      if (rendered !== before) {
+        const atStart = (scroller?.scrollTop ?? win.scrollY) <= 0;
+        redraw(atStart || options.ownsScroll?.() === false ? null : readingPosition(true));
+      }
+      return rendered;
     },
     get view() {
       return view;
@@ -2632,6 +2978,7 @@ export function mount(container, comparison, options = {}) {
       if (disposed) return;
       disposed = true;
       if (observer) observer.disconnect();
+      if (resizeFrame !== undefined) win.cancelAnimationFrame(resizeFrame);
       actions?.dispose();
       actions = null;
       markers = [];
@@ -2645,6 +2992,8 @@ export function mount(container, comparison, options = {}) {
       split = null;
       uni = null;
       syntax = null;
+      formatted = null;
+      rendered = false;
       if (splitButton) {
         splitButton.removeEventListener("click", chooseSplit);
         unifiedButton.removeEventListener("click", chooseUnified);
@@ -2652,6 +3001,7 @@ export function mount(container, comparison, options = {}) {
       root.remove();
     },
   };
+  enableRendering(options.rendered);
   update();
   return handle;
 }
@@ -2706,6 +3056,226 @@ Prism.languages.sql={comment:{pattern:/(^|[^\\])(?:\/\*[\s\S]*?\*\/|(?:--|\/\/|#
 !function(e){for(var a="/\\*(?:[^*/]|\\*(?!/)|/(?!\\*)|<self>)*\\*/",t=0;t<2;t++)a=a.replace(/<self>/g,(function(){return a}));a=a.replace(/<self>/g,(function(){return"[^\\s\\S]"})),e.languages.rust={comment:[{pattern:RegExp("(^|[^\\\\])"+a),lookbehind:!0,greedy:!0},{pattern:/(^|[^\\:])\/\/.*/,lookbehind:!0,greedy:!0}],string:{pattern:/b?"(?:\\[\s\S]|[^\\"])*"|b?r(#*)"(?:[^"]|"(?!\1))*"\1/,greedy:!0},char:{pattern:/b?'(?:\\(?:x[0-7][\da-fA-F]|u\{(?:[\da-fA-F]_*){1,6}\}|.)|[^\\\r\n\t'])'/,greedy:!0},attribute:{pattern:/#!?\[(?:[^\[\]"]|"(?:\\[\s\S]|[^\\"])*")*\]/,greedy:!0,alias:"attr-name",inside:{string:null}},"closure-params":{pattern:/([=(,:]\s*|\bmove\s*)\|[^|]*\||\|[^|]*\|(?=\s*(?:\{|->))/,lookbehind:!0,greedy:!0,inside:{"closure-punctuation":{pattern:/^\||\|$/,alias:"punctuation"},rest:null}},"lifetime-annotation":{pattern:/'\w+/,alias:"symbol"},"fragment-specifier":{pattern:/(\$\w+:)[a-z]+/,lookbehind:!0,alias:"punctuation"},variable:/\$\w+/,"function-definition":{pattern:/(\bfn\s+)\w+/,lookbehind:!0,alias:"function"},"type-definition":{pattern:/(\b(?:enum|struct|trait|type|union)\s+)\w+/,lookbehind:!0,alias:"class-name"},"module-declaration":[{pattern:/(\b(?:crate|mod)\s+)[a-z][a-z_\d]*/,lookbehind:!0,alias:"namespace"},{pattern:/(\b(?:crate|self|super)\s*)::\s*[a-z][a-z_\d]*\b(?:\s*::(?:\s*[a-z][a-z_\d]*\s*::)*)?/,lookbehind:!0,alias:"namespace",inside:{punctuation:/::/}}],keyword:[/\b(?:Self|abstract|as|async|await|become|box|break|const|continue|crate|do|dyn|else|enum|extern|final|fn|for|if|impl|in|let|loop|macro|match|mod|move|mut|override|priv|pub|ref|return|self|static|struct|super|trait|try|type|typeof|union|unsafe|unsized|use|virtual|where|while|yield)\b/,/\b(?:bool|char|f(?:32|64)|[ui](?:8|16|32|64|128|size)|str)\b/],function:/\b[a-z_]\w*(?=\s*(?:::\s*<|\())/,macro:{pattern:/\b\w+!/,alias:"property"},constant:/\b[A-Z_][A-Z_\d]+\b/,"class-name":/\b[A-Z]\w*\b/,namespace:{pattern:/(?:\b[a-z][a-z_\d]*\s*::\s*)*\b[a-z][a-z_\d]*\s*::(?!\s*<)/,inside:{punctuation:/::/}},number:/\b(?:0x[\dA-Fa-f](?:_?[\dA-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|(?:(?:\d(?:_?\d)*)?\.)?\d(?:_?\d)*(?:[Ee][+-]?\d+)?)(?:_?(?:f32|f64|[iu](?:8|16|32|64|size)?))?\b/,boolean:/\b(?:false|true)\b/,punctuation:/->|\.\.=|\.{1,3}|::|[{}[\];(),:]/,operator:/[-+*\/%!^]=?|=[=>]?|&[&=]?|\|[|=]?|<<?=?|>>?=?|[@?]/},e.languages.rust["closure-params"].inside.rest=e.languages.rust,e.languages.rust.attribute.inside.string=e.languages.rust.string}(Prism);
 return { languages: Prism.languages, tokenize: Prism.tokenize };
 })();
+
+// The report formats one complete side, including folded lines. Tokens
+// partition each original line in half-open UTF-16 ranges. A break covers
+// the original LF or CRLF. Each table cell owns the pipe to its right.
+// Return null on a budget failure so the host can offer the source.
+export function reportMarkdown(lines) {
+  if (lines.length > 10000) return null;
+  const bodies = [];
+  let size = 0;
+  for (const line of lines) {
+    size += line.length;
+    if (line.length > 16384 || size > 1 << 20) return null;
+    bodies.push(line.replace(/\r?\n$/, ""));
+  }
+
+  const maxTokens = 512;
+  const rows = [];
+  let fence = null;
+  let columns = null;
+  let rawEnd = null;
+  let remaining = 32768;
+  for (let i = 0; i < bodies.length; i++) {
+    const body = bodies[i];
+    const row = { block: "paragraph", tokens: [] };
+    const tokens = row.tokens;
+    const edge = /^ {0,3}(`{3,}|~{3,})/.exec(body);
+    if (fence) {
+      if (edge && edge[1].startsWith(fence) && !body.slice(edge[0].length).trim()) {
+        fence = null;
+        row.block = "fence";
+      } else {
+        row.block = "code";
+      }
+      add(tokens, fence ? "text" : "marker", 0, body.length);
+    } else if (rawEnd || !edge && startsHTML(body)) {
+      columns = null;
+      add(tokens, "text", 0, body.length);
+      if (rawEnd.test(body)) rawEnd = null;
+    } else if (edge && (edge[1][0] === "~" || !body.includes("`", edge[0].length))) {
+      columns = null;
+      fence = edge[1];
+      row.block = "fence";
+      add(tokens, "marker", 0, body.length);
+    } else {
+      const separator = columns && rows[i - 1].block === "header";
+      if (!columns && body.includes("|") && bodies[i + 1]?.includes("|")) {
+        columns = alignment(bodies[i + 1]);
+      }
+      if (columns && tableRow(body, row, columns, separator)) {
+        row.block = separator ? "separator" : rows[i - 1]?.cells ? "table" : "header";
+      } else {
+        columns = null;
+        paragraph(body, row);
+      }
+    }
+    add(tokens, "break", body.length, lines[i].length);
+    remaining -= tokens.length;
+    if (tokens.length > maxTokens || remaining < 0) return null;
+    rows.push(row);
+  }
+  return rows;
+
+  // Inside a comment or raw HTML block, a fence is just text. Skip
+  // ambiguous comment openers after escapes and inline code delimiters.
+  function startsHTML(body) {
+    const tag = /^ {0,3}<(pre|script|style|textarea)(?=[ \t>]|$)/i.exec(body);
+    if (tag) {
+      rawEnd = {
+        pre: /<\/pre[ \t]*>/i, script: /<\/script[ \t]*>/i,
+        style: /<\/style[ \t]*>/i, textarea: /<\/textarea[ \t]*>/i,
+      }[tag[1].toLowerCase()];
+    } else if (/^[^<\\`]*\x3c!--/.test(body)) {
+      rawEnd = /-->/;
+    }
+    return rawEnd;
+  }
+
+  function add(tokens, kind, from, to) {
+    // One extra token signals overflow. Cap even temporary spans on a malformed line.
+    if (to > from && tokens.length <= maxTokens) tokens.push({ kind, from, to });
+  }
+
+  function paragraph(body, row) {
+    if (/^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(body)) {
+      add(row.tokens, "text", 0, body.length);
+      return;
+    }
+    const heading = /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(body);
+    const quote = /^ {0,3}>[ \t]?/.exec(body);
+    const list = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[([ xX])\][ \t]+)?/.exec(body);
+    const prefix = heading || quote || list;
+    const from = prefix?.[0].length || 0;
+    if (heading) row.block = "h" + heading[1].length;
+    else if (quote) row.block = "quote";
+    else if (list) row.block = !list[1] ? "list" : list[1] === " " ? "task" : "done";
+    add(row.tokens, "marker", 0, from);
+    if (/^(?: {4}| {0,3}\t)/.test(body) || body.includes("|") || !inline(body, from, body.length, row.tokens)) {
+      row.tokens.length = prefix ? 1 : 0;
+      add(row.tokens, "text", from, body.length);
+    }
+  }
+
+  // Only plain, rectangular pipe tables qualify. A pipe inside a code
+  // span or link leaves an incomplete inline construct in its cell.
+  function cellsOf(body) {
+    if (!body.includes("|") || body.includes("\\") || /^(?: {4}| {0,3}\t)/.test(body)) return null;
+    const cells = [];
+    let start = 0;
+    for (let i = 0; i <= body.length; i++) {
+      if (i < body.length && body[i] !== "|") continue;
+      const text = body.slice(start, i).trim();
+      if (text || start && i < body.length) cells.push({ start, end: i, text });
+      if (cells.length > 12) return null;
+      start = i + 1;
+    }
+    return cells.length >= 2 ? cells : null;
+  }
+
+  function alignment(body) {
+    const cells = cellsOf(body);
+    if (!cells || !cells.every(({ text }) => /^:?-{3,}:?$/.test(text))) return null;
+    return cells.map(({ text }) => !text.endsWith(":") ? "left" : text.startsWith(":") ? "center" : "right");
+  }
+
+  function tableRow(body, row, align, separator) {
+    const cells = cellsOf(body);
+    if (cells?.length !== align.length) return false;
+    const tokens = [];
+    let from = 0;
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i];
+      const to = i === cells.length - 1 ? body.length : cell.end + 1;
+      if (separator) {
+        add(tokens, "marker", from, to);
+      } else {
+        add(tokens, "syntax", from, cell.start);
+        if (!inline(body, cell.start, cell.end, tokens)) return false;
+        add(tokens, "syntax", cell.end, to);
+      }
+      cells[i] = { from, to, align: align[i] };
+      from = to;
+    }
+    row.cells = cells;
+    row.tokens.push(...tokens);
+    return true;
+  }
+
+  // Scan flat spans. Each opener consumes through its closer or stops
+  // the scan. A malformed span leaves the line literal, with no retry.
+  function inline(body, start, end, tokens) {
+    let plain = start;
+    let at = start;
+    while (at < end) {
+      const ch = body[at];
+      if (ch === "\\" || ch === "<" || ch === "~" && body[at + 1] === "~") return false;
+      const image = ch === "!" && body[at + 1] === "[";
+      if (ch === "[" || image) {
+        const label = at + (image ? 2 : 1);
+        let close = label;
+        while (close < end && body[close] !== "]") {
+          if ("[<\\".includes(body[close])) return false;
+          close++;
+        }
+        if (close + 1 >= end || body[close + 1] !== "(") return false;
+        let depth = 1;
+        let last = close + 2;
+        for (; last < end; last++) {
+          const c = body[last];
+          if (c === ")" && --depth === 0) break;
+          if (c === "(" && ++depth > 2 || /[\s<>\\]/.test(c)) return false;
+        }
+        if (last === end || last === close + 2) return false;
+        add(tokens, "text", plain, at);
+        add(tokens, "syntax", at, label);
+        add(tokens, image ? "image" : "link", label, close);
+        add(tokens, "syntax", close, close + 2);
+        add(tokens, "destination", close + 2, last);
+        add(tokens, "syntax", last, last + 1);
+        plain = at = last + 1;
+        continue;
+      }
+      if (ch !== "*" && ch !== "_" && ch !== "`") {
+        at++;
+        continue;
+      }
+      let open = at + 1;
+      while (open < end && body[open] === ch) open++;
+      const code = ch === "`";
+      // Read up to two UTF-16 units for the code point on either side.
+      if (ch === "_" && /[\p{L}\p{N}]$/u.test(body.slice(Math.max(start, at - 2), at))) {
+        at = open;
+        continue;
+      }
+      if (!code && (open - at > 2 || open === end || /\s/.test(body[open]))) return false;
+      let close = open;
+      let last;
+      while (close < end) {
+        if (body[close] !== ch) {
+          if (!code && "*_`[<\\".includes(body[close])) return false;
+          close++;
+          continue;
+        }
+        last = close + 1;
+        while (last < end && body[last] === ch) last++;
+        if (last - close === open - at) break;
+        if (!code) return false;
+        close = last;
+      }
+      if (close === end || !code && (/\s/.test(body[close - 1]) ||
+          ch === "_" && /^[\p{L}\p{N}]/u.test(body.slice(last, last + 2)))) return false;
+      add(tokens, "text", plain, at);
+      add(tokens, "syntax", at, open);
+      add(tokens, code ? "code" : open - at === 1 ? "em" : "strong", open, close);
+      add(tokens, "syntax", close, last);
+      plain = at = last;
+    }
+    add(tokens, "text", plain, end);
+    return true;
+  }
+}
 
 // Each report owns its saved comments and one open draft. IDs also give the
 // creation order for comments on the same row. All stored fields are primitives.
@@ -4284,6 +4854,14 @@ function fileIcon(path) {
   return ["source", "M6 5l-5 5 5 5m8-10 5 5-5 5M12 3 8 17"];
 }
 
+// A rename or copy needs two Markdown paths. Additions and deletions
+// have only one side, even when the index supplies both display names.
+function markdownFile(info) {
+  return info.kind === "full" &&
+    (info.status === "A" || fileIcon(info.oldName)[0] === "markdown") &&
+    (info.status === "D" || fileIcon(info.newName)[0] === "markdown");
+}
+
 // Sort a copy by reversed name. Each file shares its longest suffix with one
 // of its neighbors. Prefer the end that needs fewer characters to distinguish the pair.
 function distinguishEndings(entries) {
@@ -4395,6 +4973,10 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   const delta = element("span", "delta");
   file.append(choice, fileNav, status, mode, delta);
 
+  const formatNote = element("span", "format-note");
+  formatNote.setAttribute("role", "status");
+  const rendered = button("Rendered", "rendered", "M10 5Q6 2 2 4v12q4-2 8 1 4-3 8-1V4q-4-2-8 1v12");
+  rendered.append(element("span", "caption", "Rendered"));
   const views = element("div", "views");
   const split = button("Side by side", "split", "M3 3h14v14H3zM10 3v14");
   const unified = button("Unified", "unified", "M3 3h14v14H3zM3 10h14");
@@ -4412,7 +4994,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   previous.setAttribute("aria-keyshortcuts", "ArrowUp");
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
-  bar.append(filesButton, file, views, slot, steps);
+  bar.append(filesButton, file, formatNote, rendered, views, slot, steps);
   const heading = element("div", "heading");
   const tools = element("div", "tools");
   const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
@@ -4570,14 +5152,15 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   function sizeTree(width) {
     const available = workspace.clientWidth || root.clientWidth;
     const stacked = win.matchMedia("(max-width: 700px)").matches;
-    if (browsing && workspaceWidth && !destination && (available !== workspaceWidth || stacked !== divider.hidden)) {
+    const preserve = browsing || (handle && live.get(selected)?.markdown);
+    if (preserve && workspaceWidth && !destination && (available !== workspaceWidth || browsing && stacked !== divider.hidden)) {
       // The window already has its new width. Read the line with the old
       // wrapping and tree position before applying the new layout.
       workspace.style.width = workspaceWidth + "px";
       waitForLayout();
       workspace.style.width = "";
     }
-    workspaceWidth = browsing ? available : 0;
+    workspaceWidth = available;
     workspace.classList.toggle("ribbon-stacked", browsing && stacked);
     divider.hidden = !browsing || stacked;
     if (divider.hidden) {
@@ -4684,6 +5267,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   let active = -1;
   let handle = null;
   let wantedView = "split";
+  let wantRendered = true;
   let request = 0;
   let ready;
   let highlighted = null;
@@ -4692,6 +5276,32 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   function setDisabled(button, disabled) {
     if (disabled && !button.disabled && doc.activeElement === button) area.focus({ preventScroll: true });
     button.disabled = disabled;
+  }
+
+  function showRendering() {
+    const entry = live.get(selected);
+    const available = markdownFile(files[selected]) && (!entry?.loaded || !!entry.text);
+    const error = entry?.text?.renderError || "";
+    setDisabled(rendered, !available || !entry?.text || !!error);
+    rendered.hidden = !available;
+    rendered.setAttribute("aria-pressed", String(entry?.text?.rendered ?? wantRendered));
+    formatNote.hidden = !error;
+    formatNote.replaceChildren(error);
+  }
+
+  function setRendering(value) {
+    const atStart = browsing && Math.abs(sectionTop(selected) - inset) <= 1;
+    wantRendered = value;
+    // Restore the selected file's line before changing heights above it.
+    handle?.setRendered(value);
+    for (const entry of live.values()) {
+      if (entry.index !== selected && entry.markdown) entry.text?.setRendered(value);
+    }
+    showRendering();
+    if (browsing) measureHeader();
+    compensate();
+    pin(atStart);
+    rememberChange();
   }
 
   function showChange(index) {
@@ -4805,7 +5415,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     const info = files[index];
     const node = sections[index];
     const body = node ? element("div", "body") : area;
-    const entry = { index, node, body, slot: node ? null : slot };
+    const entry = { index, node, body, slot: node ? null : slot, markdown: markdownFile(info) };
     live.set(index, entry);
     if (node) {
       entry.head = sectionHeader(entry, info);
@@ -4824,6 +5434,17 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     entry.ready = entry.loader.loadFile(info, {
       view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
       host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
+      // Inflation can finish after the reader has changed the preference.
+      get rendered() { return entry.markdown && wantRendered; },
+      onViewMarkup(change) {
+        if (!current() || !entry.text || review.draft && !ownsScroll()) return;
+        cancelReflow();
+        if (!ownsScroll()) follow(index);
+        setRendering(false);
+        entry.text.goTo(change);
+        pin();
+        if (!review.draft) area.focus({ preventScroll: true });
+      },
       fold: node && { expanded: expanded.get(index) },
       stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
       onViewChange(view, canSplit) {
@@ -4850,6 +5471,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         entry.text.setView(wantedView);
         renderMarkers(entry);
       }
+      if (ownsScroll()) showRendering();
       if (node) {
         const before = win.scrollY;
         node.style.height = "";
@@ -4998,6 +5620,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     if (slot.contains(doc.activeElement) || (info.binary ? views : fileNav).contains(doc.activeElement)) area.focus({ preventScroll: true });
     views.hidden = !browsing && !!info.binary;
     slot.hidden = true;
+    showRendering();
     if (browsing) measureHeader();
     showFile(info);
     showFiles();
@@ -5603,6 +6226,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   listen(fileComment, "click", openFileEditor);
   click(previousFile, () => selectFile(selected - 1, true));
   click(nextFile, () => selectFile(selected + 1));
+  click(rendered, () => setRendering(!wantRendered));
   click(previous, () => step(-1));
   click(next, () => step(1));
   for (const [node, view] of [[split, "split"], [unified, "unified"]]) {
@@ -5638,7 +6262,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   };
 }
 
-startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism }), undefined, { ...reportImages, gif: reportGIF });
+startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });
 </script>
 </body>
 </html>

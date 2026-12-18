@@ -144,6 +144,33 @@ In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code uni
 
 </details>
 
+### Review Markdown
+
+**Rendered** starts on for complete `.md` and `.markdown` files in **Split** and **Unified**.
+Git Ribbon ignores case. For a rename, both paths must have a Markdown extension.
+
+Turn off **Rendered** to read the source. Your choice applies to all Markdown files in the report until you reload it.
+When `**fast**` changes to `__fast__`, both sides show **fast**. Choose **View markup** to see the source at that change.
+
+In **Split**, your selection stays in the pane where you started dragging, even across the divider.
+Copying a selection gives you the visible text. **Copy review** includes the original source lines with Markdown punctuation.
+
+<details>
+<summary>What does Rendered support?</summary>
+
+Git Ribbon formats Markdown offline. It recognizes headings that start with `#`, simple lists, task lists, quotes, emphasis, inline code and fenced code blocks.
+It aligns simple rectangular tables with 2 to 12 columns. Each separator cell needs at least three hyphens.
+An escaped pipe ends table formatting.
+Links and images show their labels and destinations. You cannot follow the links, and the report never loads those images.
+Raw HTML and unsupported syntax stay visible as text.
+
+Each line can contain up to 16,384 UTF-16 code units, including the line ending.
+Git Ribbon counts text spans, formatting marks and line endings as tokens.
+It allows 512 tokens per line and 32,768 per side.
+If formatting fails or exceeds a limit, the report shows a notice and the source for both sides.
+
+</details>
+
 ### Compare images and animations
 
 Choose **Both**, **Old** or **New** to inspect the originals. In **Divider**, drag the line to reveal either version.

@@ -265,6 +265,26 @@ Repeat the memory and read checks with **Files** open. Each nearby image pair ca
 Nearby files can load together and a return visit can read a file again.
 Check that distant comparisons release their viewers and images. Close **Files** and expect only the current comparison to remain.
 
+### Check rendered Markdown
+
+In a disposable repository, rename a long `guide.md` to `guide.MARKDOWN`. Keep enough lines unchanged for Git to detect the rename.
+Change `[Read](v1.md)` to `[Read](v2.md)` and, several lines later, `**fast**` to `__fast__`.
+Include a table, a fenced code block with its opening fence inside a fold, raw HTML and an external image reference.
+Change a second Markdown file, a source file and an image in the same commit.
+
+Open the report for `git ribbon HEAD` offline. Check both themes with **Files** open and closed.
+
+1. Expect **Rendered** on for both Markdown files. Check the highlighted destination, literal HTML and image label and path.
+   Expect no network requests or policy violations.
+2. Use Up and Down to visit every change. Choose **View markup** on the bold word.
+   Check the source at the same edit. Visit the code and image, then return to Markdown. Expect the source preference to persist.
+3. Switch **Rendered** back on. Check the code inside the fold, table alignment, line numbers and ribbons.
+   Resize across 720 pixels and back. Check the reading line and active change in **Split** and **Unified**.
+4. In **Split**, drag across paragraphs and over the divider in both directions. Repeat in source.
+   Copy each selection and check that only text from the starting pane appears, without numbers or buttons.
+5. Comment on a range, leave a draft open while switching views, then save. Visit a distant file and return through **Comments**.
+   Check the range and compare **Copy review** with both paths and the exact source lines. Reload and expect **Rendered** on.
+
 ## Release
 
 A release comes from a stable tag in the form `vX.Y.Z`. The following files control the release.
