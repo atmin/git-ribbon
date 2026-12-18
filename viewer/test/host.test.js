@@ -106,3 +106,19 @@ test("closing and reopening the panel releases the old mount and keeps Review ac
   assert.equal(env.live().length, 0);
   assert.equal(env.frames.size, 0);
 });
+
+test("a host without a formatter keeps the exact prepared source even for Markdown names", (t) => {
+  const env = fakeDom();
+  t.after(() => env.restore());
+  const root = env.container();
+  const h = mount(root, { oldName: "old.md", newName: "new.md", original: "# Old\n", edits: [[0, 1, "# New\n"]] });
+  for (const view of ["split", "unified"]) {
+    h.setView(view);
+    assert.equal(h.setRendered(true), false);
+    assert.equal(h.rendered, false);
+    assert.equal(h.renderError, "");
+    assert.deepEqual(root.byClass("gr-text").map((e) => e.textContent), ["# Old", "# New"]);
+    assert.deepEqual(root.byTag("button").map((e) => e.textContent), ["Side by side", "Unified"]);
+  }
+  h.dispose();
+});

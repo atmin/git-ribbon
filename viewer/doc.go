@@ -102,6 +102,43 @@
 // A line that differs only by its newline is a removal of the old line and an insertion of the new one. The Go code
 // that writes the record must encode it with the keys above and the standard JSON string escapes.
 //
+// # Optional formatting
+//
+// For full prepared input within the Split limits, a host can supply a trusted formatter.
+//
+//	const comparison = mount(container, input, { formatter, rendered: true });
+//
+// The viewer starts in source mode unless rendered is true. Call setRendered(true)
+// to request formatting or setRendered(false) to show source. The method returns
+// the resulting mode as a boolean. The rendered property reports the same value.
+// A formatting failure leaves both sides in source mode. The renderError property
+// gives a short explanation, or the empty string when no error occurred.
+//
+// On first use, the viewer calls formatter(lines) once per side. The array
+// contains every source line, including folded lines and original terminators.
+// Return null to decline formatting or return one row per line.
+//
+// Each row has a block and a tokens array. Each token has kind, from and to.
+// The half-open ranges partition the original line in UTF-16 units, in order.
+// Keep surrogate pairs together. Use a final break token for LF or CRLF.
+// The viewer accepts up to 512 tokens per row and 32,768 per side.
+//
+//   - Use paragraph, h1 through h6, list, task, done or quote for prose blocks.
+//   - Use fence and code for fenced code blocks.
+//   - Use header, separator and table for table rows. Include a cells array
+//     with 2 to 12 entries. Each entry has from, to and align. The ranges
+//     partition all tokens except break at token boundaries. Set align to
+//     left, center or right.
+//   - Use text, strong, em, code, link, image and destination for visible tokens.
+//     Links and images show labels and destinations as inert text.
+//   - Use syntax for hidden delimiters. Use marker for structural punctuation.
+//     The viewer hides markers on headings and quotes.
+//
+// Word marks and line actions keep their source ranges. A View markup button
+// reveals the source for edits that leave the same visible text. To handle
+// this button in the host, pass onViewMarkup(index). The host then switches
+// to source and navigates to that zero-based change.
+//
 // # Navigation and reading position
 //
 // The handle from mount supports navigation in both views of prepared input.

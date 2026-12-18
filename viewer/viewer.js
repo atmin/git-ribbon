@@ -495,6 +495,149 @@ function build(doc, tag, attrs, kids) {
   return e;
 }
 
+// The host supplies ranges, never markup or replacement text. Accept a
+// complete partition of each line and keep only the fields we use.
+const formatBlocks = new Set(["paragraph", "h1", "h2", "h3", "h4", "h5", "h6", "quote", "list",
+  "task", "done", "fence", "code", "header", "separator", "table"]);
+const formatTokens = new Set(["text", "break", "marker", "syntax", "strong", "em", "code", "link", "image", "destination"]);
+
+function formatSide(formatter, lines) {
+  const rows = formatter(lines.slice());
+  if (!Array.isArray(rows) || rows.length !== lines.length) return null;
+  let left = 32768;
+  const result = [];
+  for (let i = 0; i < lines.length; i++) {
+    const { block, tokens, cells } = rows[i];
+    const line = lines[i];
+    if (!formatBlocks.has(block) || !Array.isArray(tokens) || tokens.length > 512 || tokens.length > left) return null;
+    left -= tokens.length;
+    const end = line.length - (line.endsWith("\r\n") ? 2 : line.endsWith("\n") ? 1 : 0);
+    const row = { block, tokens: [] };
+    let cursor = 0;
+    for (const { from, to, kind } of tokens) {
+      if (from !== cursor || !Number.isInteger(to) || to <= from || !formatTokens.has(kind)) return null;
+      if (kind === "break" ? from !== end || to !== line.length : to > end) return null;
+      if (/[\uD800-\uDBFF]/.test(line[to - 1]) && /[\uDC00-\uDFFF]/.test(line[to])) return null;
+      row.tokens.push({ from, to, kind });
+      cursor = to;
+    }
+    if (cursor !== line.length) return null;
+    if (["header", "separator", "table"].includes(block)) {
+      if (!Array.isArray(cells) || cells.length < 2 || cells.length > 12) return null;
+      row.cells = [];
+      cursor = 0;
+      let index = 0;
+      for (const { from, to, align } of cells) {
+        if (from !== cursor || !Number.isInteger(to) || to <= from || !["left", "center", "right"].includes(align)) return null;
+        while (row.tokens[index]?.to < to) index++;
+        if (row.tokens[index++]?.to !== to) return null;
+        row.cells.push({ from, to, align });
+        cursor = to;
+      }
+      if (cursor !== end) return null;
+    } else if (cells !== undefined) return null;
+    result.push(row);
+  }
+  return result;
+}
+
+function visibleToken(block, kind) {
+  return kind !== "break" && kind !== "syntax" && !(kind === "marker" && (block === "quote" || /^h[1-6]$/.test(block)));
+}
+
+// Keep the original edits and their word runs. Comparing visible text only
+// decides whether to offer a shortcut to inspect an edit in source.
+function formatComparison(model, formatter, viewMarkup) {
+  const old = formatSide(formatter, model.oldLines);
+  const next = formatSide(formatter, model.newLines);
+  if (!old || !next) return null;
+  function visible(lines, rows, { from, to }) {
+    const text = [];
+    for (let i = from; i < to; i++) {
+      const row = rows[i];
+      const parts = [];
+      let cell = 0;
+      for (const token of row.tokens) {
+        if (row.cells?.[cell]?.from === token.from) {
+          parts.push(" ");
+          cell++;
+        }
+        if (!visibleToken(row.block, token.kind)) continue;
+        const value = lines[i].slice(token.from, token.to);
+        parts.push(token.kind === "destination" ? " (" + value + ")" : value);
+      }
+      text.push(parts.join("").replace(/\s+/g, " ").trim());
+    }
+    return text;
+  }
+  model.blocks.forEach((block, index) => {
+    const a = visible(model.oldLines, old, block.old);
+    const b = visible(model.newLines, next, block.new);
+    const same = a.findIndex((text, i) => text === b[i]);
+    if (same < 0 && a.filter(Boolean).join(" ") !== b.filter(Boolean).join(" ")) return;
+    const row = b.length ? next[block.new.from + Math.max(0, same)] : old[block.old.from];
+    row.viewMarkup = () => viewMarkup(index);
+  });
+  return { old, new: next };
+}
+
+// Walk the original word runs once, even through hidden delimiters. A
+// phrase that spans several tokens keeps the formatting of each part.
+function formattedText(doc, line, runs, kind, row, changed) {
+  const { block, cells } = row;
+  const text = build(doc, "span", { class: "gr-text gr-rendered gr-md-" + block });
+  if (/^h[1-6]$/.test(block)) {
+    text.setAttribute("role", "heading");
+    text.setAttribute("aria-level", block[1]);
+  }
+  if (!changed && (block === "fence" || block === "separator")) {
+    const info = block === "fence" && line.replace(/^ {0,3}(?:`{3,}|~{3,})/, "").trim();
+    if (info) text.append(info);
+    else text.classList.add("gr-md-rule");
+    return text;
+  }
+  let parent = text;
+  let cell = 0;
+  const marks = runs?.map((part, i) => part.changed ||
+    runs[i - 1]?.changed && runs[i + 1]?.changed && /^[\t\p{Zs}]+$/u.test(part.text));
+  let run = 0;
+  let end = runs?.[0]?.text.length ?? line.length;
+  for (const token of row.tokens) {
+    const { from, to } = token;
+    if (block !== "separator" && cells?.[cell]?.from === from) {
+      parent = build(doc, "span", { class: "gr-cell gr-align-" + cells[cell++].align });
+      text.append(parent);
+    }
+    if (!visibleToken(block, token.kind)) continue;
+    const tag = ["strong", "em", "code"].includes(token.kind) ? token.kind : "span";
+    let span = parent;
+    if (token.kind !== "text") {
+      span = build(doc, tag, { class: "gr-inline-" + token.kind });
+      if (token.kind === "destination") span.append(" (");
+      parent.append(span);
+    }
+    for (let at = from; at < to;) {
+      while (end <= at) end += runs[++run].text.length;
+      const stop = Math.min(end, to);
+      const slice = line.slice(at, stop);
+      span.append(marks?.[run] ? build(doc, "span", { class: "gr-word gr-word-" + kind }, [slice]) : slice);
+      at = stop;
+    }
+    if (token.kind === "destination") span.append(")");
+  }
+  if (row.viewMarkup) {
+    const button = build(doc, "button", { class: "gr-markup", type: "button", "aria-label": "View markup" });
+    button.addEventListener("click", row.viewMarkup);
+    parent.append(button);
+  }
+  return text;
+}
+
+function lineText(doc, line, runs, kind, syntax, format, changed) {
+  if (format) return formattedText(doc, line, runs, kind, format, changed);
+  return build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs, kind, syntax));
+}
+
 // Walk both sets of boundaries from left to right, always slicing the
 // source. A marked phrase replaces every syntax color under it.
 function textRuns(doc, line, runs, kind, syntax) {
@@ -538,7 +681,7 @@ function textRuns(doc, line, runs, kind, syntax) {
 // splitSide returns the column of one side: a row for each line. info has the kind and the runs of the lines that a
 // block changes. The number and the sign are empty elements that the style draws from data attributes, so a copy of
 // the source leaves them out.
-function splitSide(doc, side, lines, info, syntax, fold, middle) {
+function splitSide(doc, side, lines, info, syntax, fold, middle, format) {
   const sign = side === "old" ? "-" : "+";
   const word = side === "old" ? "del" : "add";
   // A hidden line has no row, so the array has a hole at its index.
@@ -561,7 +704,7 @@ function splitSide(doc, side, lines, info, syntax, fold, middle) {
     const mark = kind === "same"
       ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
       : build(doc, "span", { class: "gr-sign", "data-sign": sign, role: "img", "aria-label": label });
-    const kids = [num, mark, build(doc, "span", { class: "gr-text" }, textRuns(doc, line, at?.runs, word, syntax?.[i]))];
+    const kids = [num, mark, lineText(doc, line, at?.runs, word, syntax?.[i], format?.[i], !!at)];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const attrs = { class: `gr-line gr-${side} gr-${kind}`, "data-index": String(i) };
     if (at) attrs["data-block"] = String(at.block);
@@ -591,7 +734,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // splitView builds the two columns and their shared overlay. Each side
 // holds the rows of its column, then its end marker.
-function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
+function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders, format) {
   const oldInfo = new Map();
   const newInfo = new Map();
   blocks.forEach((block, index) => {
@@ -608,7 +751,10 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
     }
   });
   const middle = fold ? fold.runs.filter((r) => r.key !== "start" && r.key !== "end") : [];
-  const sides = [splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle), splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle)];
+  const sides = [
+    splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle, format?.old),
+    splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle, format?.new),
+  ];
   const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
   gap.style.gridRow = `1 / span ${2 * middle.length + 1}`;
   const svg = doc.createElementNS(SVG_NS, "svg");
@@ -644,7 +790,7 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders) {
     ...(end ? [foldRow(doc, fold, end)] : []),
     ...(tail ? [tail] : []),
   ]);
-  return { element, blocks, groups, sides: sides.map((s) => s.rows), gap, body, svg };
+  return { element, blocks, groups, sides: sides.map((s) => s.rows), gap, body, svg, tail };
 }
 
 // unifiedView returns the raw Unified patch, one row for each line, with three lines of context.
@@ -722,7 +868,7 @@ function foldRow(doc, fold, run) {
 // shown on either side has a row. A fold replaces the lines it hides with one row of its own, and keeps their numbers. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
 // from data attributes so a copy of the source leaves them out. data-old and data-new hold the numbers, which make each
 // row addressable. oldRows and newRows map the actual numbers to rows and dense indices in the visible text.
-function preparedUnified(doc, model, syntax, fold) {
+function preparedUnified(doc, model, syntax, fold, format) {
   const { ops, blocks, oldLines, newLines } = model;
   const oldRuns = new Map();
   const newRuns = new Map();
@@ -776,6 +922,7 @@ function preparedUnified(doc, model, syntax, fold) {
     const line = op.kind === "+" ? newLines[n] : oldLines[o];
     const runs = op.kind === "-" ? oldRuns.get(o) : op.kind === "+" ? newRuns.get(n) : null;
     const colors = op.kind === "-" ? syntax?.old?.[o] : syntax?.new?.[n];
+    const formatted = op.kind === "-" ? format?.old[o] : format?.new[n];
     if (op.kind !== "+") attrs["data-old"] = String(oldNumber);
     if (op.kind !== "-") attrs["data-new"] = String(newNumber);
     const kids = [
@@ -784,7 +931,7 @@ function preparedUnified(doc, model, syntax, fold) {
       op.kind === " "
         ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
         : build(doc, "span", { class: "gr-sign", "data-sign": op.kind, role: "img", "aria-label": op.kind === "-" ? "Removed line" : "Added line" }),
-      build(doc, "span", { class: "gr-text" }, textRuns(doc, line, runs, op.kind === "-" ? "del" : "add", colors)),
+      lineText(doc, line, runs, op.kind === "-" ? "del" : "add", colors, formatted, op.kind !== " "),
     ];
     if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
     const row = build(doc, "div", attrs, kids);
@@ -1053,7 +1200,7 @@ function visibleBounds(win, scroller, inset) {
 // covers), keys (whether the viewer owns focus and Up/Down), active (the active change on entry) and changed(index),
 // which reports each new active change. It reads rows only at the changes, and never on a scroll. It returns
 // { goTo, dispose }.
-function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx) {
+function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg, tail }, ctx) {
   const { win, scroller, keys } = ctx;
   const changedRows = blocks.map((block) => [...sides[0].slice(block.old.from, block.old.to), ...sides[1].slice(block.new.from, block.new.to)]);
   if (keys) {
@@ -1073,6 +1220,7 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
   let frame;
   let pointer = null;
   let pointerRange;
+  let drag;
   let selection;
 
   const viewport = () => visibleBounds(win, scroller, ctx.inset);
@@ -1213,8 +1361,22 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
     return current && current.rangeCount && !current.isCollapsed ? current.getRangeAt(0) : null;
   }
 
+  // Expanded end lines follow both linked panes in document order. For
+  // a range crossing that fold, exclude the intervening opposite pane
+  // from native selection and copy until the user starts a new selection.
+  function tailSelection(range) {
+    if (!tail) return;
+    const crosses = range && tail.contains(range.startContainer) !== tail.contains(range.endContainer);
+    if (!crosses || drag) {
+      element.classList.toggle("gr-select-old", !!crosses && drag.side === "gr-old");
+      element.classList.toggle("gr-select-new", !!crosses && drag.side === "gr-new");
+    }
+  }
+
   function selectionChanged() {
+    if (drag) constrainSelection();
     const range = selectedRange();
+    tailSelection(range);
     selection = undefined;
     if (!aligned || !range || pointer !== null || range === pointerRange) return;
     const parent = range.startContainer.parentElement;
@@ -1240,14 +1402,66 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
     return body.getBoundingClientRect().top;
   }
 
+  // Leave native selection alone inside a pane. Across the divider the
+  // next node in document order can be hundreds of lines away. Extend the
+  // original selection to the text edge at the pointer's actual height.
+  function constrainSelection() {
+    const current = doc.getSelection();
+    if (!current?.extend || !drag.text.contains(current.anchorNode) || !Number.isFinite(drag.x)) return;
+    function inPane(node) {
+      const target = node?.nodeType === 3 ? node.parentElement : node;
+      const row = target?.closest?.(".gr-line");
+      return row && element.contains(row) && row.classList.contains(drag.side) && target.closest(".gr-text");
+    }
+    const rect = drag.text.getBoundingClientRect();
+    // A vertical drag can reach another file without crossing the divider.
+    if (drag.x >= rect.left && drag.x < rect.right && inPane(current.focusNode)) return;
+    const x = Math.max(rect.left + 1, Math.min(drag.x, rect.right - 1));
+    const caret = doc.caretPositionFromPoint?.(x, drag.y);
+    const range = !caret && doc.caretRangeFromPoint?.(x, drag.y);
+    let node = caret?.offsetNode ?? range?.startContainer;
+    let offset = caret?.offset ?? range?.startOffset;
+    if (!inPane(node)) {
+      // A fold, gutter or the space past a short side has no text caret.
+      drag.rows ??= sides[drag.side === "gr-old" ? 0 : 1].slice(0, -1).filter(Boolean);
+      const index = nearestInterval(drag.rows.length, (i) => {
+        const { top, bottom } = drag.rows[i].getBoundingClientRect();
+        return { start: top, end: bottom };
+      }, drag.y);
+      node = drag.rows[index].children[2];
+      const { top, bottom } = drag.rows[index].getBoundingClientRect();
+      const before = drag.y < top || (drag.y < bottom && drag.x < rect.left);
+      offset = before ? 0 : node.childNodes.length;
+    }
+    if (node !== current.focusNode || offset !== current.focusOffset) current.extend(node, offset);
+  }
+
+  function pointerMove(e) {
+    if (!drag || pointer !== e.pointerId) return;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    constrainSelection();
+  }
+
   function pointerDown(e) {
-    if (e.isPrimary && e.button === 0) pointer = e.pointerId;
+    if (!e.isPrimary || e.button !== 0) return;
+    pointer = e.pointerId;
+    const text = e.target.closest(".gr-text");
+    if (text && !e.target.closest(".gr-markup")) {
+      tailSelection(null);
+      drag = { text, side: text.closest(".gr-old") ? "gr-old" : "gr-new" };
+      win.addEventListener("pointermove", pointerMove);
+    }
   }
 
   function pointerEnd(e) {
     if (pointer !== e.pointerId) return;
-    pointer = null;
+    if (e.type === "pointerup" && drag?.x !== undefined) pointerMove(e);
+    win.removeEventListener("pointermove", pointerMove);
     pointerRange = selectedRange();
+    tailSelection(pointerRange);
+    drag = null;
+    pointer = null;
   }
 
   function markBlock(block, selected, updateOutline) {
@@ -1360,6 +1574,7 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg }, ctx
       if (scroller) scroller.removeEventListener("scroll", scroll);
       win.removeEventListener("scroll", scroll);
       win.removeEventListener("resize", remeasure);
+      win.removeEventListener("pointermove", pointerMove);
       win.removeEventListener("pointerup", pointerEnd);
       win.removeEventListener("pointercancel", pointerEnd);
       doc.removeEventListener("selectionchange", selectionChanged);
@@ -1545,6 +1760,8 @@ function lineActions(root, handle, model, options, viewport) {
 // nearest the visible center and keeps the current line across view switches. onViewChange(view, canSplit) reports
 // the effective view and whether the host can offer split. A host may pass prism with languages and
 // tokenize(text, grammar) for syntax colors in Split and numbered Unified.
+// For full prepared input, formatter(lines) and rendered enable formatted rows (see doc.go).
+// setRendered toggles this mode. rendered gives the effective mode and renderError explains a fallback.
 // It returns { view, setView, goTo, activate, changes, active, lineAt, locate, rangeText, dispose }. view is the view on show. Texts over a
 // limit give Unified alone, with no observer. For raw texts goTo, lineAt and locate work in the split view only. For
 // prepared edits they work in both views: goTo(index) makes a change active and centers it, lineAt(side, line) returns
@@ -1596,6 +1813,9 @@ export function mount(container, comparison, options = {}) {
   let split = null;
   let uni = null;
   let syntax = null;
+  let formatted = null;
+  let rendered = false;
+  let renderError = "";
   let active = -1;
   const foldable = options.fold && model && !reduced ? foldRuns(model) : [];
   const fold = foldable.length
@@ -1729,6 +1949,27 @@ export function mount(container, comparison, options = {}) {
     }
   }
 
+  function viewMarkup(index) {
+    if (disposed || !rendered) return;
+    if (options.onViewMarkup) options.onViewMarkup(index);
+    else {
+      handle.setRendered(false);
+      handle.goTo(index);
+    }
+  }
+
+  function enableRendering(value) {
+    if (value && prepared && canSplit && options.formatter && !formatted && !renderError) {
+      try {
+        formatted = formatComparison(model, options.formatter, viewMarkup);
+      } catch {
+        // A broken formatter leaves both sides in source view.
+      }
+      if (!formatted) renderError = "Formatting unavailable. Showing source.";
+    }
+    rendered = !!(value && formatted);
+  }
+
   function update() {
     const next = viewFor(state);
     if (splitButton) {
@@ -1801,14 +2042,15 @@ export function mount(container, comparison, options = {}) {
     }
     // Raw Unified can stay a plain patch for the entire mount. Prepare
     // both sides on first use and cache even failed tokenizations.
-    if (!syntax && bytes <= maxSyntaxBytes && options.prism) {
+    const format = rendered ? formatted : null;
+    if (!format && !syntax && bytes <= maxSyntaxBytes && options.prism) {
       syntax = {
         old: tokenize(c.oldName, oldText, options.prism),
         new: tokenize(c.newName, newText, options.prism),
       };
     }
     if (view === "unified") {
-      const built = preparedUnified(doc, model, syntax, fold);
+      const built = preparedUnified(doc, model, syntax, fold, format);
       content.replaceChildren(built.element);
       uni = built;
       for (const row of built.changed[active] || []) row.classList.add("gr-active");
@@ -1817,7 +2059,7 @@ export function mount(container, comparison, options = {}) {
       return;
     }
     const lines = model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText);
-    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false);
+    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false, format);
     content.replaceChildren(built.element);
     const ctx = {
       win, scroller, inset, remember, scrolled: track ? scrolled : null,
@@ -1870,6 +2112,19 @@ export function mount(container, comparison, options = {}) {
       if (!model || disposed) return;
       markers = entries;
       drawMarkers();
+    },
+    get rendered() {
+      return rendered;
+    },
+    get renderError() {
+      return renderError;
+    },
+    setRendered(value) {
+      if (disposed) return false;
+      const before = rendered;
+      enableRendering(value);
+      if (rendered !== before) redraw(options.ownsScroll?.() === false ? null : readingPosition(true));
+      return rendered;
     },
     get view() {
       return view;
@@ -1981,6 +2236,8 @@ export function mount(container, comparison, options = {}) {
       split = null;
       uni = null;
       syntax = null;
+      formatted = null;
+      rendered = false;
       if (splitButton) {
         splitButton.removeEventListener("click", chooseSplit);
         unifiedButton.removeEventListener("click", chooseUnified);
@@ -1988,6 +2245,7 @@ export function mount(container, comparison, options = {}) {
       root.remove();
     },
   };
+  enableRendering(options.rendered);
   update();
   return handle;
 }

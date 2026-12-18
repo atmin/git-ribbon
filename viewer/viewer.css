@@ -135,6 +135,68 @@
 .gr-viewer .gr-word-del { background: var(--gr-del-word); border-radius: 2px; }
 .gr-viewer .gr-word-add { background: var(--gr-add-word); border-radius: 2px; }
 
+/* Only the text changes font. Gutters, actions and markers keep their source positions. */
+.gr-viewer .gr-rendered { font: 15px/1.6 system-ui, sans-serif; padding-block: 1px; }
+.gr-viewer .gr-rendered[role="heading"] { font-weight: 650; letter-spacing: -.025em; line-height: 1.25; padding-block: 9px 5px; }
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-num,
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-sign,
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-action,
+.gr-viewer .gr-line:has(> .gr-rendered[role="heading"]) > .gr-marker,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-num,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-sign,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-action,
+.gr-viewer .gr-urow:has(> .gr-rendered[role="heading"]) > .gr-marker {
+  margin-block-start: 12px;
+}
+/* A missing final LF must not narrow the last row of a table. */
+.gr-viewer .gr-line:has(> .gr-rendered + .gr-eof) { display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
+.gr-viewer .gr-urow:has(> .gr-rendered + .gr-eof) { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); }
+.gr-viewer .gr-rendered + .gr-eof { grid-column: -2; justify-self: start; }
+.gr-viewer .gr-md-h1 { font-size: 26px; }
+.gr-viewer .gr-md-h2 { font-size: 22px; }
+.gr-viewer .gr-md-h3 { font-size: 19px; }
+.gr-viewer .gr-md-h4 { font-size: 17px; }
+.gr-viewer .gr-md-h5 { font-size: 16px; }
+.gr-viewer .gr-md-quote { border-inline-start: 3px solid var(--gr-border); padding-inline-start: 12px; color: var(--gr-muted); }
+.gr-viewer .gr-inline-marker { font: 13px/1.5 var(--gr-mono); color: var(--gr-muted); }
+.gr-viewer .gr-md-done .gr-inline-marker { color: var(--gr-syntax-string); }
+.gr-viewer .gr-md-fence, .gr-viewer .gr-md-separator { color: var(--gr-muted); font: 12px/1.5 var(--gr-mono); padding-block: 0; }
+.gr-viewer .gr-md-code, .gr-viewer .gr-inline-code {
+  background: color-mix(in srgb, var(--gr-fg) 6%, transparent);
+  font: 13px/1.55 var(--gr-mono);
+}
+.gr-viewer .gr-md-code { padding: 2px 8px; }
+.gr-viewer .gr-inline-code { border-radius: 4px; padding: 1px 4px; }
+.gr-viewer .gr-inline-link, .gr-viewer .gr-inline-image { color: var(--gr-hunk); font-weight: 500; }
+.gr-viewer .gr-inline-image { font-style: italic; }
+.gr-viewer .gr-inline-destination { color: var(--gr-muted); font: 12px/1.5 var(--gr-mono); }
+.gr-viewer .gr-md-header, .gr-viewer .gr-md-table {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding-block: 0;
+}
+.gr-viewer .gr-cell { min-width: 0; padding: 4px 6px; border-bottom: 1px solid var(--gr-border); white-space: normal; font-size: 14px; }
+.gr-viewer .gr-md-header .gr-cell { background: color-mix(in srgb, var(--gr-fg) 6%, transparent); font-weight: 600; }
+.gr-viewer .gr-md-rule { align-self: center; border-top: 1px solid var(--gr-border); margin-inline-end: 10px; }
+.gr-viewer .gr-align-right { text-align: right; }
+.gr-viewer .gr-align-center { text-align: center; }
+.gr-viewer .gr-select-old .gr-new, .gr-viewer .gr-select-new .gr-old,
+.gr-viewer .gr-marker, .gr-viewer .gr-markup { user-select: none; -webkit-user-select: none; }
+.gr-viewer .gr-markup {
+  margin-inline-start: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--gr-border);
+  border-radius: 4px;
+  background: var(--gr-bg);
+  color: var(--gr-active);
+  font: 12px/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+.gr-viewer .gr-markup::before { content: attr(aria-label); }
+.gr-viewer .gr-markup:hover { text-decoration: underline; }
+.gr-viewer .gr-markup:focus-visible { outline: 2px solid var(--gr-active); outline-offset: 1px; }
+
 .gr-viewer.gr-annotated .gr-line, .gr-viewer.gr-annotated .gr-urow { position: relative; }
 .gr-viewer .gr-action {
   position: absolute;
