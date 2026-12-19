@@ -1304,7 +1304,7 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg, tail 
     const [first, last] = viewport();
     const changed = dirty;
     dirty = false;
-    if (changed) measure(scroller ? scroller.clientHeight : last - first);
+    if (changed) measure(last - first);
     if (!layout) return;
     let top;
     let next = active;

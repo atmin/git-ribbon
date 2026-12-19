@@ -35,6 +35,7 @@
 
 body { margin: 0; }
 .ribbon-header { position: sticky; top: 0; z-index: 1; background: var(--paper); max-height: 45vh; overflow: auto; }
+.ribbon-bounded .ribbon-header { max-height: calc(var(--ribbon-viewport-height) * .45); }
 .ribbon-header svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .ribbon-heading, .ribbon-tools { display: flex; align-items: center; }
 .ribbon-tools { flex: none; gap: 8px; padding-right: 12px; }
@@ -113,7 +114,7 @@ body { margin: 0; }
   position: sticky;
   top: var(--ribbon-header-height);
   z-index: 2;
-  height: calc(100dvh - var(--ribbon-header-height));
+  height: calc(var(--ribbon-viewport-height, 100dvh) - var(--ribbon-header-height));
   overflow: auto;
   overscroll-behavior: contain;
   box-sizing: border-box;
@@ -146,7 +147,7 @@ body { margin: 0; }
   z-index: 3;
   width: 11px;
   margin-left: -6px;
-  height: calc(100dvh - var(--ribbon-header-height));
+  height: calc(var(--ribbon-viewport-height, 100dvh) - var(--ribbon-header-height));
   display: grid;
   place-items: center;
   cursor: col-resize;
@@ -203,7 +204,7 @@ body { margin: 0; }
 }
 .ribbon-leaf[aria-current] svg { color: inherit; }
 
-.ribbon-section:last-child { min-height: calc(100dvh - var(--ribbon-inset)); }
+.ribbon-section:last-child { min-height: calc(var(--ribbon-viewport-height, 100dvh) - var(--ribbon-inset)); }
 .ribbon-section-head {
   position: sticky;
   top: var(--ribbon-inset);
@@ -212,7 +213,7 @@ body { margin: 0; }
   align-items: center;
   gap: 4px 10px;
   flex-wrap: wrap;
-  max-height: 25dvh;
+  max-height: calc(var(--ribbon-viewport-height, 100dvh) * .25);
   overflow: auto;
   padding: 6px 12px;
   background: var(--bar);
@@ -250,7 +251,7 @@ body { margin: 0; }
 .ribbon-body > p + p { padding-top: 0; }
 
 .ribbon-stacked { display: block; }
-.ribbon-stacked .ribbon-tree { height: min(20dvh, 150px); border-right: none; border-bottom: 1px solid var(--border); }
+.ribbon-stacked .ribbon-tree { height: min(calc(var(--ribbon-viewport-height, 100dvh) * .2), 150px); border-right: none; border-bottom: 1px solid var(--border); }
 .ribbon-stacked .ribbon-section-head { gap: 3px 8px; padding-inline: 10px; }
 .ribbon-stacked .ribbon-section-head .ribbon-path { flex-basis: 110px; }
 @media (max-width: 700px) {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
-import { startReport } from "../../internal/report/page.js";
+import { mountFiles, startReport } from "../../internal/report/page.js";
 import { createReview } from "../../internal/report/comments.js";
 import { mount } from "../viewer.js";
 import { reportMarkdown } from "../../internal/report/markdown.js";
@@ -10,6 +10,73 @@ import { fakeDom } from "./fake-dom.js";
 const summary = { kind: "summary", changes: 0, reason: "binary content", binary: { old: { size: 2 }, new: { size: 3 } } };
 const pixel = { size: 1, format: "png", width: 1, height: 1 };
 const image = { kind: "image", binary: { old: pixel, new: pixel } };
+
+test("the read-only Files mount follows a bounded viewport and releases distant readers", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const { doc, win } = env;
+  const panel = env.container();
+  panel.clientTop = 0;
+  panel.clientHeight = 240;
+  panel.scrollHeight = 1800;
+  panel.scrollTop = 0;
+  const root = env.container();
+  panel.append(root);
+  const files = Array.from({ length: 10 }, (_, ordinal) => ({
+    ordinal, oldName: "dir/file-" + ordinal, newName: "dir/file-" + ordinal,
+    status: "M", oldMode: "100644", newMode: "100644", changes: 1, kind: "full",
+  }));
+  const reads = [];
+  const disposed = [];
+  doc.rectOf = (node) => {
+    const section = node.getAttribute("data-index");
+    const top = section === null ? 120 : 160 + Number(section) * 180 - panel.scrollTop;
+    const height = node === panel ? 240 : node.hasClass("ribbon-header") ? 40 : section === null ? 0 : 180;
+    return { top, bottom: top + height, width: 750, height };
+  };
+  const filesView = mountFiles(root, {
+    files, scroller: panel, filesOpen: true,
+    read(ordinal) { reads.push(ordinal); return ordinal; },
+    async inflate(ordinal) {
+      return { oldName: files[ordinal].oldName, newName: files[ordinal].newName, original: "one\n", edits: [[0, 1, "two\n"]] };
+    },
+    mount(area, record, options) {
+      assert.equal(options.scroller, panel);
+      assert.equal(options.stickyInset(), 160);
+      assert.equal(options.onLineAction, undefined);
+      const handle = mount(area, record, options);
+      const dispose = handle.dispose;
+      handle.dispose = () => { disposed.push(record.newName); dispose(); };
+      return handle;
+    },
+  });
+  t.after(filesView.dispose);
+  await filesView.ready;
+  env.flush();
+  const leaves = root.byClass("ribbon-leaf");
+  assert.equal(leaves[0].getAttribute("aria-current"), "true");
+  leaves[7].click();
+  await filesView.ready;
+  env.flush();
+  assert.equal(leaves[7].getAttribute("aria-current"), "true");
+  assert.equal(panel.scrollTop, 7 * 180);
+  assert.equal(win.scrollY, 0);
+  assert.ok(disposed.includes(files[0].newName));
+  assert.ok(!reads.includes(4));
+  panel.scrollTop = 8 * 180;
+  panel.fire("scroll");
+  env.flush();
+  assert.equal(leaves[8].getAttribute("aria-current"), "true");
+  root.clientWidth = 390;
+  env.resize(panel, 390);
+  env.flush();
+  assert.ok(root.byClass("ribbon-workspace")[0].hasClass("ribbon-stacked"));
+  filesView.dispose();
+  assert.equal(panel.listenerCount(), 0);
+  assert.equal(root.children.length, 0);
+  assert.equal(root.hasClass("ribbon-bounded"), false);
+  assert.equal(root.style["--ribbon-viewport-height"], "");
+});
 
 // Place short sections one after another. Keep the viewport small enough to exercise eviction.
 async function setup(t, extra, images, options) {

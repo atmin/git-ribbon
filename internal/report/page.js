@@ -263,26 +263,51 @@ function modeLabel(info) {
   return info.kind === "summary" ? `Mode ${info.newMode}` : "";
 }
 
-// The page keeps the controls and review across files, including after a damaged record.
+function reportElement(doc, tag, name, text) {
+  const node = doc.createElement(tag);
+  node.setAttribute("class", "ribbon-" + name);
+  if (text) node.append(text);
+  return node;
+}
+
+// The report host owns its embedded records and review controls.
 export function startReport(doc, mount, review = createReview(), images = null, { filesOpen = true } = {}) {
   const root = doc.getElementById("ribbon");
-  function element(tag, name, text) {
-    const node = doc.createElement(tag);
-    node.setAttribute("class", "ribbon-" + name);
-    if (text) node.append(text);
-    return node;
-  }
-
   let index;
   try {
     index = decodeIndex(doc.getElementById("ribbon-index")?.textContent);
   } catch (error) {
-    const alert = element("p", "error", error.message);
+    const alert = reportElement(doc, "p", "error", error.message);
     alert.setAttribute("role", "alert");
     root.replaceChildren(alert);
     return null;
   }
-  const { scope, files } = index;
+  return mountFiles(root, {
+    files: index.files, mount, images, filesOpen,
+    read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
+    attachReview: (reader) => mountReportControls(reader, index, review),
+  });
+}
+
+// Internal shared file tree and comparison reader. The host supplies its file index and record source.
+export function mountFiles(root, {
+  files, mount, read, images = null, inflate, filesOpen = true, scroller = null, attachReview,
+}) {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView;
+  const element = (tag, name, text) => reportElement(doc, tag, name, text);
+  const viewportTop = () => scroller ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
+  const viewportHeight = () => scroller ? scroller.clientHeight : win.innerHeight;
+  const scrollPosition = () => scroller ? scroller.scrollTop : win.scrollY;
+  const scrollHeight = () => scroller ? scroller.scrollHeight : doc.documentElement.scrollHeight;
+  function scrollBy(distance) {
+    if (scroller) scroller.scrollTop += distance;
+    else win.scrollBy(0, distance);
+  }
+  let annotation;
+  let disposed = false;
+  const locked = () => !!annotation?.locked;
+
   const statusNames = { A: "Added", C: "Copied", D: "Deleted", R: "Renamed", M: "Modified", T: "Type changed" };
   let total = 0;
   const starts = files.map((info) => {
@@ -303,11 +328,6 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   const header = element("header", "header");
-  const title = element("h1", "title");
-  const hash = scope.right?.slice(0, 7);
-  const scopeText = hash && scope.title === "Commit " + hash ? hash : scope.title;
-  title.append(icon("M1 10h4.5a4.5 4.5 0 1 1 9 0a4.5 4.5 0 1 1-9 0M14.5 10H19"), element("span", "scope", scopeText));
-  if (scope.subject) title.append(element("span", "subject", scope.subject));
   const bar = element("div", "bar");
   const filesButton = button(`Files (${files.length})`, "files", "M2 3h16v14H2zM8 3v14");
   filesButton.append("Files", element("span", "file-count", String(files.length)));
@@ -334,14 +354,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   const nextFile = button("Next file", "next-file", "m8 5 5 5-5 5");
   previousFile.setAttribute("aria-keyshortcuts", "ArrowLeft");
   nextFile.setAttribute("aria-keyshortcuts", "ArrowRight");
-  // A file comment needs no row, so every entry with binary metadata takes one, even after a failed preview.
-  function commentButton() {
-    const node = button("File comment", "file-comment", "M5 3h10v14H5zM8 7h4M8 11h4");
-    node.append(element("span", "file-label", "File comment"));
-    return node;
-  }
-  const fileComment = commentButton();
-  fileNav.append(previousFile, nextFile, fileComment);
+  fileNav.append(previousFile, nextFile);
   const status = element("span", "status");
   const mode = element("span", "mode");
   const delta = element("span", "delta");
@@ -369,20 +382,6 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
   bar.append(filesButton, file, formatNote, rendered, views, slot, steps);
-  const heading = element("div", "heading");
-  const tools = element("div", "tools");
-  const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
-  const count = element("span", "count", "0");
-  comments.append(element("span", "caption", "Comments"), count);
-  comments.setAttribute("aria-expanded", "false");
-  comments.setAttribute("aria-haspopup", "dialog");
-  const copy = button("Copy review", "copy", "M7 7h10v10H7zM4 13H3V3h10v1");
-  const copyLabel = element("span", "copy-label", "Copy review");
-  copyLabel.setAttribute("role", "status");
-  copy.append(copyLabel);
-  tools.append(comments, copy);
-  heading.append(title, tools);
-  header.append(heading, bar);
   const area = element("section", "comparison");
   area.setAttribute("tabindex", "-1");
   area.setAttribute("aria-label", "File comparison");
@@ -403,6 +402,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   divider.setAttribute("title", "Drag to resize Files. Double-click or press Enter to fit or restore.");
   divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space");
   workspace.append(tree, divider, area);
+  root.classList.toggle("ribbon-bounded", !!scroller);
+  if (scroller) root.style.setProperty("--ribbon-viewport-height", viewportHeight() + "px");
   root.replaceChildren(header, workspace);
 
   function button(label, name, d) {
@@ -523,9 +524,13 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     pin();
   }
 
+  function stackedLayout(available = workspace.clientWidth || root.clientWidth) {
+    return scroller && available > 0 ? available <= 700 : win.matchMedia("(max-width: 700px)").matches;
+  }
+
   function sizeTree(width) {
     const available = workspace.clientWidth || root.clientWidth;
-    const stacked = win.matchMedia("(max-width: 700px)").matches;
+    const stacked = stackedLayout(available);
     const preserve = browsing || (handle && live.get(selected)?.markdown);
     if (preserve && workspaceWidth && !destination && (available !== workspaceWidth || browsing && stacked !== divider.hidden)) {
       // The window already has its new width. Read the line with the old
@@ -558,13 +563,13 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   function toggleFit() {
-    if (divider.hidden || review.draft) return;
+    if (divider.hidden || locked()) return;
     fitting = !fitting;
     sizeTree();
   }
 
   function adjustTree(event) {
-    if (divider.hidden || review.draft || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    if (divider.hidden || locked() || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     const step = event.shiftKey ? 32 : 8;
     switch (event.key) {
       case "ArrowLeft": sizeTree(treeWidth - step); break;
@@ -644,8 +649,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   let wantRendered = true;
   let request = 0;
   let ready;
-  let highlighted = null;
-  let pendingVisit = null;
+  let afterRead = null;
 
   function setDisabled(button, disabled) {
     if (disabled && !button.disabled && doc.activeElement === button) area.focus({ preventScroll: true });
@@ -684,15 +688,14 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     const label = active < 0 ? `${total} ${total === 1 ? "change" : "changes"}` : `${before + active + 1} / ${total}`;
     counter.replaceChildren(label);
     counter.setAttribute("aria-label", active < 0 ? label : `Change ${before + active + 1} of ${total}`);
-    setDisabled(previous, !!review.draft || before + Math.max(active, 0) === 0);
-    setDisabled(next, !!review.draft || before + (active < 0 ? files[selected].changes : active + 1) === total);
+    setDisabled(previous, locked() || before + Math.max(active, 0) === 0);
+    setDisabled(next, locked() || before + (active < 0 ? files[selected].changes : active + 1) === total);
   }
 
   function showFiles() {
     fileNav.hidden = !files[selected].binary;
-    setDisabled(previousFile, !!review.draft || selected === 0);
-    setDisabled(nextFile, !!review.draft || selected === files.length - 1);
-    setDisabled(fileComment, !!review.draft);
+    setDisabled(previousFile, locked() || selected === 0);
+    setDisabled(nextFile, locked() || selected === files.length - 1);
   }
 
   // A light section stands in for each distant file. Only sections near the
@@ -711,13 +714,13 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   function measureHeader() {
     const height = header.getBoundingClientRect().height;
     workspace.style.setProperty("--ribbon-header-height", height + "px");
-    const stacked = win.matchMedia("(max-width: 700px)").matches;
+    const stacked = stackedLayout();
     inset = height + (stacked ? tree.getBoundingClientRect().height : 0);
     workspace.style.setProperty("--ribbon-inset", inset + "px");
   }
 
   function sectionTop(index) {
-    return sections[index].getBoundingClientRect().top;
+    return sections[index].getBoundingClientRect().top - viewportTop();
   }
 
   // A correction to the document scroll leaves the reading line in place.
@@ -729,24 +732,24 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   // Keep the document offset of the current file, separate from the user's
   // scroll. A late load or a resize above this file can change that offset.
   function offset() {
-    return sectionTop(selected) + win.scrollY - inset;
+    return sectionTop(selected) + scrollPosition() - inset;
   }
 
-  function compensate(before = win.scrollY) {
+  function compensate(before = scrollPosition()) {
     if (!browsing || position === undefined) return;
     const delta = offset() - position;
     if (Math.abs(delta) < 0.5) return;
     position += delta;
     // At the end, shrinking a section can clamp the scroll before the
     // observer runs. Count that movement toward the correction.
-    if (delta < 0 && before < lastScroll && win.scrollY + win.innerHeight >= doc.documentElement.scrollHeight - 1) {
+    if (delta < 0 && before < lastScroll && scrollPosition() + viewportHeight() >= scrollHeight() - 1) {
       before = Math.min(lastScroll, before - delta);
     }
-    const distance = before + delta - win.scrollY;
-    if (Math.abs(distance) >= 0.5) win.scrollBy(0, distance);
+    const distance = before + delta - scrollPosition();
+    if (Math.abs(distance) >= 0.5) scrollBy(distance);
     if (before === lastScroll) {
       rememberChange();
-      lastScroll = win.scrollY;
+      lastScroll = scrollPosition();
     }
   }
 
@@ -756,7 +759,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     if (node) {
       observer.unobserve(node);
       if (entry.loaded) node.style.height = node.getBoundingClientRect().height + "px";
-      comment?.removeEventListener("click", openFileEditor);
+      annotation?.release(comment);
     }
     loader.dispose();
     node?.replaceChildren();
@@ -770,10 +773,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     const delta = element("span", "delta");
     describeFile(info, path, status, mode, delta);
     head.append(element("span", "ordinal", String(info.ordinal + 1)), path, status, mode, delta);
-    if (info.binary) {
-      entry.comment = commentButton();
-      entry.comment.disabled = !!review.draft;
-      entry.comment.addEventListener("click", openFileEditor);
+    if (info.binary && annotation) {
+      entry.comment = annotation.fileButton();
       head.append(entry.comment);
     }
     if (info.kind === "image") {
@@ -793,7 +794,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     live.set(index, entry);
     if (node) {
       entry.head = sectionHeader(entry, info);
-      node.inert = !!review.draft && index !== selected;
+      node.inert = locked() && index !== selected;
       node.replaceChildren(entry.head, body);
       observer.observe(node);
       if (!expanded.has(index)) expanded.set(index, new Set());
@@ -803,24 +804,25 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     entry.loader = createFileLoader(body, {
       mount,
       images,
-      read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
+      read,
+      inflate,
     });
     entry.ready = entry.loader.loadFile(info, {
       view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
-      host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
+      scroller, host: entry.slot, ownsScroll: () => !reflow && ownsScroll(),
       // Inflation can finish after the reader has changed the preference.
       get rendered() { return entry.markdown && wantRendered; },
       onViewMarkup(change) {
-        if (!current() || !entry.text || review.draft && !ownsScroll()) return;
+        if (!current() || !entry.text || locked() && !ownsScroll()) return;
         cancelReflow();
         if (!ownsScroll()) follow(index);
         setRendering(false);
         entry.text.goTo(change);
         pin();
-        if (!review.draft) area.focus({ preventScroll: true });
+        if (!locked()) area.focus({ preventScroll: true });
       },
       fold: node && { expanded: expanded.get(index) },
-      stickyInset: () => node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height,
+      stickyInset: () => viewportTop() + (node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height),
       onViewChange(view, canSplit) {
         entry.view = view;
         entry.canSplit = canSplit;
@@ -829,12 +831,14 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       onActiveChange(change) {
         if (ownsScroll() && !destination && !reflow) showChange(change);
       },
-      lineActionLabel: "Add comment",
-      onLineAction(ranges) {
-        if (!current() || review.draft) return;
-        if (!ownsScroll()) follow(index);
-        openEditor(ranges);
-      },
+      ...(annotation && {
+        lineActionLabel: "Add comment",
+        onLineAction(ranges) {
+          if (!current() || locked()) return;
+          if (!ownsScroll()) follow(index);
+          annotation.openEditor(ranges);
+        },
+      }),
     }).then((viewer) => {
       if (!current()) return null;
       entry.loaded = true;
@@ -843,11 +847,11 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       if (entry.slot) entry.slot.hidden = !entry.slot.children.length;
       if (entry.text) {
         entry.text.setView(wantedView);
-        renderMarkers(entry);
+        annotation?.renderMarkers(entry);
       }
       if (ownsScroll()) showRendering();
       if (node) {
-        const before = win.scrollY;
+        const before = scrollPosition();
         node.style.height = "";
         compensate(before);
         schedule();
@@ -871,9 +875,9 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   function trimWindow() {
-    const margin = win.innerHeight / 2;
+    const margin = viewportHeight() / 2;
     const first = fileAt(-margin);
-    const last = fileAt(win.innerHeight + margin);
+    const last = fileAt(viewportHeight() + margin);
     for (const entry of live.values()) {
       if (entry.index !== selected && (entry.index < first || entry.index > last)) release(entry);
     }
@@ -884,13 +888,13 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     frame = undefined;
     if (disposed || !browsing) return;
     compensate();
-    if (lastScroll !== win.scrollY && !review.draft && !reflow) {
+    if (lastScroll !== scrollPosition() && !locked() && !reflow) {
       // A resize can round several section heights to fractional pixels.
       // Keep the current header until a sliver of the previous file is visible.
       const index = fileAt(inset + 0.5);
       if (index > selected || index < selected && sectionTop(selected) > inset + 2) follow(index);
     }
-    if (!review.draft) lastScroll = win.scrollY;
+    if (!locked()) lastScroll = scrollPosition();
     const { first, last } = trimWindow();
     for (let i = first; i <= last; i++) load(i);
   }
@@ -911,13 +915,13 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   }
 
   function toggleFiles() {
-    if (review.draft) return;
+    if (locked()) return;
     const anchor = reflow?.anchor ?? handle?.anchor() ?? destination?.anchor;
-    const first = !browsing && !highlighted && anchor && handle?.lineAt(anchor.side, 1)?.getBoundingClientRect();
-    const atFirst = first && first.top >= header.getBoundingClientRect().height - 1 && first.top < win.innerHeight;
+    const first = !browsing && !annotation?.highlighted && anchor && handle?.lineAt(anchor.side, 1)?.getBoundingClientRect();
+    const atFirst = first && first.top >= viewportTop() + header.getBoundingClientRect().height - 1 && first.top < viewportTop() + viewportHeight();
     const box = live.get(selected)?.body.getBoundingClientRect();
-    const start = !browsing && win.scrollY <= 1;
-    const fits = box?.height > 0 && box.bottom <= win.innerHeight + 1;
+    const start = !browsing && scrollPosition() <= 1;
+    const fits = box?.height > 0 && box.bottom <= viewportTop() + viewportHeight() + 1;
     const change = active;
     clearWindow();
     setFilesOpen(!browsing);
@@ -964,10 +968,10 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     if (!browsing) return;
     const distance = sectionTop(selected) - inset;
     if ((start && distance < 0) || distance > 0) {
-      win.scrollBy(0, distance);
+      scrollBy(distance);
       rememberChange();
     }
-    lastScroll = win.scrollY;
+    lastScroll = scrollPosition();
     schedule();
   }
 
@@ -979,17 +983,14 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     const former = live.get(selected);
     if (index !== selected) {
       former?.viewer?.pause?.();
-      if (highlighted) {
-        highlighted = null;
-        if (former?.text) renderMarkers(former);
-      }
+      annotation?.leaveFile(former);
     }
     leaves[selected]?.leaf.removeAttribute("aria-current");
     sections[selected]?.classList.remove("ribbon-current");
     selected = index;
     sections[selected]?.classList.add("ribbon-current");
     destination = target;
-    if (!target) pendingVisit = null;
+    if (!target) afterRead = null;
     // Focus must not fall to the page when a focused control goes away.
     if (slot.contains(doc.activeElement) || (info.binary ? views : fileNav).contains(doc.activeElement)) area.focus({ preventScroll: true });
     views.hidden = !browsing && !!info.binary;
@@ -1007,7 +1008,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       }
     } else {
       if (former) release(former);
-      root.scrollIntoView({ block: "start" });
+      if (scroller) scrollBy(-scrollPosition());
+      else root.scrollIntoView({ block: "start" });
     }
     const entry = load(index);
     handle = entry.text;
@@ -1018,8 +1020,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     ready = entry.ready.then((viewer) => {
       if (id !== request) return null;
       handle = entry.text;
-      const visit = pendingVisit;
-      pendingVisit = null;
+      const complete = afterRead;
+      afterRead = null;
       destination = null;
       if (handle) {
         if (target) {
@@ -1033,36 +1035,32 @@ export function startReport(doc, mount, review = createReview(), images = null, 
           const leading = !target.anchor && !active && handle.folds.some((f) => f.key === "start" && !f.expanded);
           pin(target.start || leading || keepStart);
         } else if (handle.active < 0) handle.activate(active);
-        if (visit) revealComment(visit);
       } else {
         if (!viewer) {
           showView(null, false);
           showChange(-1);
         }
-        // A file comment needs no viewer. A failed load already has an alert in the comparison.
-        if (visit?.comment.file) revealComment(visit);
-        else if (visit && !viewer) comments.focus({ preventScroll: true });
       }
+      complete?.(viewer);
       return viewer;
     });
   }
 
-  function selectFile(index, backwards = false, visit = null, target = null) {
-    if (review.draft) {
+  function selectFile(index, backwards = false, complete = null, target = null) {
+    if (locked()) {
       picker.value = String(selected);
       return;
     }
     const info = files[index];
     if (!info) return;
-    invalid.remove();
-    closeList(false);
-    pendingVisit = visit;
+    annotation?.beforeSelect();
+    afterRead = complete;
     follow(index, target ?? { change: backwards || !info.changes ? info.changes - 1 : 0 });
   }
 
   function step(direction) {
     cancelReflow();
-    pendingVisit = null;
+    afterRead = null;
     const target = active + direction;
     if (active >= 0 && target >= 0 && target < files[selected].changes) {
       if (handle && !destination) {
@@ -1084,27 +1082,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   function keydown(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (manualCopy) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        doc.getSelection().selectAllChildren(markdown);
-      }
-      return;
-    }
-    if (root.contains(list)) {
-      if (event.key === "Escape") {
-        closeList();
-        event.preventDefault();
-      }
-      return;
-    }
-    if (review.draft) {
-      if (event.key === "Escape") finishEditor(false);
-      else if (event.target === draft && event.key === "Enter" && (event.metaKey || event.ctrlKey)) finishEditor(true);
-      else return;
-      event.preventDefault();
-      return;
-    }
+    if (annotation?.keydown(event)) return;
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
     if (browsing && event.key === "Escape" && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
@@ -1113,7 +1091,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       event.preventDefault();
       return;
     }
-    if (target !== doc && target !== doc.body && target !== doc.documentElement && target !== area) return;
+    if (target !== area && (scroller || target !== doc && target !== doc.body && target !== doc.documentElement)) return;
     const selection = doc.getSelection();
     if (target?.isContentEditable || (selection && !selection.isCollapsed)) return;
     switch (event.key) {
@@ -1137,7 +1115,175 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
     });
   }
-  const win = doc.defaultView;
+  annotation = attachReview?.({
+    root, doc, win, header, area, fileNav, files, live, element, button, icon, listen,
+    get selected() { return selected; },
+    get handle() { return handle; },
+    get browsing() { return browsing; },
+    cancelReflow, selectFile, follow, pin, clearVisit() { afterRead = null; },
+    syncLock() {
+      picker.disabled = filesButton.disabled = tree.inert = divider.inert = locked();
+      if (locked()) endDrag();
+      for (const entry of live.values()) {
+        if (entry.node) entry.node.inert = locked() && entry.index !== selected;
+        if (entry.comment) entry.comment.disabled = locked();
+      }
+      schedule();
+      showChange(active);
+      showFiles();
+    },
+  });
+  header.append(bar);
+
+  click(filesButton, toggleFiles);
+  listen(scroller ?? win, "scroll", schedule);
+  function resizeReader() {
+    if (disposed) return;
+    if (scroller) root.style.setProperty("--ribbon-viewport-height", viewportHeight() + "px");
+    sizeTree();
+    schedule();
+  }
+  listen(win, "resize", resizeReader);
+  const viewportObserver = scroller && new ResizeObserver(resizeReader);
+  viewportObserver?.observe(scroller);
+  listen(divider, "keydown", adjustTree);
+  listen(divider, "dblclick", toggleFit);
+  listen(divider, "pointerdown", (event) => {
+    if (divider.hidden || locked() || drag || event.button !== 0 || event.isPrimary === false) return;
+    drag = { id: event.pointerId, x: event.clientX, width: treeWidth, anchor: reflow?.anchor ?? handle?.anchor() };
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add("ribbon-dragging");
+  });
+  listen(divider, "pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const delta = event.clientX - drag.x;
+    if (!drag.moved && Math.abs(delta) < 3) return;
+    drag.moved = true;
+    sizeTree(drag.width + delta);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(divider, type, endDrag);
+  function imageControl(event) {
+    if (!browsing || locked() || !event.target.closest(".ribbon-slot")) return;
+    const node = event.target.closest(".ribbon-section");
+    const index = Number(node.getAttribute("data-index"));
+    if (index !== selected && live.get(index)?.node === node) follow(index);
+    if (event.type === "click") focusAfterImageClick(event);
+  }
+  listen(area, "focusin", imageControl);
+  listen(area, "pointerdown", imageControl);
+  listen(area, "click", imageControl);
+  let pointer = false;
+  listen(picker, "pointerdown", () => { pointer = true; });
+  listen(picker, "keydown", () => { pointer = false; });
+  listen(picker, "change", () => {
+    selectFile(Number(picker.value));
+    if (pointer) area.focus({ preventScroll: true });
+    pointer = false;
+  });
+  listen(scroller ? root : doc, "keydown", keydown);
+  // Keep the focus a slider received directly or from a button being disabled.
+  function focusAfterImageClick(event) {
+    if (event.target.type === "range" || doc.activeElement?.type === "range") return;
+    if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
+  }
+  listen(slot, "click", focusAfterImageClick);
+  click(previousFile, () => selectFile(selected - 1, true));
+  click(nextFile, () => selectFile(selected + 1));
+  click(rendered, () => setRendering(!wantRendered));
+  click(previous, () => step(-1));
+  click(next, () => step(1));
+  for (const [node, view] of [[split, "split"], [unified, "unified"]]) {
+    click(node, () => {
+      wantedView = view;
+      for (const entry of live.values()) entry.text?.setView(view);
+      compensate();
+      pin();
+    });
+  }
+  setFilesOpen(filesOpen);
+  selectFile(0);
+  return {
+    get ready() {
+      return ready;
+    },
+    dispose() {
+      if (disposed) return;
+      request++;
+      disposed = true;
+      viewportObserver?.disconnect();
+      annotation?.dispose();
+      for (const remove of listeners) remove();
+      clearWindow();
+      handle = null;
+      if (scroller) {
+        root.classList.remove("ribbon-bounded");
+        root.style.setProperty("--ribbon-viewport-height", "");
+      }
+      root.replaceChildren();
+    },
+  };
+}
+
+
+// The offline report alone decorates the reader with annotation and copy actions.
+function mountReportControls(reader, index, review) {
+  const { root, doc, win, header, area, fileNav, files, live, element, button, icon, listen,
+    cancelReflow, selectFile, follow, pin } = reader;
+  const { scope } = index;
+  let highlighted = null;
+  const heading = element("div", "heading");
+  const title = element("h1", "title");
+  const hash = scope.right?.slice(0, 7);
+  const scopeText = hash && scope.title === "Commit " + hash ? hash : scope.title;
+  title.append(icon("M1 10h4.5a4.5 4.5 0 1 1 9 0a4.5 4.5 0 1 1-9 0M14.5 10H19"), element("span", "scope", scopeText));
+  if (scope.subject) title.append(element("span", "subject", scope.subject));
+  const tools = element("div", "tools");
+  const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
+  const count = element("span", "count", "0");
+  comments.append(element("span", "caption", "Comments"), count);
+  comments.setAttribute("aria-expanded", "false");
+  comments.setAttribute("aria-haspopup", "dialog");
+  const copy = button("Copy review", "copy", "M7 7h10v10H7zM4 13H3V3h10v1");
+  const copyLabel = element("span", "copy-label", "Copy review");
+  copyLabel.setAttribute("role", "status");
+  copy.append(copyLabel);
+  tools.append(comments, copy);
+  heading.append(title, tools);
+  header.append(heading);
+  // A file comment needs no row, so every entry with binary metadata takes one, even after a failed preview.
+  function commentButton() {
+    const node = button("File comment", "file-comment", "M5 3h10v14H5zM8 7h4M8 11h4");
+    node.append(element("span", "file-label", "File comment"));
+    return node;
+  }
+  const fileComment = commentButton();
+  fileNav.append(fileComment);
+
+  function keydown(event) {
+    if (manualCopy) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        doc.getSelection().selectAllChildren(markdown);
+      }
+      return true;
+    }
+    if (root.contains(list)) {
+      if (event.key === "Escape") {
+        closeList();
+        event.preventDefault();
+      }
+      return true;
+    }
+    if (review.draft) {
+      if (event.key === "Escape") finishEditor(false);
+      else if (event.target === draft && event.key === "Enter" && (event.metaKey || event.ctrlKey)) finishEditor(true);
+      else return true;
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  }
+
   const editor = element("section", "editor");
   editor.setAttribute("role", "dialog");
   editor.setAttribute("aria-label", "Add comment");
@@ -1175,22 +1321,16 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     event.returnValue = true;
   }
 
+  let wasLocked = false;
   function syncReview() {
     updateCopy();
     if (review.dirty) win.addEventListener("beforeunload", warn);
     else win.removeEventListener("beforeunload", warn);
-    comments.disabled = !!review.draft;
+    comments.disabled = fileComment.disabled = !!review.draft;
     save.disabled = !review.draft?.text.trim();
-    if (picker.disabled !== !!review.draft) {
-      picker.disabled = filesButton.disabled = tree.inert = divider.inert = !!review.draft;
-      if (review.draft) endDrag();
-      for (const entry of live.values()) {
-        if (entry.node) entry.node.inert = !!review.draft && entry.index !== selected;
-        if (entry.comment) entry.comment.disabled = !!review.draft;
-      }
-      schedule();
-      showChange(active);
-      showFiles();
+    if (wasLocked !== !!review.draft) {
+      wasLocked = !!review.draft;
+      reader.syncLock();
     }
   }
 
@@ -1202,9 +1342,9 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   function chooseSide(side) {
     const choice = choices.find((c) => c.side === side);
-    const start = { ordinal: selected, side, line: choice.first, order: choice.order };
+    const start = { ordinal: reader.selected, side, line: choice.first, order: choice.order };
     const attach = review.draft ? review.switchSide : review.begin;
-    if (!attach(start, { ...start, line: choice.last }, handle.rangeText)) return false;
+    if (!attach(start, { ...start, line: choice.last }, reader.handle.rangeText)) return false;
     for (const [i, node] of sideButtons.entries()) {
       node.setAttribute("aria-pressed", String(side === (i ? "new" : "old")));
     }
@@ -1214,7 +1354,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   function openEditor(ranges) {
     invalid.remove();
-    if (review.draft || !handle) return;
+    if (review.draft || !reader.handle) return;
     closeList(false);
     choices = ranges;
     if (!ranges.length || !chooseSide(ranges[0].side)) {
@@ -1236,7 +1376,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   // A file comment has no row to sit beside, so it keeps the default corner.
   function commentControl() {
-    return live.get(selected)?.comment ?? fileComment;
+    return live.get(reader.selected)?.comment ?? fileComment;
   }
 
   function openFileEditor(event) {
@@ -1245,12 +1385,12 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     if (node) {
       const index = Number(node.getAttribute("data-index"));
       if (live.get(index)?.node !== node) return;
-      if (index !== selected) follow(index);
+      if (index !== reader.selected) follow(index);
     }
     invalid.remove();
-    if (!files[selected].binary || !review.beginFile(selected)) return;
+    if (!files[reader.selected].binary || !review.beginFile(reader.selected)) return;
     closeList(false);
-    pendingVisit = null;
+    reader.clearVisit();
     choices = [];
     location.replaceChildren(describe(review.draft));
     syncReview();
@@ -1261,8 +1401,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     const { id, file, side, first, text } = review.draft;
     editor.setAttribute("aria-label", `${id === null ? "Add" : "Edit"} ${file ? "file comment" : "comment"}`);
     draft.value = text;
-    editor.classList.toggle("ribbon-left", !file && side === "new" && handle.view === "split");
-    editor.classList.toggle("ribbon-above", !file && handle.lineAt(side, first).getBoundingClientRect().top > win.innerHeight / 2);
+    editor.classList.toggle("ribbon-left", !file && side === "new" && reader.handle.view === "split");
+    editor.classList.toggle("ribbon-above", !file && reader.handle.lineAt(side, first).getBoundingClientRect().top > win.innerHeight / 2);
     root.append(editor);
     doc.getSelection()?.removeAllRanges?.();
     draft.focus({ preventScroll: true });
@@ -1281,7 +1421,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     draft.value = "";
     syncReview();
     if (file) commentControl().focus({ preventScroll: true });
-    else if (!handle.focusLine(side, first)) area.focus({ preventScroll: true });
+    else if (!reader.handle.focusLine(side, first)) area.focus({ preventScroll: true });
   }
 
   listen(draft, "input", () => {
@@ -1310,7 +1450,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   // Group only the starts of comments on the same side. A selected range
   // gets a small continuation mark on every line, including unchanged rows.
-  function renderMarkers(entry = live.get(selected)) {
+  function renderMarkers(entry = live.get(reader.selected)) {
     if (!entry?.text) return;
     const marks = new Map();
     function at(side, line) {
@@ -1363,7 +1503,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
   function openList(id, markerLabel) {
     if (review.draft) return;
     invalid.remove();
-    pendingVisit = null;
+    reader.clearVisit();
     const saved = review.list();
     const group = markerLabel && saved.find((c) => c.id === id);
     listTitle.replaceChildren(markerLabel || "Comments");
@@ -1402,9 +1542,9 @@ export function startReport(doc, mount, review = createReview(), images = null, 
       } else commentControl().focus({ preventScroll: true });
       return;
     }
-    handle.reveal(side, first, comment.last);
-    const row = handle.lineAt(side, first);
-    if (!row || !handle.lineAt(side, comment.last)) {
+    reader.handle.reveal(side, first, comment.last);
+    const row = reader.handle.lineAt(side, first);
+    if (!row || !reader.handle.lineAt(side, comment.last)) {
       invalid.replaceChildren(`Could not locate ${describe(comment)}. Your comment is still in Comments.`);
       root.append(invalid);
       comments.focus({ preventScroll: true });
@@ -1414,13 +1554,13 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     highlighted = id;
     renderMarkers();
     row.scrollIntoView({ block: "center", inline: "nearest" });
-    if (browsing) handle.restore({ side, line: first, offset: 0 });
+    if (reader.browsing) reader.handle.restore({ side, line: first, offset: 0 });
     pin();
     if (edit && review.edit(id)) {
       location.replaceChildren(describe(comment));
       syncReview();
       showEditor();
-    } else handle.focusLine(side, first);
+    } else reader.handle.focusLine(side, first);
   }
 
   // Delegation keeps replaced items and markers free of listener closures.
@@ -1452,8 +1592,11 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     if (!edit && !event.target.closest(".ribbon-revisit")) return;
     closeList(false);
     const visit = { comment: saved[i], edit };
-    if ((handle || saved[i].file) && selected === saved[i].ordinal) revealComment(visit);
-    else selectFile(saved[i].ordinal, false, visit);
+    if ((reader.handle || saved[i].file) && reader.selected === saved[i].ordinal) revealComment(visit);
+    else selectFile(saved[i].ordinal, false, (viewer) => {
+      if (visit.comment.file || viewer) revealComment(visit);
+      else comments.focus({ preventScroll: true });
+    });
   });
 
   // Keep the original text node for manual copying. A textarea would
@@ -1490,7 +1633,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
   function showManual(snapshot, text) {
     closeList(false);
-    pendingVisit = null;
+    reader.clearVisit();
     manualCopy = snapshot;
     markdown.replaceChildren(text);
     root.append(manual);
@@ -1549,77 +1692,31 @@ export function startReport(doc, mount, review = createReview(), images = null, 
     closeManual(false);
   });
 
-  click(filesButton, toggleFiles);
-  listen(win, "scroll", schedule);
-  listen(win, "resize", () => {
-    sizeTree();
-    schedule();
-  });
-  listen(divider, "keydown", adjustTree);
-  listen(divider, "dblclick", toggleFit);
-  listen(divider, "pointerdown", (event) => {
-    if (divider.hidden || review.draft || drag || event.button !== 0 || event.isPrimary === false) return;
-    drag = { id: event.pointerId, x: event.clientX, width: treeWidth, anchor: reflow?.anchor ?? handle?.anchor() };
-    divider.setPointerCapture(event.pointerId);
-    divider.classList.add("ribbon-dragging");
-  });
-  listen(divider, "pointermove", (event) => {
-    if (!drag || event.pointerId !== drag.id) return;
-    const delta = event.clientX - drag.x;
-    if (!drag.moved && Math.abs(delta) < 3) return;
-    drag.moved = true;
-    sizeTree(drag.width + delta);
-  });
-  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(divider, type, endDrag);
-  function imageControl(event) {
-    if (!browsing || review.draft || !event.target.closest(".ribbon-slot")) return;
-    const node = event.target.closest(".ribbon-section");
-    const index = Number(node.getAttribute("data-index"));
-    if (index !== selected && live.get(index)?.node === node) follow(index);
-    if (event.type === "click") focusAfterImageClick(event);
-  }
-  listen(area, "focusin", imageControl);
-  listen(area, "pointerdown", imageControl);
-  listen(area, "click", imageControl);
-  let pointer = false;
-  listen(picker, "pointerdown", () => { pointer = true; });
-  listen(picker, "keydown", () => { pointer = false; });
-  listen(picker, "change", () => {
-    selectFile(Number(picker.value));
-    if (pointer) area.focus({ preventScroll: true });
-    pointer = false;
-  });
-  listen(doc, "keydown", keydown);
-  // Keep the focus a slider received directly or from a button being disabled.
-  function focusAfterImageClick(event) {
-    if (event.target.type === "range" || doc.activeElement?.type === "range") return;
-    if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
-  }
-  listen(slot, "click", focusAfterImageClick);
+
   // The editor takes focus itself, so a pointer click must not move it afterwards.
   listen(fileComment, "click", openFileEditor);
-  click(previousFile, () => selectFile(selected - 1, true));
-  click(nextFile, () => selectFile(selected + 1));
-  click(rendered, () => setRendering(!wantRendered));
-  click(previous, () => step(-1));
-  click(next, () => step(1));
-  for (const [node, view] of [[split, "split"], [unified, "unified"]]) {
-    click(node, () => {
-      wantedView = view;
-      for (const entry of live.values()) entry.text?.setView(view);
-      compensate();
-      pin();
-    });
-  }
   updateCopy();
-  setFilesOpen(filesOpen);
-  selectFile(0);
   return {
-    get ready() {
-      return ready;
+    get locked() { return !!review.draft; },
+    get highlighted() { return highlighted !== null; },
+    openEditor, renderMarkers, keydown,
+    beforeSelect() {
+      invalid.remove();
+      closeList(false);
     },
+    leaveFile(entry) {
+      if (highlighted === null) return;
+      highlighted = null;
+      if (entry?.text) renderMarkers(entry);
+    },
+    fileButton() {
+      const node = commentButton();
+      node.disabled = !!review.draft;
+      node.addEventListener("click", openFileEditor);
+      return node;
+    },
+    release(node) { node?.removeEventListener("click", openFileEditor); },
     dispose() {
-      request++;
       disposed = true;
       clearCopyTimer();
       if (manualCopy) {
@@ -1628,10 +1725,6 @@ export function startReport(doc, mount, review = createReview(), images = null, 
         markdown.replaceChildren();
       }
       win.removeEventListener("beforeunload", warn);
-      for (const remove of listeners) remove();
-      clearWindow();
-      handle = null;
-      root.replaceChildren();
     },
   };
 }
