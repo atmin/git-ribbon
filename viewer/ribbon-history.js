@@ -11,71 +11,374 @@ function button(doc, className, text) {
   return node;
 }
 
+const scales = ["Months", "Days", "Commits"];
+const dayMillis = 86400000;
+
+function periodFor(day, scale) {
+  return scale === "Months" ? day.slice(0, 7) : day;
+}
+
+function periodNumber(period, scale) {
+  if (scale === "Months") return Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7)) - 1;
+  return Date.parse(period) / dayMillis;
+}
+
+function periodLabel(number, scale) {
+  if (scale === "Months") {
+    const year = String(Math.floor(number / 12)).padStart(4, "0");
+    const month = String(number % 12 + 1).padStart(2, "0");
+    return year + "-" + month;
+  }
+  return new Date(number * dayMillis).toISOString().slice(0, 10);
+}
+
+function timelineGroups(entries, scale) {
+  const groups = [];
+  entries.forEach(({ day }, index) => {
+    const period = periodFor(day, scale);
+    const previous = groups.at(-1);
+    if (previous?.period === period) {
+      previous.last = index;
+    } else {
+      groups.push({ period, first: index, last: index });
+    }
+  });
+  return groups;
+}
+
+function sameRange(a, b) {
+  return a?.first === b?.first && a?.last === b?.last;
+}
+
 // The host supplies ordered entries and owns the selection.
 export function mountTimeline(container, initial, { onSelect } = {}) {
   const doc = container.ownerDocument;
+  const win = doc.defaultView || globalThis;
   const root = element(doc, "div", "gr-timeline");
+  const controls = element(doc, "div", "gr-timeline-controls");
   const viewport = element(doc, "div", "gr-timeline-scroll");
   const track = element(doc, "div", "gr-timeline-track");
+  viewport.setAttribute("role", "group");
+  viewport.setAttribute("aria-label", "Commit timeline. Drag or Shift-click to extend the selection.");
   viewport.append(track);
-  root.append(viewport);
+  root.append(controls, viewport);
   container.replaceChildren(root);
 
+  let model = { entries: [], range: null };
+  let scale = "Commits";
+  let indices = new Map();
+  let slots = [];
   let marks = [];
-  let days = [];
+  let cleanTrack = [];
+  const cleanMount = [];
   let disposed = false;
+  let anchor;
+  let emitted;
+  let savedPosition;
+  let gesture;
+  let frame;
+  let ignorePointerClick = false;
 
-  function clearMarks() {
-    for (const { node, choose } of marks) node.removeEventListener("click", choose);
-    for (const { node, choose } of days) node.removeEventListener("click", choose);
+  function listen(clean, node, type, fn) {
+    node.addEventListener(type, fn);
+    clean.push(() => node.removeEventListener(type, fn));
+  }
+
+  function control(label, description, fn) {
+    const node = button(doc, "gr-timeline-control", label);
+    if (description) node.setAttribute("aria-label", description);
+    listen(cleanMount, node, "click", fn);
+    controls.append(node);
+    return node;
+  }
+
+  control("‹", "Scroll to earlier history", () => { viewport.scrollLeft -= viewport.clientWidth * 0.8; });
+  control("›", "Scroll to later history", () => { viewport.scrollLeft += viewport.clientWidth * 0.8; });
+  control("Show selection", null, () => reveal(slotFor(model.focus ?? model.range?.last)));
+  const zoom = scales.map((level) => control(level, null, () => {
+    if (level === scale) return;
+    const position = currentPosition();
+    const active = activeID();
+    cancelGesture();
+    scale = level;
+    render(position, active);
+  }));
+
+  function toIDs({ first, last }) {
+    return { first: model.entries[first].id, last: model.entries[last].id };
+  }
+
+  function choose(start, end) {
+    anchor = toIDs(start);
+    emitted = toIDs({ first: Math.min(start.first, end.first), last: Math.max(start.last, end.last) });
+    onSelect?.(emitted);
+  }
+
+  function bounds(range) {
+    return { first: indices.get(range?.first), last: indices.get(range?.last) };
+  }
+
+  function startFor(mark, shift) {
+    const start = bounds(anchor ?? model.range);
+    return shift && start.first !== undefined && start.last !== undefined ? start : mark;
+  }
+
+  function highlight(preview) {
+    const { first, last } = preview ?? bounds(model.range);
+    const focus = indices.get(model.focus);
+    for (const mark of marks) {
+      const total = mark.last - mark.first + 1;
+      const count = first === undefined || last === undefined ? 0
+        : Math.max(0, Math.min(last, mark.last) - Math.max(first, mark.first) + 1);
+      mark.node.setAttribute("aria-pressed", count === total ? "true" : count > 0 ? "mixed" : "false");
+      if (focus >= mark.first && focus <= mark.last && !mark.dayLabel) {
+        mark.node.setAttribute("aria-current", "true");
+      } else {
+        mark.node.removeAttribute("aria-current");
+      }
+      if (!mark.bucket) continue;
+      const incomplete = mark.first === 0 && model.hasEarlier;
+      const quantity = count > 0 && count < total ? count + "/" + total : String(total);
+      mark.node.replaceChildren(
+        element(doc, "span", "gr-timeline-period", mark.period),
+        element(doc, "span", "gr-timeline-count", quantity),
+        ...(incomplete ? [element(doc, "span", "gr-timeline-incomplete", "*")] : []),
+      );
+      mark.node.setAttribute("aria-label", [
+        mark.period, total + " commits", count + " selected", ...(incomplete ? ["History may be incomplete"] : []),
+      ].join(", "));
+      mark.node.setAttribute("data-density", Math.min(4, Math.floor(Math.log2(total))));
+    }
+  }
+
+  function clearTrack() {
+    for (const cleanup of cleanTrack) cleanup();
+    cleanTrack = [];
+    slots = [];
     marks = [];
-    days = [];
     track.replaceChildren();
   }
 
-  function update({ entries, range, focus }) {
-    if (disposed) return;
-    const active = marks.find(({ node }) => node === doc.activeElement)?.id;
-    const offset = viewport.scrollLeft;
-    clearMarks();
-    const first = entries.findIndex(({ id }) => id === range?.first);
-    const last = entries.findIndex(({ id }) => id === range?.last);
-    let day;
-    let group;
-    entries.forEach((entry, index) => {
-      if (group === undefined || day !== entry.day) {
-        day = entry.day;
-        group = element(doc, "div", "gr-timeline-group");
-        const node = button(doc, "gr-timeline-day", day);
-        const run = { node, first: entry.id, last: entry.id };
-        run.choose = () => onSelect?.({ first: run.first, last: run.last });
-        node.addEventListener("click", run.choose);
-        days.push(run);
-        group.append(node);
-        track.append(group);
-      }
-      days.at(-1).last = entry.id;
-      const node = button(doc, "gr-timeline-mark", entry.label);
-      node.setAttribute("title", entry.subject);
-      node.setAttribute("aria-label", [entry.label, entry.day, entry.subject].join(", "));
-      node.setAttribute("aria-pressed", first >= 0 && index >= first && index <= last);
-      if (entry.id === focus) node.setAttribute("aria-current", "true");
-      const choose = () => onSelect?.({ first: entry.id, last: entry.id });
-      node.addEventListener("click", choose);
-      marks.push({ node, choose, id: entry.id });
-      group.append(node);
+  function bind(node, mark) {
+    marks.push(mark);
+    listen(cleanTrack, node, "click", (event) => {
+      if (event.detail > 0 && ignorePointerClick) return;
+      choose(startFor(mark, event.shiftKey), mark);
     });
-    viewport.scrollLeft = offset;
-    marks.find(({ id }) => id === active)?.node.focus({ preventScroll: true });
+    listen(cleanTrack, node, "keydown", (event) => {
+      const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+      if (!delta) return;
+      event.preventDefault();
+      const neighbor = slotFor(model.entries[delta < 0 ? mark.first - 1 : mark.last + 1]?.id);
+      if (!neighbor) return;
+      const id = model.entries[neighbor.first].id;
+      choose(event.shiftKey ? startFor(mark, true) : neighbor, neighbor);
+      const next = slotFor(id);
+      next?.node.focus({ preventScroll: true });
+      reveal(next);
+    });
   }
 
+  function addSlot(group, node, mark) {
+    slots.push(mark);
+    group.append(node);
+    bind(node, mark);
+  }
+
+  function addGap(previous, current) {
+    const from = periodNumber(previous, scale);
+    const count = periodNumber(current, scale) - from - 1;
+    if (count > 0 && count <= 2 && scale !== "Commits") {
+      for (let step = 1; step <= count; step++) {
+        track.append(element(doc, "span", "gr-timeline-empty", periodLabel(from + step, scale)));
+      }
+    } else if (count > 0) {
+      const unit = scale === "Months" ? "month" : "day";
+      track.append(element(doc, "span", "gr-timeline-break", count + " " + unit + (count === 1 ? "" : "s")));
+    }
+  }
+
+  function render(position, active) {
+    clearTrack();
+    zoom.forEach((node, i) => node.setAttribute("aria-pressed", scales[i] === scale));
+    let previous;
+    for (const run of timelineGroups(model.entries, scale)) {
+      if (previous) addGap(previous, run.period);
+      previous = run.period;
+      if (scale !== "Commits") {
+        const node = button(doc, "gr-timeline-bucket");
+        addSlot(track, node, { ...run, node, bucket: true });
+        continue;
+      }
+      const group = element(doc, "div", "gr-timeline-group");
+      const label = button(doc, "gr-timeline-day", run.period);
+      group.append(label);
+      bind(label, { ...run, node: label, dayLabel: true });
+      for (let index = run.first; index <= run.last; index++) {
+        const { label, day, subject } = model.entries[index];
+        const node = button(doc, "gr-timeline-mark", label);
+        node.setAttribute("title", subject);
+        node.setAttribute("aria-label", [label, day, subject].join(", "));
+        addSlot(group, node, { first: index, last: index, node });
+      }
+      track.append(group);
+    }
+    highlight();
+    if (position) {
+      const slot = slotFor(position.id);
+      const shift = slot ? slot.node.getBoundingClientRect().left - viewport.getBoundingClientRect().left : 0;
+      viewport.scrollLeft = slot ? viewport.scrollLeft + shift - position.left : position.scroll;
+      savedPosition = slot ? { ...position, actualScroll: viewport.scrollLeft } : undefined;
+    } else {
+      viewport.scrollLeft = viewport.scrollWidth ?? 0;
+    }
+    const next = active && slotFor(active.id);
+    const label = next && active.dayLabel && marks.find((mark) => mark.dayLabel && next.first >= mark.first && next.first <= mark.last);
+    (label || next)?.node.focus({ preventScroll: true });
+  }
+
+  function slotFor(id) {
+    const index = indices.get(id);
+    return slots.find(({ first, last }) => index >= first && index <= last);
+  }
+
+  function activeID() {
+    const mark = marks.find(({ node }) => node === doc.activeElement);
+    return mark && { id: model.entries[mark.first].id, dayLabel: mark.dayLabel };
+  }
+
+  function currentPosition() {
+    if (savedPosition && savedPosition.actualScroll === viewport.scrollLeft) return savedPosition;
+    const { left } = viewport.getBoundingClientRect();
+    const slot = slots.find(({ node }) => node.getBoundingClientRect().right > left);
+    return {
+      id: slot && model.entries[slot.first].id,
+      left: slot && slot.node.getBoundingClientRect().left - left,
+      scroll: viewport.scrollLeft,
+    };
+  }
+
+  function reveal(slot) {
+    if (!slot) return;
+    const rect = slot.node.getBoundingClientRect();
+    const visible = viewport.getBoundingClientRect();
+    if (rect.left < visible.left) viewport.scrollLeft += rect.left - visible.left;
+    if (rect.right > visible.right) viewport.scrollLeft += rect.right - visible.right;
+  }
+
+  function showGestureAt(x) {
+    const { left, right } = viewport.getBoundingClientRect();
+    const point = Math.max(left, Math.min(right - 1, x));
+    const mark = slots.find(({ node }) => {
+      const rect = node.getBoundingClientRect();
+      return point >= rect.left && point < rect.right;
+    });
+    if (!mark || mark === gesture.end) return;
+    gesture.end = mark;
+    highlight({ first: Math.min(gesture.start.first, mark.first), last: Math.max(gesture.start.last, mark.last) });
+  }
+
+  function edgeStep() {
+    frame = undefined;
+    if (!gesture?.start) return;
+    const { left, right } = viewport.getBoundingClientRect();
+    const x = gesture.x;
+    const speed = x < left + 24 ? -12 : x > right - 24 ? 12 : 0;
+    if (speed) {
+      viewport.scrollLeft += speed;
+      showGestureAt(x);
+      frame = win.requestAnimationFrame(edgeStep);
+    }
+  }
+
+  function cancelGesture() {
+    if (!gesture) return;
+    const { pointer } = gesture;
+    gesture = undefined;
+    ignorePointerClick = true;
+    if (frame !== undefined) win.cancelAnimationFrame(frame);
+    frame = undefined;
+    if (viewport.hasPointerCapture?.(pointer)) viewport.releasePointerCapture(pointer);
+    highlight();
+  }
+
+  listen(cleanMount, viewport, "pointerdown", (event) => {
+    if (gesture || event.button !== 0 || event.isPrimary === false) return;
+    ignorePointerClick = false;
+    const trackBounds = track.getBoundingClientRect();
+    // Touch hit testing can assign a nearby button to a pointer in the strip.
+    const inStrip = event.clientY >= trackBounds.bottom && trackBounds.bottom > trackBounds.top;
+    const mark = inStrip ? undefined : marks.find(({ node }) => node.contains(event.target));
+    gesture = {
+      pointer: event.pointerId, origin: event.clientX, x: event.clientX, scroll: viewport.scrollLeft,
+      start: mark && startFor(mark, event.shiftKey), end: mark,
+    };
+    viewport.setPointerCapture?.(event.pointerId);
+  });
+  listen(cleanMount, viewport, "pointermove", (event) => {
+    if (gesture?.pointer !== event.pointerId) return;
+    gesture.x = event.clientX;
+    if (gesture.start) {
+      if (!gesture.dragging && Math.abs(gesture.x - gesture.origin) < 4) return;
+      gesture.dragging = true;
+      showGestureAt(event.clientX);
+      if (frame === undefined) edgeStep();
+    } else {
+      viewport.scrollLeft = gesture.scroll + gesture.origin - gesture.x;
+    }
+  });
+  listen(cleanMount, viewport, "pointerup", (event) => {
+    if (gesture?.pointer !== event.pointerId) return;
+    if (gesture.dragging) showGestureAt(event.clientX);
+    const { start, end } = gesture;
+    cancelGesture();
+    if (!start) return;
+    const id = model.entries[end.first].id;
+    choose(start, end);
+    slotFor(id)?.node.focus({ preventScroll: true });
+  });
+  for (const type of ["pointercancel", "lostpointercapture"]) {
+    listen(cleanMount, viewport, type, (event) => {
+      if (gesture?.pointer === event.pointerId) cancelGesture();
+    });
+  }
+  listen(cleanMount, viewport, "keydown", (event) => {
+    if (event.key === "Escape") cancelGesture();
+  });
+
+  function update(next) {
+    if (disposed) return;
+    const rebuild = next.entries.length !== model.entries.length || next.entries.some((entry, i) => {
+      const old = model.entries[i];
+      return entry.id !== old.id || entry.day !== old.day || entry.label !== old.label || entry.subject !== old.subject;
+    });
+    const position = rebuild && slots.length ? currentPosition() : null;
+    const active = rebuild && activeID();
+    const inspection = next.focus !== model.focus;
+    const changed = !sameRange(next.range, model.range);
+    if (rebuild || changed) cancelGesture();
+    if (changed && !sameRange(next.range, emitted)) anchor = undefined;
+    const entries = rebuild ? next.entries.map(({ id, day, label, subject }) => ({ id, day, label, subject })) : model.entries;
+    model = { entries, range: next.range && { ...next.range }, focus: next.focus, hasEarlier: next.hasEarlier };
+    if (rebuild) {
+      indices = new Map(entries.map(({ id }, index) => [id, index]));
+      render(position, active);
+    } else if (!gesture) {
+      highlight();
+    }
+    if (inspection && next.focus != null) reveal(slotFor(next.focus));
+  }
+
+  render(null);
   update(initial);
   return {
     update,
     dispose() {
       if (disposed) return;
       disposed = true;
-      clearMarks();
+      cancelGesture();
+      clearTrack();
+      for (const cleanup of cleanMount) cleanup();
       root.remove();
     },
   };
