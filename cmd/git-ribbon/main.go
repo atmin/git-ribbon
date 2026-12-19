@@ -1,4 +1,4 @@
-// Command git-ribbon writes a local Git comparison to a private HTML file.
+// Command git-ribbon reviews local changes and browses a fixed Git history.
 package main
 
 import (
@@ -18,11 +18,13 @@ import (
 )
 
 const usage = `usage: git ribbon [--staged | <commit> | <left>...<right>]
+       git ribbon --history [<tip>]
 
   git ribbon                   Compare HEAD with tracked working files.
   git ribbon --staged          Compare HEAD with the index.
   git ribbon <commit>          Compare the first parent with the commit.
   git ribbon <left>...<right>  Compare the merge base with the right tip.
+  git ribbon --history [<tip>] Browse first-parent history from a fixed tip.
 
 The private HTML file can include secrets from unchanged lines.
 `
@@ -47,7 +49,13 @@ func run(ctx context.Context, args []string, cmd command) int {
 		fmt.Fprint(cmd.stdout, usage)
 		return 0
 	}
-	if err := review(ctx, args, cmd); err != nil {
+	var err error
+	if len(args) > 0 && args[0] == "--history" {
+		err = runHistory(ctx, args[1:], cmd)
+	} else {
+		err = review(ctx, args, cmd)
+	}
+	if err != nil {
 		fmt.Fprintln(cmd.stderr, "git ribbon:", err)
 		if errors.Is(err, gitdiff.ErrUsage) {
 			fmt.Fprint(cmd.stderr, usage)

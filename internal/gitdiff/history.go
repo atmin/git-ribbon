@@ -83,6 +83,9 @@ func OpenHistory(ctx context.Context, r Runner, tip string) (*History, error) {
 
 func (h *History) Tip() string { return h.tip }
 
+// Root returns the absolute top of the selected working tree.
+func (h *History) Root() string { return h.base.Root }
+
 // Page accepts the empty cursor for the initial page or a cursor it issued.
 func (h *History) Page(ctx context.Context, cursor string) (HistoryPage, error) {
 	if err := ctx.Err(); err != nil {
