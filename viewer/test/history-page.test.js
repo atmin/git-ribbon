@@ -19,8 +19,8 @@ function setup(t, overrides = {}) {
   const env = fakeDom();
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
-    "history-app", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits", "extent",
-    "pinned-tip", "history-notice", "load-earlier", "retry-counts", "scope-title", "net-counts",
+    "history-app", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
+    "pinned-tip", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
   ];
   const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
@@ -106,23 +106,79 @@ test("range and row selections restore the same file and line after successive i
 
 test("earlier pages preserve selection, and a stale page can be retried", async (t) => {
   let retry = false;
-  const { ui, page, calls, select } = setup(t, {
+  const { ui, page, env, calls, select } = setup(t, {
     commits: (args) => !args?.cursor ? initialPage : retry ? backPage : { ...backPage, tip: "stale" },
   });
   await page.ready;
   select({ first: "c2", last: "c4" });
-  ui["load-earlier"].click();
+  await until(() => ui.diff.byClass("gr-viewer").length === 1);
+  ui["diff-scroll"].scrollTop = 73;
+  const focused = ui.timeline.byClass("gr-timeline-mark")[1];
+  focused.focus();
+  env.doc.activeElement = focused;
+  const earlier = ui.timeline.byClass("gr-timeline-pager")[0].children[0];
+  earlier.click();
   await until(() => ui["history-notice"].textContent.includes("Could not"));
-  assert.match(ui.extent.textContent, /3 commits loaded/);
+  assert.equal(ui.timeline.byClass("gr-timeline-mark").length, 3);
+  assert.equal(ui["retry-history"].hidden, false);
   retry = true;
-  ui["load-earlier"].click();
-  await until(() => ui["load-earlier"].hidden === true);
-  assert.match(ui.extent.textContent, /4 commits loaded/);
+  ui["retry-history"].click();
+  await until(() => ui["retry-history"].hidden === true);
+  assert.equal(ui.timeline.byClass("gr-timeline-mark").length, 4);
+  assert.equal(ui["diff-scroll"].scrollTop, 73);
+  assert.equal(ui.timeline.byClass("gr-timeline-mark")[2].focused, 1);
   assert.match(ui["history-notice"].textContent, /Earlier commits are unavailable/i);
   assert.equal(ui["commit-list"].byTag("button").length, 3);
   assert.deepEqual(ui.timeline.byClass("gr-timeline-mark").map((node) => node.getAttribute("aria-pressed")),
     ["false", "true", "true", "true"]);
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 2);
+});
+
+test("manual progress through consecutive cursors stops on a stalled cursor and at the root", async (t) => {
+  const pending = Promise.withResolvers();
+  let stalled = true;
+  const { ui, page, calls } = setup(t, {
+    commits: ({ cursor }) => {
+      if (!cursor) return initialPage;
+      if (cursor === "earlier") return pending.promise;
+      assert.equal(cursor, "root");
+      const root = { id: "c0", unix: backPage.entries[0].unix - 86400, subject: "Root" };
+      return { tip: "c4", entries: [root], ...(stalled && { next: "root" }) };
+    },
+  });
+  await page.ready;
+  const earlier = ui.timeline.byClass("gr-timeline-pager")[0].children[0];
+  earlier.click();
+  earlier.click();
+  assert.equal(calls.filter(({ route }) => route === "commits").length, 2);
+  pending.resolve({ ...backPage, boundary: undefined, next: "root" });
+  await until(() => ui.timeline.byClass("gr-timeline-mark").length === 4);
+  assert.equal(ui["history-notice"].textContent, "");
+  earlier.click();
+  await until(() => !ui["retry-history"].hidden);
+  assert.equal(ui.timeline.byClass("gr-timeline-mark").length, 4);
+  stalled = false;
+  ui["retry-history"].click();
+  await until(() => ui.timeline.byClass("gr-timeline-mark").length === 5);
+  assert.equal(earlier.disabled, true);
+  assert.equal(ui["history-notice"].textContent, "");
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+});
+
+test("disposing during an earlier request cancels it and ignores its page", async (t) => {
+  const pending = Promise.withResolvers();
+  const { ui, page, calls } = setup(t, {
+    commits: ({ cursor }) => cursor ? pending.promise : initialPage,
+  });
+  await page.ready;
+  ui.timeline.byClass("gr-timeline-pager")[0].children[0].click();
+  const request = calls.find(({ args }) => args.cursor === "earlier");
+  assert.equal(request.signal.aborted, false);
+  page.dispose();
+  assert.equal(request.signal.aborted, true);
+  pending.resolve(backPage);
+  await pending.promise;
+  assert.equal(ui.timeline.children.length, 0);
 });
 
 test("visible count requests settle even when a row has no totals", async (t) => {

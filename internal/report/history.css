@@ -8,7 +8,7 @@
 .history-browser [hidden] { display: none !important; }
 
 .history-browser .history-header,
-.history-browser .history-extent,
+.history-browser .history-feedback,
 .history-browser .history-toolbar,
 .history-browser .history-controls {
   display: flex;
@@ -36,7 +36,7 @@
 
 .history-browser .history-track { min-width: 0; }
 
-.history-browser .history-extent {
+.history-browser .history-feedback {
   padding: 0.25rem 1rem 0;
   font-size: 0.8rem;
   color: var(--muted);

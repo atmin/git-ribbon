@@ -22,7 +22,8 @@ export function mountHistoryPage(doc, {
   const commitsToggle = get("show-commits");
   const filesToggle = get("show-files");
   const all = get("all-commits");
-  const earlier = get("load-earlier");
+  const retryHistory = get("retry-history");
+  const feedback = get("history-feedback");
   const retryFile = get("retry-file");
   const retryCounts = get("retry-counts");
   const notice = get("history-notice");
@@ -32,8 +33,8 @@ export function mountHistoryPage(doc, {
   let sidebar = compact.matches ? null : "commits";
   let tip;
   let next;
-  let boundary;
   let pageTask;
+  const loadedCursors = new Set();
   let countTask;
   let visibleIDs = [];
   const countState = new Map();
@@ -59,7 +60,7 @@ export function mountHistoryPage(doc, {
     compare();
   }
 
-  const timeline = timelineMount(track, model, { onSelect: select });
+  const timeline = timelineMount(track, model, { onSelect: select, onEarlier: () => void loadPage() });
   const list = listMount(commitList, model, {
     onInspect: inspect,
     onVisible(ids) {
@@ -201,29 +202,38 @@ export function mountHistoryPage(doc, {
     }
   }
 
-  async function loadPage() {
-    if (disposed || pageTask || tip && !next) return;
+  async function loadPage(retry = false) {
+    if (disposed || pageTask || tip && !next || !retry && !retryHistory.hidden && tip) return;
     const task = new AbortController();
+    const cursor = next;
     pageTask = task;
-    earlier.disabled = true;
-    if (!tip) notice.replaceChildren("Loading commits…");
+    retryHistory.disabled = true;
+    if (!tip) {
+      feedback.hidden = false;
+      notice.replaceChildren("Loading commits…");
+    }
     try {
-      const page = await request("commits", next ? { cursor: next } : {}, task.signal);
+      const page = await request("commits", cursor ? { cursor } : {}, task.signal);
       if (pageTask !== task) return;
-      if (!page.entries?.length || tip && tip !== page.tip) throw new Error("Missing or stale history.");
+      const knownIDs = new Set(model.entries.map(({ id }) => id));
+      if (!page.entries?.length || typeof page.tip !== "string" || !page.tip || tip && tip !== page.tip ||
+          page.next && (typeof page.next !== "string" || loadedCursors.has(page.next) || page.next === cursor)) {
+        throw new Error("Missing or stale history.");
+      }
+      const entries = page.entries.map(({ id, unix, subject }) => {
+        if (typeof id !== "string" || !id || knownIDs.has(id)) throw new Error("Duplicate history entry.");
+        knownIDs.add(id);
+        return { id, day: localDay(unix), label: id.slice(0, 7), subject };
+      });
       const initial = !tip;
       tip = page.tip;
       next = page.next;
-      boundary = page.boundary;
-      const entries = page.entries.map(({ id, unix, subject }) => ({ id, day: localDay(unix), label: id.slice(0, 7), subject }));
-      model = { ...model, entries: [...entries, ...model.entries], hasEarlier: !!page.hasEarlier };
-      const count = model.entries.length;
+      if (cursor) loadedCursors.add(cursor);
+      model = { ...model, entries: [...entries, ...model.entries], hasEarlier: !!page.hasEarlier, canLoadEarlier: !!next };
       get("pinned-tip").replaceChildren(tip);
-      get("extent").replaceChildren(count + (count === 1 ? " commit loaded" : " commits loaded") +
-        " · " + model.entries[0].day + " through " + model.entries.at(-1).day);
-      notice.replaceChildren(boundary ? "Earlier commits are unavailable. The oldest commit has an unavailable first parent." : "");
-      earlier.hidden = !next;
-      earlier.replaceChildren("Load earlier");
+      notice.replaceChildren(page.boundary ? "Earlier commits are unavailable. The oldest commit has an unavailable first parent." : "");
+      feedback.hidden = !page.boundary;
+      retryHistory.hidden = true;
       if (initial) {
         const newest = model.entries.at(-1).id;
         select({ first: newest, last: newest });
@@ -232,13 +242,16 @@ export function mountHistoryPage(doc, {
       }
     } catch {
       if (pageTask !== task) return;
+      model = { ...model, canLoadEarlier: false };
+      timeline.update(model);
       notice.replaceChildren(tip ? "Could not load earlier commits." : "Could not load the repository history.");
-      earlier.hidden = false;
-      earlier.replaceChildren(tip ? "Retry earlier commits" : "Retry loading commits");
+      feedback.hidden = false;
+      retryHistory.hidden = false;
+      retryHistory.replaceChildren(tip ? "Retry earlier commits" : "Retry loading commits");
     } finally {
       if (pageTask === task) {
         pageTask = undefined;
-        earlier.disabled = false;
+        retryHistory.disabled = false;
       }
     }
   }
@@ -250,7 +263,7 @@ export function mountHistoryPage(doc, {
     select(model.range);
     (sidebar === "files" ? filesToggle : commitsToggle).focus({ preventScroll: true });
   });
-  listen(earlier, "click", () => void loadPage());
+  listen(retryHistory, "click", () => void loadPage(true));
   listen(retryFile, "click", () => void loader.retry());
   listen(retryCounts, "click", () => {
     for (const id of failedCounts()) {

@@ -302,3 +302,68 @@ test("a touch in the panning strip can start beside a retargeted mark", (t) => {
   assert.equal(viewport.scrollLeft, 60);
   assert.deepEqual(calls, []);
 });
+
+test("earlier history responds to leftward scrolling, touch and keyboard on a fitting track", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  let requests = 0;
+  const model = { entries, range: null, hasEarlier: true, canLoadEarlier: true };
+  const timeline = mountTimeline(container, model, { onEarlier: () => requests++ });
+  const viewport = container.byClass("gr-timeline-scroll")[0];
+  const earlier = container.byClass("gr-timeline-pager")[0].children[0];
+  Object.assign(viewport, { clientWidth: 100, scrollWidth: 500, scrollLeft: 220 });
+  viewport.fire("scroll");
+  assert.equal(requests, 0);
+  viewport.scrollLeft = 25;
+  viewport.fire("scroll");
+  viewport.fire("scroll");
+  assert.equal(requests, 1);
+  Object.assign(viewport, { scrollWidth: 100, scrollLeft: 0 });
+  timeline.update(model);
+  assert.equal(earlier.disabled, false);
+  assert.equal(requests, 1, "an update does not request the next page");
+  earlier.click();
+  container.byClass("gr-timeline-mark")[0].fire("keydown", { key: "ArrowLeft" });
+  const drag = (kind, x) => viewport.fire(kind, { clientX: x, pointerId: 7, pointerType: "touch" });
+  drag("pointerdown", 10);
+  drag("pointermove", 40);
+  drag("pointerup", 40);
+  assert.equal(requests, 4);
+  Object.assign(viewport, { scrollLeft: 0 });
+  viewport.fire("wheel", { deltaX: -20 });
+  timeline.update(model);
+  viewport.fire("wheel", { deltaX: -20 });
+  assert.equal(requests, 5, "inertia on a fitting bucket requests only one page");
+  timeline.update({ ...model, canLoadEarlier: false });
+  assert.equal(earlier.disabled, true, "an unavailable parent does not provide a page");
+});
+
+test("a prepend waits for a drag to finish and retains the selected marks", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const selections = [];
+  const model = { entries, range: null, canLoadEarlier: true };
+  const timeline = mountTimeline(container, model, { onSelect: (range) => {
+    selections.push(range);
+    timeline.update({ ...model, entries: [older, ...entries], range });
+  } });
+  const older = { ...entries[0], id: "older" };
+  const marks = () => container.byClass("gr-timeline-mark");
+  const viewport = container.byClass("gr-timeline-scroll")[0];
+  const first = marks()[0];
+  env.doc.rectOf = (node) => {
+    const index = marks().indexOf(node);
+    return index < 0 ? { left: 0, right: 200 } : { left: index * 100, right: (index + 1) * 100 };
+  };
+  const pointer = (kind, clientX, target) => viewport.fire(kind, { pointerId: 7, clientX, target });
+  pointer("pointerdown", 50, first);
+  timeline.update({ ...model, entries: [older, ...entries] });
+  assert.equal(marks()[0], first);
+  pointer("pointermove", 150, marks()[1]);
+  pointer("pointerup", 150, marks()[1]);
+  assert.deepEqual(selections, [{ first: "x:2", last: "x:1" }]);
+  assert.equal(marks().length, 3);
+  assert.deepEqual(marks().map(mark => mark.getAttribute("aria-pressed")), ["false", "true", "true"]);
+});

@@ -69,7 +69,7 @@ function sameRange(a, b) {
 }
 
 // The host supplies ordered entries and owns the selection.
-export function mountTimeline(container, initial, { onSelect } = {}) {
+export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) {
   const doc = container.ownerDocument;
   const win = doc.defaultView || globalThis;
   const root = element(doc, "div", "gr-timeline");
@@ -100,7 +100,11 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
   let emitted;
   let savedPosition;
   let gesture;
+  let deferred;
   let frame;
+  let observedScroll = 0;
+  let wheelTime = -Infinity;
+  let wheelRequested = false;
   let ignorePointerClick = false;
 
   function control(group, label, description, fn) {
@@ -111,9 +115,19 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     return node;
   }
 
+  function approachEarlier(wheel = false) {
+    const activeWheel = wheel && Date.now() - wheelTime < 160;
+    if (activeWheel && wheelRequested) return;
+    if (!deferred && model.canLoadEarlier && viewport.scrollLeft <= Math.min(96, viewport.clientWidth / 4)) {
+      if (activeWheel) wheelRequested = true;
+      onEarlier?.();
+    }
+  }
+
   function page(direction) {
-    viewport.scrollLeft += direction * viewport.clientWidth * 0.8;
+    viewport.scrollLeft = Math.max(0, viewport.scrollLeft + direction * viewport.clientWidth * 0.8);
     updatePager();
+    if (direction < 0) approachEarlier();
   }
   const previous = control(pager, "‹", "Scroll to earlier history", () => page(-1));
   pager.append(period);
@@ -128,20 +142,34 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
   controls.append(pager, levels);
   const zoom = scales.map((level) => control(levels, level, null, () => {
     if (level === scale) return;
+    cancelGesture();
+    applyDeferred();
     const position = zoomPosition();
     const active = activeID();
-    cancelGesture();
     scale = level;
     render(position, active);
   }));
 
+  function slotAtLeft(left) {
+    let low = 0;
+    let high = slots.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (slots[mid].node.getBoundingClientRect().right <= left) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
   function updatePager() {
-    previous.disabled = !viewport.scrollLeft;
+    observedScroll = viewport.scrollLeft;
+    previous.disabled = !viewport.scrollLeft && !(onEarlier && model.canLoadEarlier);
     next.disabled = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft < 1;
     const { left, right } = viewport.getBoundingClientRect();
     let firstDay;
     let lastDay;
-    for (const { first, last, node } of slots) {
+    for (let i = slotAtLeft(left); i < slots.length; i++) {
+      const { first, last, node } = slots[i];
       const rect = node.getBoundingClientRect();
       const center = (rect.left + rect.right) / 2;
       if (center >= right) break;
@@ -161,7 +189,21 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       : scale === "Months" ? firstYear : (firstMonth === lastMonth ? firstMonth : firstMonth + " – " + lastMonth) + " " + firstYear);
   }
 
-  listen(cleanMount, viewport, "scroll", updatePager);
+  listen(cleanMount, viewport, "scroll", () => {
+    const earlier = viewport.scrollLeft < observedScroll;
+    updatePager();
+    if (earlier) approachEarlier(true);
+  });
+  if (onEarlier) {
+    listen(cleanMount, viewport, "wheel", (event) => {
+      const horizontal = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+      if (!(horizontal < 0)) return;
+      const now = Date.now();
+      if (now - wheelTime >= 160) wheelRequested = false;
+      wheelTime = now;
+      if (viewport.scrollLeft <= 1) approachEarlier(true);
+    });
+  }
   const resize = win.ResizeObserver && new win.ResizeObserver(updatePager);
   resize?.observe(viewport);
 
@@ -253,12 +295,20 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       if (!delta) return;
       event.preventDefault();
       const neighbor = slotFor(model.entries[delta < 0 ? mark.first - 1 : mark.last + 1]?.id);
-      if (!neighbor) return;
+      if (!neighbor) {
+        if (delta < 0) {
+          viewport.scrollLeft = 0;
+          updatePager();
+          approachEarlier();
+        }
+        return;
+      }
       const id = model.entries[neighbor.first].id;
       choose(event.shiftKey ? startFor(mark, true) : neighbor, neighbor);
       const next = slotFor(id);
       next?.node.focus({ preventScroll: true });
       reveal(next);
+      if (delta < 0) approachEarlier();
     });
   }
 
@@ -350,10 +400,10 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     return mark && { id: model.entries[mark.first].id, dayLabel: mark.dayLabel };
   }
 
-  function currentPosition() {
-    if (savedPosition && savedPosition.actualScroll === viewport.scrollLeft) return savedPosition;
+  function currentPosition(reuseZoom = false) {
+    if (reuseZoom && savedPosition && savedPosition.actualScroll === viewport.scrollLeft) return savedPosition;
     const { left } = viewport.getBoundingClientRect();
-    const slot = slots.find(({ node }) => node.getBoundingClientRect().right > left);
+    const slot = slots[slotAtLeft(left)];
     return {
       id: slot && model.entries[slot.first].id,
       left: slot && slot.node.getBoundingClientRect().left - left,
@@ -372,7 +422,7 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     const { first, last } = bounds(model.range);
     const selected = slots.filter((slot) => slot.first <= last && slot.last >= first && visible(slot));
     const slot = inspected && visible(inspected) ? inspected : selected[Math.floor(selected.length / 2)];
-    if (!slot) return currentPosition();
+    if (!slot) return currentPosition(true);
     const rect = slot.node.getBoundingClientRect();
     const index = slot === inspected ? indices.get(model.focus) : Math.max(slot.first, first);
     return { id: model.entries[index].id, left: (rect.left + rect.right) / 2 - left, center: true, scroll: viewport.scrollLeft };
@@ -422,6 +472,8 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     const speed = x < left + 24 ? -12 : x > right - 24 ? 12 : 0;
     if (speed) {
       viewport.scrollLeft += speed;
+      updatePager();
+      if (speed < 0) approachEarlier();
       showGestureAt(x);
       frame = win.requestAnimationFrame(edgeStep);
     }
@@ -436,6 +488,10 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     frame = undefined;
     if (viewport.hasPointerCapture?.(pointer)) viewport.releasePointerCapture(pointer);
     highlight();
+  }
+
+  function applyDeferred() {
+    if (deferred) update(deferred);
   }
 
   listen(cleanMount, viewport, "pointerdown", (event) => {
@@ -460,7 +516,9 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       showGestureAt(event.clientX);
       if (frame === undefined) edgeStep();
     } else {
-      viewport.scrollLeft = gesture.scroll + gesture.origin - gesture.x;
+      viewport.scrollLeft = Math.max(0, gesture.scroll + gesture.origin - gesture.x);
+      updatePager();
+      if (gesture.x > gesture.origin + 4) approachEarlier();
     }
   });
   listen(cleanMount, viewport, "pointerup", (event) => {
@@ -468,18 +526,25 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     if (gesture.dragging) showGestureAt(event.clientX);
     const { start, end } = gesture;
     cancelGesture();
-    if (!start) return;
-    const id = model.entries[end.first].id;
-    choose(start, end);
-    slotFor(id)?.node.focus({ preventScroll: true });
+    if (start) {
+      const id = model.entries[end.first].id;
+      choose(start, end);
+      slotFor(id)?.node.focus({ preventScroll: true });
+    }
+    applyDeferred();
   });
   for (const type of ["pointercancel", "lostpointercapture"]) {
     listen(cleanMount, viewport, type, (event) => {
-      if (gesture?.pointer === event.pointerId) cancelGesture();
+      if (gesture?.pointer !== event.pointerId) return;
+      cancelGesture();
+      applyDeferred();
     });
   }
   listen(cleanMount, viewport, "keydown", (event) => {
-    if (event.key === "Escape") cancelGesture();
+    if (event.key === "Escape") {
+      cancelGesture();
+      applyDeferred();
+    }
   });
 
   function update(next) {
@@ -488,6 +553,13 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       const old = model.entries[i];
       return entry.id !== old.id || entry.day !== old.day || entry.label !== old.label || entry.subject !== old.subject;
     });
+    const added = next.entries.length - model.entries.length;
+    if (gesture && added > 0 && next.focus === model.focus && sameRange(next.range, model.range) &&
+        model.entries.every((entry, i) => entry.id === next.entries[i + added].id)) {
+      deferred = next;
+      return;
+    }
+    deferred = undefined;
     const position = rebuild && slots.length ? currentPosition() : null;
     const active = rebuild && activeID();
     const inspection = next.focus !== model.focus;
@@ -495,12 +567,14 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     if (rebuild || changed) cancelGesture();
     if (changed && !sameRange(next.range, emitted)) anchor = undefined;
     const entries = rebuild ? next.entries.map(({ id, day, label, subject }) => ({ id, day, label, subject })) : model.entries;
-    model = { entries, range: next.range && { ...next.range }, focus: next.focus, hasEarlier: next.hasEarlier };
+    model = { entries, range: next.range && { ...next.range }, focus: next.focus,
+      hasEarlier: next.hasEarlier, canLoadEarlier: next.canLoadEarlier };
     if (rebuild) {
       indices = new Map(entries.map(({ id }, index) => [id, index]));
       render(position, active);
-    } else if (!gesture) {
-      highlight();
+    } else {
+      if (!gesture) highlight();
+      updatePager();
     }
     if (inspection && next.focus != null) reveal(slotFor(next.focus));
   }
