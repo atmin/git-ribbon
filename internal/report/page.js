@@ -302,7 +302,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 // Internal shared file tree and comparison reader. The host supplies its file index and record source.
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, filesOpen = true, scroller = null, attachReview,
-  initialPosition, continuous = filesOpen, onClosePanel, onFileChange,
+  initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -413,10 +413,12 @@ export function mountFiles(root, {
   divider.setAttribute("aria-label", "Files width");
   divider.setAttribute("title", "Drag to resize Files. Double-click or press Enter to fit or restore.");
   divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space");
-  workspace.append(tree, divider, area);
+  workspace.append(tree, divider);
+  if (mergedHeader) workspace.append(header);
+  workspace.append(area);
   root.classList.toggle("ribbon-bounded", !!scroller);
   if (scroller) root.style.setProperty("--ribbon-viewport-height", viewportHeight() + "px");
-  root.replaceChildren(header, workspace);
+  root.replaceChildren(...(mergedHeader ? [] : [header]), workspace);
 
   function button(label, name, d) {
     const node = element("button", name);
@@ -624,7 +626,10 @@ export function mountFiles(root, {
   function describeFile(info, path, status, mode, delta) {
     const slash = info.newName.lastIndexOf("/") + 1;
     path.replaceChildren(element("span", "directory", info.newName.slice(0, slash)), element("strong", "name", info.newName.slice(slash)));
-    if (info.oldName !== info.newName) path.append(` (was ${info.oldName})`);
+    if (info.oldName !== info.newName) {
+      const former = ` (was ${info.oldName})`;
+      path.append(mergedHeader ? element("span", "former-path", former) : former);
+    }
     path.setAttribute("title", fileLabel(info));
     status.replaceChildren(statusNames[info.status]);
     const label = modeLabel(info);
@@ -642,10 +647,9 @@ export function mountFiles(root, {
 
   function showFile(info) {
     picker.value = String(info.ordinal);
-    if (browsing) {
-      if (treeOpen) showLeaf(info.ordinal);
-      return;
-    }
+    if (mergedHeader) picker.setAttribute("title", fileLabel(info));
+    if (treeOpen) showLeaf(info.ordinal);
+    if (browsing && !mergedHeader) return;
     ordinal.replaceChildren(`${info.ordinal + 1} / ${files.length}`);
     file.classList.toggle("ribbon-file-binary", !!info.binary);
     describeFile(info, path, status, mode, delta);
@@ -732,12 +736,15 @@ export function mountFiles(root, {
     const height = header.getBoundingClientRect().height;
     workspace.style.setProperty("--ribbon-header-height", height + "px");
     const stacked = stackedLayout();
-    inset = height + (treeOpen && stacked ? tree.getBoundingClientRect().height : 0);
+    const treeInset = treeOpen && stacked ? tree.getBoundingClientRect().height : 0;
+    if (mergedHeader) workspace.style.setProperty("--ribbon-tree-inset", treeInset + "px");
+    inset = height + treeInset;
     workspace.style.setProperty("--ribbon-inset", inset + "px");
   }
 
   function sectionTop(index) {
-    return sections[index].getBoundingClientRect().top - viewportTop();
+    const boundary = mergedHeader ? live.get(index)?.head?.getBoundingClientRect().height ?? 0 : 0;
+    return sections[index].getBoundingClientRect().top - viewportTop() + boundary;
   }
 
   // A correction to the document scroll leaves the reading line in place.
@@ -779,11 +786,18 @@ export function mountFiles(root, {
       annotation?.release(comment);
     }
     loader.dispose();
+    if (entry.imageToolsHome) entry.slot.remove();
     node?.replaceChildren();
   }
 
   function sectionHeader(entry, info) {
+    if (mergedHeader && info.ordinal === 0) return null;
     const head = element("div", "section-head");
+    if (mergedHeader) {
+      head.append(element("span", "ordinal", String(info.ordinal + 1)), element("span", "path", fileLabel(info)));
+      head.setAttribute("title", fileLabel(info));
+      return head;
+    }
     const path = element("span", "path");
     const status = element("span", "status");
     const mode = element("span", "mode");
@@ -802,6 +816,23 @@ export function mountFiles(root, {
     return head;
   }
 
+  function showImageTools(entry, former) {
+    if (!mergedHeader || !browsing) return;
+    if (former && former !== entry && former.imageToolsHome) {
+      former.slot.remove();
+      former.imageToolsHome.append(former.slot);
+    }
+    if (entry.imageToolsHome && !slot.contains(entry.slot)) {
+      const focused = doc.activeElement;
+      entry.slot.remove();
+      slot.append(entry.slot);
+      if (focused && entry.slot.contains(focused) && doc.activeElement !== focused) {
+        focused.focus({ preventScroll: true });
+      }
+    }
+    slot.hidden = !entry.imageToolsHome || entry.slot.hidden;
+  }
+
   function load(index) {
     if (live.has(index)) return live.get(index);
     const info = files[index];
@@ -812,7 +843,13 @@ export function mountFiles(root, {
     if (node) {
       entry.head = sectionHeader(entry, info);
       node.inert = locked() && index !== selected;
-      node.replaceChildren(entry.head, body);
+      if (mergedHeader && info.kind === "image") {
+        entry.slot = element("div", "slot");
+        entry.slot.hidden = true;
+        entry.imageToolsHome = element("div", "image-tools-home");
+        entry.imageToolsHome.append(entry.slot);
+      }
+      node.replaceChildren(...[entry.head, entry.imageToolsHome, body].filter(Boolean));
       observer.observe(node);
       if (!expanded.has(index)) expanded.set(index, new Set());
     }
@@ -840,7 +877,9 @@ export function mountFiles(root, {
         if (!locked()) area.focus({ preventScroll: true });
       },
       fold: node && { expanded: expanded.get(index) },
-      stickyInset: () => viewportTop() + (node ? inset + entry.head.getBoundingClientRect().height : header.getBoundingClientRect().height),
+      stickyInset: () => viewportTop() + (node
+        ? inset + (mergedHeader ? 0 : entry.head.getBoundingClientRect().height)
+        : header.getBoundingClientRect().height),
       onViewChange(view, canSplit) {
         entry.view = view;
         entry.canSplit = canSplit;
@@ -873,10 +912,14 @@ export function mountFiles(root, {
         entry.text.setView(wantedView);
         annotation?.renderMarkers(entry);
       }
-      if (ownsScroll()) showRendering();
+      if (ownsScroll()) {
+        showRendering();
+        if (entry.imageToolsHome) showImageTools(entry);
+      }
       if (node) {
         const before = scrollPosition();
         node.style.height = "";
+        if (mergedHeader && ownsScroll()) measureHeader();
         compensate(before);
         schedule();
       }
@@ -982,8 +1025,9 @@ export function mountFiles(root, {
   }
 
   function restoreSectionOffset(offset) {
-    const height = sections[selected].getBoundingClientRect().height;
-    scrollBy(sectionTop(selected) - inset + Math.min(offset, Math.max(0, height - 2)));
+    const top = sectionTop(selected);
+    const height = sections[selected].getBoundingClientRect().bottom - viewportTop() - top;
+    scrollBy(top - inset + Math.min(offset, Math.max(0, height - 2)));
   }
 
   function setTreeOpen(open) {
@@ -998,7 +1042,7 @@ export function mountFiles(root, {
     browsing = open;
     setTreeOpen(showTree);
     workspace.classList.toggle("ribbon-browsing", browsing);
-    file.hidden = picker.hidden = browsing;
+    file.hidden = picker.hidden = browsing && !mergedHeader;
     if (browsing) {
       sections = files.map((info) => {
         const node = element("section", "section");
@@ -1024,6 +1068,7 @@ export function mountFiles(root, {
       observer.observe(tree);
     }
     sizeTree();
+    if (mergedHeader) measureHeader();
   }
 
   // Centering a line near the start of a short file can put the previous
@@ -1057,13 +1102,13 @@ export function mountFiles(root, {
     if (!target) afterRead = null;
     // Focus must not fall to the page when a focused control goes away.
     if (slot.contains(doc.activeElement) || (info.binary ? views : fileNav).contains(doc.activeElement)) area.focus({ preventScroll: true });
-    views.hidden = !browsing && !!info.binary;
+    views.hidden = (!browsing || mergedHeader) && !!info.binary;
     slot.hidden = true;
     showRendering();
-    if (browsing) measureHeader();
     showFile(info);
     showFiles();
     if (browsing) {
+      measureHeader();
       position = offset();
       if (target) {
         pin(true);
@@ -1076,6 +1121,11 @@ export function mountFiles(root, {
       else root.scrollIntoView({ block: "start" });
     }
     const entry = load(index);
+    showImageTools(entry, former);
+    if (browsing && mergedHeader) {
+      measureHeader();
+      compensate();
+    }
     handle = entry.text;
     showView(entry.view, !!entry.canSplit);
     const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : info.changes ? 0 : -1;
@@ -1244,10 +1294,15 @@ export function mountFiles(root, {
     const node = event.target.closest(".ribbon-section");
     const index = Number(node.getAttribute("data-index"));
     if (index !== selected && live.get(index)?.node === node) follow(index);
-    if (event.type === "click") focusAfterImageClick(event);
+    if (!mergedHeader && event.type === "click") focusAfterImageClick(event);
   }
-  listen(area, "focusin", imageControl);
-  listen(area, "pointerdown", imageControl);
+  if (mergedHeader) {
+    // Let the image control handle the click or slider change before moving its tools.
+    listen(area, "change", imageControl);
+  } else {
+    listen(area, "focusin", imageControl);
+    listen(area, "pointerdown", imageControl);
+  }
   listen(area, "click", imageControl);
   if (fetchRecord) {
     listen(area, "click", (event) => {
@@ -1272,7 +1327,7 @@ export function mountFiles(root, {
     if (event.target.type === "range" || doc.activeElement?.type === "range") return;
     if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
   }
-  listen(slot, "click", focusAfterImageClick);
+  if (!mergedHeader) listen(slot, "click", focusAfterImageClick);
   click(previousFile, () => selectFile(selected - 1, true));
   click(nextFile, () => selectFile(selected + 1));
   click(rendered, () => setRendering(!wantRendered));

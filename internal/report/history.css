@@ -96,6 +96,51 @@
   overflow-anchor: none;
 }
 .history-browser #diff > p { padding-inline: 1rem; }
+.history-browser .ribbon-browsing > .ribbon-header {
+  grid-column: -2;
+  grid-row: 1;
+  top: var(--ribbon-tree-inset, 0px);
+}
+.history-browser .ribbon-browsing > .ribbon-comparison {
+  grid-column: -2;
+  grid-row: 2;
+}
+.history-browser .ribbon-tree-open:not(.ribbon-stacked) > .ribbon-tree,
+.history-browser .ribbon-tree-open:not(.ribbon-stacked) > .ribbon-divider {
+  grid-row: 1 / 3;
+  top: 0;
+  height: var(--ribbon-viewport-height);
+}
+.history-browser .ribbon-tree-open:not(.ribbon-stacked) > .ribbon-tree { grid-column: 1; }
+.history-browser .ribbon-tree-open:not(.ribbon-stacked) > .ribbon-divider { grid-column: 2; }
+.history-browser .ribbon-stacked > .ribbon-tree { top: 0; }
+.history-browser .ribbon-bar { border-block-start: 0; }
+.history-browser .ribbon-file { flex: 1 1 14rem; }
+.history-browser .ribbon-choice { max-width: 100%; }
+.history-browser .ribbon-choice .ribbon-path,
+.history-browser .ribbon-section-head .ribbon-path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.history-browser .ribbon-choice .ribbon-path { display: flex; }
+.history-browser .ribbon-choice :is(.ribbon-directory, .ribbon-name, .ribbon-former-path) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.history-browser .ribbon-choice .ribbon-name { flex: none; max-width: min(100%, 32ch); }
+.history-browser .ribbon-ordinal { flex: none; }
+.history-browser .ribbon-section-head {
+  position: static;
+  max-height: none;
+}
+.history-browser .ribbon-section:last-child > .ribbon-body {
+  min-height: calc(var(--ribbon-viewport-height) - var(--ribbon-inset));
+}
+.history-browser .ribbon-image-tools-home .ribbon-slot { padding: 4px 12px; }
+.history-browser .ribbon-header .ribbon-slot .ribbon-slot { margin: 0; }
 .history-browser .ribbon-retry-file {
   margin: 0 12px 12px;
   padding: 4px 8px;
@@ -116,4 +161,5 @@
     border-inline-end: 0;
     border-block-end: 1px solid var(--border);
   }
+  .history-browser .ribbon-choice .ribbon-path { display: block; white-space: pre-wrap; }
 }

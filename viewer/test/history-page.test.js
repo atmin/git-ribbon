@@ -55,8 +55,7 @@ function setup(t, overrides = {}) {
 }
 
 function activePath(ui) {
-  const section = ui.diff.byClass("ribbon-current")[0];
-  return (section ?? ui.diff).byClass("ribbon-path")[0]?.getAttribute("title");
+  return ui.diff.byClass("ribbon-header")[0]?.byClass("ribbon-path")[0]?.getAttribute("title");
 }
 
 async function until(condition) {
@@ -467,7 +466,46 @@ test("the selected file shows its status and both modes for a mode change", asyn
   const { page, ui } = setup(t, { comparison: () => ({ key: "key", index, empty: false }) });
   await page.ready;
   await until(() => activePath(ui) === name);
-  const current = ui.diff.byClass("ribbon-current")[0];
+  const current = ui.diff.byClass("ribbon-header")[0];
   assert.equal(current.byClass("ribbon-status")[0].textContent, "Modified");
   assert.match(current.byClass("ribbon-mode")[0].textContent, /100644.*100755/);
+});
+
+test("the history header owns the active path, picker, totals and view controls across file jumps", async (t) => {
+  const oldName = "nested/" + "a very long directory/".repeat(4) + "old guide.md";
+  const newName = "nested/" + "a very long directory/".repeat(4) + "new guide.md";
+  const text = { ordinal: 0, oldName, newName, kind: "full", status: "R", changes: 1,
+    counts: { additions: 2, removals: 1 } };
+  const summary = { ordinal: 1, oldName: "summary.bin", newName: "summary.bin",
+    kind: "summary", status: "M", changes: 0, reason: "binary content" };
+  const packedIndex = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files: [text, summary] })).toString("base64");
+  const { page, ui } = setup(t, {
+    comparison: () => ({ key: "key", index: packedIndex, empty: false }),
+    file: () => gzipSync(JSON.stringify({ oldName, newName, original: "# Old\n", edits: [[0, 1, "## New\n"]] })).toString("base64"),
+  });
+  await page.ready;
+  await until(() => ui.diff.byClass("ribbon-header").length === 1);
+  const header = ui.diff.byClass("ribbon-header")[0];
+  const area = ui.diff.byClass("ribbon-comparison")[0];
+  assert.equal(header.parent, area.parent);
+  assert.equal(header.byClass("ribbon-file")[0].hidden, false);
+  await until(() => header.byClass("ribbon-rendered")[0].getAttribute("aria-pressed") === "true");
+  assert.equal(header.byClass("ribbon-path")[0].getAttribute("title"), newName + " (was " + oldName + ")");
+  assert.equal(header.byClass("ribbon-picker")[0].getAttribute("title"), newName + " (was " + oldName + ")");
+  assert.equal(header.byClass("ribbon-name")[0].textContent, "new guide.md");
+  assert.equal(header.byClass("ribbon-status")[0].textContent, "Renamed");
+  assert.equal(header.byClass("ribbon-delta")[0].textContent, "+2−1");
+  assert.equal(ui.diff.byClass("ribbon-current")[0].byClass("ribbon-section-head").length, 0);
+  assert.equal(ui.diff.byClass("ribbon-views").length, 1);
+  ui.diff.byClass("ribbon-picker")[0].value = "1";
+  ui.diff.byClass("ribbon-picker")[0].fire("change");
+  await until(() => header.byClass("ribbon-path")[0].textContent === summary.newName);
+  assert.equal(header.byClass("ribbon-status")[0].textContent, "Modified");
+  assert.equal(header.byClass("ribbon-rendered")[0].hidden, true);
+  assert.equal(ui.diff.byClass("ribbon-current")[0].byClass("ribbon-section-head").length, 1);
+  ui["show-files"].click();
+  ui.diff.byClass("ribbon-leaf")[0].click();
+  await until(() => header.byClass("ribbon-path")[0].getAttribute("title")?.startsWith(newName));
+  assert.equal(ui.diff.byClass("ribbon-header")[0], header);
+  assert.equal(header.byClass("ribbon-picker")[0].value, "0");
 });

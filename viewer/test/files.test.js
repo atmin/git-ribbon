@@ -112,6 +112,95 @@ test("a narrower image section keeps the same file when changing navigators", as
   assert.equal(page.position().offset, 248);
 });
 
+test("the merged history header keeps the current image's tools with its file", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const root = env.container(850);
+  const files = [0, 1].map((ordinal) => ({
+    ordinal, ...image, changes: 1, status: "M",
+    oldName: "folder/image-" + ordinal + ".png", newName: "folder/image-" + ordinal + ".png",
+  }));
+  const tools = new Map();
+  const view = mountFiles(root, {
+    files, filesOpen: true, mergedHeader: true,
+    read: (ordinal) => ordinal, mount,
+    images: {
+      inflate: async (ordinal) => ordinal,
+      async mount(ordinal) {
+        return {
+          changes: 1,
+          attach(container, host) {
+            const button = env.doc.createElement("button");
+            tools.set(ordinal, button);
+            host.append(button);
+          },
+          dispose() {},
+        };
+      },
+    },
+  });
+  t.after(view.dispose);
+  await view.ready;
+  const header = root.byClass("ribbon-header")[0];
+  assert.equal(header.contains(tools.get(0)), true);
+  assert.equal(header.byClass("ribbon-path")[0].textContent, files[0].newName);
+  env.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = tools.get(1);
+  const area = root.byClass("ribbon-comparison")[0];
+  area.fire("pointerdown", { target: second });
+  env.doc.activeElement = second;
+  area.fire("focusin", { target: second });
+  assert.equal(header.contains(second), false);
+  area.fire("click", { target: second, detail: 1 });
+  await view.ready;
+  assert.equal(header.contains(tools.get(0)), false);
+  assert.equal(header.contains(tools.get(1)), true);
+  assert.equal(env.doc.activeElement, second);
+  assert.equal(header.byClass("ribbon-path")[0].textContent, files[1].newName);
+  view.showPanel("commits");
+  assert.equal(header.contains(tools.get(1)), true);
+});
+
+test("the merged header measures its wrapped file before compensating scroll", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const panel = env.container(390);
+  const root = env.container(390);
+  panel.append(root);
+  Object.assign(panel, { clientTop: 0, clientHeight: 400, scrollHeight: 1600, scrollTop: 0 });
+  const names = ["first", "second long path"];
+  const files = names.map((name, ordinal) => ({
+    ordinal, oldName: name, newName: name, status: "M", kind: "summary", changes: 0, reason: "binary content",
+  }));
+  const path = () => root.byClass("ribbon-header")[0]?.byClass("ribbon-path")[0]?.textContent;
+  const headHeight = () => path() === names[1] ? 65 : 43;
+  env.doc.rectOf = (node) => {
+    const index = Number(node.getAttribute("data-index"));
+    const top = node.hasClass("ribbon-section") ? headHeight() + index * 450 - panel.scrollTop : 0;
+    const height = node.hasClass("ribbon-header") ? headHeight() : node.hasClass("ribbon-section-head") ? 34
+      : node.hasClass("ribbon-section") ? 450 : 0;
+    return { top, bottom: top + height, height, width: 390 };
+  };
+  const view = mountFiles(root, { files, mount, mergedHeader: true, filesOpen: true, scroller: panel });
+  t.after(view.dispose);
+  await view.ready;
+  env.flush();
+  await Promise.resolve();
+  env.flush();
+  panel.scrollTop = 485;
+  panel.fire("scroll");
+  env.flush();
+  assert.equal(path(), names[1]);
+  assert.equal(root.byClass("ribbon-workspace")[0].style["--ribbon-inset"], "65px");
+  env.resize(root.byClass("ribbon-header")[0], 390);
+  env.flush();
+  panel.scrollTop++;
+  panel.fire("scroll");
+  env.flush();
+  assert.equal(path(), names[1]);
+});
+
 // Place short sections one after another. Keep the viewport small enough to exercise eviction.
 async function setup(t, extra, images, options) {
   const env = fakeDom();

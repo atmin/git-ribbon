@@ -130,7 +130,7 @@ export function createHistoryLoader(container, {
         return;
       }
       reader = mountFiles(container, {
-        files: index.files, scroller, continuous: !!panel, filesOpen: panel === "files", onClosePanel,
+        files: index.files, scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
         initialPosition: positions.get(scopeKey),
         mount: (node, record, options) => mount(node, record, {
           ...options, prism: reportPrism, formatter: reportMarkdown,
