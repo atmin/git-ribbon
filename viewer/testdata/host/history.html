@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Document history · Git Ribbon viewer</title>
+  <link rel="stylesheet" href="/-/static/viewer.css">
+  <link rel="stylesheet" href="/-/static/ribbon-history.css">
+  <link rel="stylesheet" href="/-/static/example.css">
+  <script type="module" src="/-/static/example-start.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Document history</h1>
+    <a href="/">Viewer examples</a>
+  </header>
+  <main>
+    <div id="timeline"></div>
+    <div class="summary">
+      <span id="rangeLabel" role="status"></span>
+      <button id="pin" type="button" aria-pressed="false">Use Draft as baseline</button>
+      <button id="all" type="button" hidden>All versions</button>
+    </div>
+    <div class="workspace">
+      <aside aria-label="Versions and files">
+        <h2>Versions</h2>
+        <div id="commits"></div>
+        <h2>Files</h2>
+        <div id="files"></div>
+      </aside>
+      <div id="panel" role="region" aria-label="Version comparison">
+        <div id="diff"></div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

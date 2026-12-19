@@ -23,6 +23,12 @@ func TestRoutes(t *testing.T) {
 		{"GET", "/-/static/host.css", "host.css", "text/css", 200},
 		{"GET", "/-/static/viewer.js", "viewer.js", "javascript", 200},
 		{"GET", "/-/static/viewer.css", "viewer.css", "text/css", 200},
+		{"GET", "/-/static/ribbon-history.js", "ribbon-history.js", "javascript", 200},
+		{"GET", "/-/static/ribbon-history.css", "ribbon-history.css", "text/css", 200},
+		{"GET", "/history", "history.html", "text/html", 200},
+		{"GET", "/-/static/example-start.js", "example-start.js", "javascript", 200},
+		{"GET", "/-/static/example.js", "example.js", "javascript", 200},
+		{"GET", "/-/static/example.css", "example.css", "text/css", 200},
 		{"HEAD", "/-/static/viewer.js", "", "javascript", 200},
 		{"GET", "/-/static/page.js", "", "", 404},
 		{"GET", "/-/static/comments.js", "", "", 404},
@@ -45,7 +51,7 @@ func TestRoutes(t *testing.T) {
 				return
 			}
 			fs := host
-			if strings.HasPrefix(tc.file, "viewer.") {
+			if strings.HasPrefix(tc.file, "viewer.") || strings.HasPrefix(tc.file, "ribbon-history.") {
 				fs = viewer.Assets
 			}
 			want, err := fs.ReadFile(tc.file)
@@ -96,5 +102,33 @@ func TestReadOnlyPage(t *testing.T) {
 				t.Errorf("%s contains %q", name, match)
 			}
 		}
+	}
+}
+
+func TestHistoryPage(t *testing.T) {
+	page, err := host.ReadFile("history.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range []string{
+		`<link rel="stylesheet" href="/-/static/viewer.css">`,
+		`<link rel="stylesheet" href="/-/static/ribbon-history.css">`,
+		`<link rel="stylesheet" href="/-/static/example.css">`,
+		`<script type="module" src="/-/static/example-start.js"></script>`,
+	} {
+		if !bytes.Contains(page, []byte(tag)) {
+			t.Errorf("missing %s", tag)
+		}
+	}
+	inline := regexp.MustCompile(`(?i)\son[a-z]+\s*=|\sstyle\s*=|<style|javascript:|(src|href)="(https?:)?//`)
+	if bytes.Count(page, []byte("<script")) != 1 || inline.Match(page) {
+		t.Error("history example requires inline or remote content")
+	}
+	source, err := host.ReadFile("example.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`(?m)^import |\bfetch\s*\(|startReport|createReview`).Match(source) {
+		t.Error("example.js must use only injected mounts and local fixtures")
 	}
 }

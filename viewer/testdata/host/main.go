@@ -17,14 +17,17 @@ import (
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 const static = "/-/static/"
 
-//go:embed index.html host.css host.js start.js
+//go:embed index.html host.css host.js start.js history.html example.css example.js example-start.js
 var host embed.FS
 
 func routes() http.Handler {
 	mux := http.NewServeMux()
 	page := http.FileServerFS(host)
 	mux.Handle("GET /{$}", page)
-	for _, name := range []string{"host.css", "host.js", "start.js"} {
+	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, host, "history.html")
+	})
+	for _, name := range []string{"host.css", "host.js", "start.js", "example.css", "example.js", "example-start.js"} {
 		mux.Handle("GET "+static+name, http.StripPrefix(static, page))
 	}
 	mux.Handle("GET "+static, http.StripPrefix(static, http.FileServerFS(viewer.Assets)))

@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light dark;
+  color: CanvasText;
+  background: Canvas;
+  font: 0.875rem/1.45 system-ui, sans-serif;
+}
+
+body { margin: 0; }
+header, main { padding: 0.75rem 1rem; }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+h1 { margin: 0; font-size: 1.3rem; }
+h2 { margin: 0.4rem 0; font-size: 0.9rem; }
+.summary { display: flex; min-height: 2rem; align-items: center; gap: 1rem; margin-block: 0.6rem; }
+.workspace { display: grid; grid-template-columns: minmax(12rem, 19rem) minmax(0, 1fr); gap: 1rem; }
+#commits { height: 12rem; }
+#files { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+#files button[aria-current="true"] { border-color: Highlight; }
+#panel { min-width: 0; height: min(20rem, 65dvh); overflow: auto; border: 1px solid GrayText; }
+#diff { min-width: 0; padding: 0.4rem; }
+
+@media (max-width: 48rem) {
+  .workspace { grid-template-columns: 1fr; }
+  #commits { height: 8rem; }
+}
