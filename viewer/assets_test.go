@@ -22,6 +22,15 @@ func TestAssets(t *testing.T) {
 	if want := []string{"ribbon-history.css", "ribbon-history.js", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("assets = %v, want %v", names, want)
 	}
+	history, err := Assets.ReadFile("ribbon-history.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mountTimeline", "mountCommitList"} {
+		if !strings.Contains(string(history), "export function "+name+"(") {
+			t.Errorf("ribbon-history.js lacks %s", name)
+		}
+	}
 	data, err := Assets.ReadFile("viewer.js")
 	if err != nil {
 		t.Fatal(err)

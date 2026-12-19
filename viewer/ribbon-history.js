@@ -11,6 +11,11 @@ function button(doc, className, text) {
   return node;
 }
 
+function listen(cleanup, node, type, fn) {
+  node.addEventListener(type, fn);
+  cleanup.push(() => node.removeEventListener(type, fn));
+}
+
 const scales = ["Months", "Days", "Commits"];
 const dayMillis = 86400000;
 
@@ -78,11 +83,6 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
   let gesture;
   let frame;
   let ignorePointerClick = false;
-
-  function listen(clean, node, type, fn) {
-    node.addEventListener(type, fn);
-    clean.push(() => node.removeEventListener(type, fn));
-  }
 
   function control(label, description, fn) {
     const node = button(doc, "gr-timeline-control", label);
@@ -379,6 +379,164 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       cancelGesture();
       clearTrack();
       for (const cleanup of cleanMount) cleanup();
+      root.remove();
+    },
+  };
+}
+
+// The list inspects one entry without changing the host's range.
+export function mountCommitList(container, initial, { onInspect, onVisible } = {}) {
+  const doc = container.ownerDocument;
+  const win = doc.defaultView || globalThis;
+  const root = element(doc, "div", "gr-commit-list");
+  const list = element(doc, "ul", "gr-commit-rows");
+  list.setAttribute("aria-label", "Selected commits");
+  root.append(list);
+  container.replaceChildren(root);
+
+  let rows = [];
+  let focus;
+  let pendingReveal;
+  let visible = [];
+  let frame;
+  let disposed = false;
+  const cleanup = [];
+  let rowCleanup = [];
+
+  function measure() {
+    frame = undefined;
+    if (disposed) return;
+    revealPending();
+    if (!onVisible) return;
+    const rect = root.getBoundingClientRect();
+    const ids = rect.bottom > rect.top ? rows.filter(({ node }) => {
+      const row = node.getBoundingClientRect();
+      return row.bottom > rect.top && row.top < rect.bottom;
+    }).map(({ id }) => id) : [];
+    if (ids.length === visible.length && ids.every((id, i) => id === visible[i])) return;
+    visible = ids;
+    onVisible(ids);
+  }
+
+  function schedule() {
+    if ((onVisible || pendingReveal) && !disposed && frame === undefined) frame = win.requestAnimationFrame(measure);
+  }
+
+  const Observer = win.ResizeObserver ?? globalThis.ResizeObserver;
+  if (Observer) {
+    const observer = new Observer(schedule);
+    observer.observe(root);
+    observer.observe(list);
+    cleanup.push(() => observer.disconnect());
+  }
+  listen(cleanup, root, "scroll", schedule);
+
+  function reveal(row) {
+    if (!row) return;
+    const rect = root.getBoundingClientRect();
+    if (rect.bottom <= rect.top) return;
+    const item = row.node.getBoundingClientRect();
+    if (item.top < rect.top) root.scrollTop += item.top - rect.top;
+    else if (item.bottom > rect.bottom) root.scrollTop += item.bottom - rect.bottom;
+  }
+
+  function revealPending() {
+    if (!pendingReveal) return;
+    const { top, bottom } = root.getBoundingClientRect();
+    if (bottom <= top) return;
+    reveal(rows.find(({ id }) => id === focus));
+    pendingReveal = false;
+  }
+
+  function makeRow({ id }, index) {
+    const item = element(doc, "li", "gr-commit-item");
+    const node = button(doc, "gr-commit-row");
+    item.append(node);
+    listen(rowCleanup, node, "click", () => onInspect?.(id));
+    listen(rowCleanup, node, "keydown", (event) => {
+      const delta = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (!delta) return;
+      event.preventDefault();
+      const neighbor = rows[index + delta];
+      if (!neighbor) return;
+      neighbor.node.focus({ preventScroll: true });
+      reveal(neighbor);
+      onInspect?.(neighbor.id);
+    });
+    return { id, item, node };
+  }
+
+  function clearRows() {
+    for (const remove of rowCleanup) remove();
+    rowCleanup = [];
+    rows = [];
+    list.replaceChildren();
+  }
+
+  function fill(row, { label, day, subject, additions, removals }, inspected) {
+    if (inspected) row.node.setAttribute("aria-current", "true");
+    else row.node.removeAttribute("aria-current");
+    const data = [label, day, subject, additions, removals];
+    if (row.data && data.every((value, i) => value === row.data[i])) return;
+    row.data = data;
+    const details = element(doc, "span", "gr-commit-details");
+    const date = element(doc, "time", "gr-commit-date", day);
+    date.setAttribute("datetime", day);
+    details.append(element(doc, "span", "gr-commit-label", label), date);
+    if (additions !== undefined || removals !== undefined) {
+      const totals = element(doc, "span", "gr-commit-totals");
+      if (additions !== undefined) {
+        const plus = element(doc, "span", "gr-commit-additions", "+" + additions);
+        plus.setAttribute("aria-label", additions + " additions");
+        totals.append(plus);
+      }
+      if (removals !== undefined) {
+        const minus = element(doc, "span", "gr-commit-removals", "−" + removals);
+        minus.setAttribute("aria-label", removals + " removals");
+        totals.append(minus);
+      }
+      details.append(totals);
+    }
+    row.node.replaceChildren(details, element(doc, "span", "gr-commit-subject", subject));
+  }
+
+  function update(model) {
+    if (disposed) return;
+    const first = model.entries.findIndex(({ id }) => id === model.range?.first);
+    const last = model.entries.findIndex(({ id }) => id === model.range?.last);
+    const entries = first < 0 || last < first ? [] : model.entries.slice(first, last + 1);
+    const { top, bottom } = root.getBoundingClientRect();
+    const firstVisible = bottom > top && rows.find(({ node }) => node.getBoundingClientRect().bottom > top);
+    const oldTop = firstVisible && firstVisible.node.getBoundingClientRect().top;
+    const offset = root.scrollTop;
+    let active;
+    if (entries.length !== rows.length || entries.some(({ id }, index) => id !== rows[index].id)) {
+      active = rows.find(({ node }) => node === doc.activeElement)?.id;
+      clearRows();
+      rows = entries.map(makeRow);
+      for (const { item } of rows) list.append(item);
+    }
+    rows.forEach((row, i) => fill(row, entries[i], row.id === model.focus));
+    const retained = firstVisible && rows.find(({ id }) => id === firstVisible.id);
+    root.scrollTop = retained ? root.scrollTop + retained.node.getBoundingClientRect().top - oldTop : offset;
+    if (active !== undefined) rows.find(({ id }) => id === active)?.node.focus({ preventScroll: true });
+    if (focus !== model.focus) {
+      focus = model.focus;
+      pendingReveal = focus != null;
+    }
+    revealPending();
+    schedule();
+  }
+
+  update(initial);
+  return {
+    update,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (frame !== undefined) win.cancelAnimationFrame(frame);
+      for (const remove of cleanup) remove();
+      clearRows();
       root.remove();
     },
   };

@@ -161,3 +161,80 @@
 .gr-timeline .gr-timeline-break {
   border-inline: 1px dashed GrayText;
 }
+
+.gr-commit-list {
+  color-scheme: light dark;
+  color: CanvasText;
+  background: Canvas;
+  font: 0.875rem/1.35 system-ui, sans-serif;
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.gr-commit-list .gr-commit-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.gr-commit-list .gr-commit-row {
+  display: grid;
+  gap: 0.2rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-block-end: 1px solid GrayText;
+  border-inline-start: 0.2rem solid transparent;
+  text-align: start;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  cursor: pointer;
+}
+
+.gr-commit-list .gr-commit-row[aria-current="true"] {
+  border-inline-start-color: Highlight;
+  background: color-mix(in srgb, Canvas, Highlight 12%);
+  color: CanvasText;
+}
+
+.gr-commit-list .gr-commit-row:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.gr-commit-list .gr-commit-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.55rem;
+  align-items: baseline;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.gr-commit-list .gr-commit-label {
+  font-family: ui-monospace, monospace;
+  font-weight: 650;
+}
+
+.gr-commit-list .gr-commit-totals {
+  display: flex;
+  gap: 0.4rem;
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.gr-commit-list .gr-commit-additions {
+  color: light-dark(#226b49, #8cd8af);
+}
+
+.gr-commit-list .gr-commit-removals {
+  color: light-dark(#982e42, #ff9aab);
+}
+
+.gr-commit-list .gr-commit-subject {
+  overflow-wrap: anywhere;
+}
