@@ -1,0 +1,293 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHistoryLoader, readHistory } from "../../internal/report/history-load.js";
+import { decodeIndex, inflateRecord } from "../../internal/report/page.js";
+import { reportImages } from "../../internal/report/images.js";
+import { mount } from "../viewer.js";
+import { fakeDom } from "./fake-dom.js";
+
+const packed = JSON.parse(readFileSync(new URL("./packed.json", import.meta.url), "utf8"));
+const pictures = JSON.parse(readFileSync(new URL("./images.json", import.meta.url), "utf8"));
+const scope = (id) => ({ first: id, last: id });
+const index = (key = "1", fixture = packed) => ({ key, index: fixture.Index, empty: false });
+const failure = (code) => Object.assign(new Error("Request failed: " + code), { code });
+
+function setup(t, overrides = {}) {
+  const env = fakeDom();
+  const panel = env.container(600);
+  const scroller = Object.assign(env.container(600), { scrollTop: 0 });
+  scroller.append(panel);
+  const calls = [];
+  const states = [];
+  const loader = createHistoryLoader(panel, {
+    mount, scroller, onChange: (state) => states.push(state),
+    request: (route, args, signal) => new Promise((resolve, reject) => {
+      calls.push({ route, args, signal, resolve, reject });
+    }),
+    ...overrides,
+  });
+  t.after(() => {
+    loader.dispose();
+    env.restore();
+  });
+  return { env, panel, scroller, calls, states, loader };
+}
+
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+test("scope and file changes abort older work and prevent stale failures", async (t) => {
+  const { loader, calls, panel, states } = setup(t);
+  const a = loader.loadScope(scope("A"));
+  const b = loader.loadScope(scope("B"));
+  assert.equal(calls[0].signal.aborted, true);
+  calls[1].resolve(index("b"));
+  await turn();
+  assert.deepEqual(calls[2].args, { key: "b", ordinal: 0 });
+  const switchFile = loader.selectFile(2);
+  assert.equal(calls[2].signal.aborted, true);
+  calls[3].resolve(packed.Records[2]);
+  await switchFile;
+  calls[2].reject(failure("stale"));
+  calls[0].reject(failure("parent"));
+  await Promise.all([a, b]);
+  assert.match(panel.textContent, /now/);
+  assert.equal(states.at(-1).file.ordinal, 2);
+  assert.equal(states.at(-1).phase, "ready");
+  await loader.selectFile(1);
+  assert.equal(calls.length, 4);
+  assert.equal(panel.textContent, "binary content");
+});
+
+test("disposal aborts a pending inflation and discards its result", async (t) => {
+  let pending;
+  const { loader, calls, panel, env } = setup(t, {
+    inflate: (encoded, signal) => new Promise((resolve) => { pending = { encoded, signal, resolve }; }),
+  });
+  const load = loader.loadScope(scope("A"));
+  calls[0].resolve(index());
+  await turn();
+  calls[1].resolve(packed.Records[0]);
+  await turn();
+  loader.dispose();
+  assert.ok(pending.signal.aborted);
+  pending.resolve(await inflateRecord(pending.encoded));
+  await load;
+  assert.equal(panel.children.length, 0);
+  assert.equal(env.live().length, 0);
+});
+
+test("empty, damaged and unavailable comparisons stay recoverable", async (t) => {
+  const { loader, calls, panel, states } = setup(t);
+  const a = loader.loadScope(scope("empty"));
+  calls[0].resolve({ key: "empty", empty: true, counts: { additions: 0, removals: 0 } });
+  await a;
+  assert.equal(states.at(-1).phase, "empty");
+  assert.match(panel.textContent, /no changes/i);
+  const damaged = loader.loadScope(scope("damaged"));
+  calls[1].resolve(index());
+  await turn();
+  calls[2].resolve("not a packed record");
+  await damaged;
+  assert.equal(states.at(-1).phase, "error");
+  assert.match(panel.textContent, /damaged/i);
+  const retry = loader.retry();
+  calls[3].resolve(packed.Records[0]);
+  await retry;
+  assert.match(panel.textContent, /new 世界/);
+  const unavailable = loader.loadScope(scope("unavailable"));
+  calls[4].reject(failure("parent"));
+  await unavailable;
+  assert.equal(states.at(-1).code, "parent");
+});
+
+test("eviction refreshes once and rematches the file across changed ordinals", async (t) => {
+  const { loader, calls, panel } = setup(t);
+  const initial = loader.loadScope(scope("A"));
+  calls[0].resolve(index("old"));
+  await turn();
+  calls[1].resolve(packed.Records[0]);
+  await initial;
+  const load = loader.selectFile(2);
+  calls[2].reject(failure("stale"));
+  await turn();
+  const parsed = decodeIndex(packed.Index);
+  const moved = { ...parsed, files: [parsed.files[2], parsed.files[0]].map((file, ordinal) => ({ ...file, ordinal })) };
+  calls[3].resolve({ ...index("fresh"), index: Buffer.from(JSON.stringify(moved)).toString("base64") });
+  await turn();
+  assert.deepEqual(calls[4].args, { key: "fresh", ordinal: 0 });
+  calls[4].resolve(packed.Records[2]);
+  await load;
+  assert.match(panel.textContent, /now/);
+  const again = loader.selectFile(1);
+  calls[5].reject(failure("stale"));
+  await turn();
+  calls[6].resolve(index("another"));
+  await turn();
+  calls[7].reject(failure("stale"));
+  await again;
+  assert.equal(calls.length, 8);
+  assert.match(panel.textContent, /stale/i);
+});
+
+test("image records read on demand and a return restores their panel offset", async (t) => {
+  let disposed = 0;
+  const { loader, panel, scroller, calls } = setup(t, {
+    images: {
+      inflate: reportImages.inflate,
+      mount: async (record) => ({
+        changes: 1,
+        attach(target) { target.append(record.newName); },
+        dispose() { disposed++; },
+      }),
+    },
+  });
+  const a = loader.loadScope(scope("photos"));
+  calls[0].resolve(index("photos", pictures));
+  await turn();
+  calls[1].resolve(pictures.Records[0]);
+  await a;
+  assert.equal(panel.textContent, "pic.png");
+  scroller.scrollTop = 73;
+  const b = loader.loadScope(scope("other"));
+  calls[2].resolve({ key: "empty", empty: true });
+  await b;
+  assert.equal(disposed, 1);
+  assert.equal(scroller.scrollTop, 0);
+  const back = loader.loadScope(scope("photos"));
+  calls[3].resolve(index("photos2", pictures));
+  await turn();
+  calls[4].resolve(pictures.Records[0]);
+  await back;
+  assert.equal(scroller.scrollTop, 73);
+});
+
+test("history requests send the same-origin header for indexes and records", async () => {
+  const controller = new AbortController();
+  const result = await readHistory("file", { key: "1", ordinal: 0 }, controller.signal, async (path, init) => {
+    assert.equal(path, "file?key=1&ordinal=0");
+    assert.equal(init.headers["X-Git-Ribbon-History"], "1");
+    assert.equal(init.mode, "same-origin");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.signal, controller.signal);
+    return new Response("record");
+  });
+  assert.equal(result, "record");
+});
+
+test("returning to a text comparison restores its anchor and selected file", async (t) => {
+  const anchors = [];
+  const position = { side: "new", line: 700, offset: 13 };
+  const { loader, calls, states } = setup(t, {
+    mount: (node, record, options) => {
+      assert.ok(options.prism);
+      assert.equal(typeof options.formatter, "function");
+      node.append(record.newName);
+      return {
+        changes: 1,
+        anchor: () => position,
+        restore(anchor) { anchors.push(anchor); return true; },
+        dispose() {},
+      };
+    },
+  });
+  const a = loader.loadScope(scope("combined"));
+  calls[0].resolve(index("one"));
+  await turn();
+  const select = loader.selectFile(2);
+  calls[2].resolve(packed.Records[2]);
+  await select;
+  calls[1].resolve(packed.Records[0]);
+  await a;
+  assert.equal(states.at(-1).file.ordinal, 2);
+  const inspected = loader.loadScope(scope("one commit"));
+  calls[3].resolve({ key: "two", empty: true });
+  await inspected;
+  const back = loader.loadScope(scope("combined"));
+  calls[4].resolve(index("three"));
+  await turn();
+  assert.deepEqual(calls[5].args, { key: "three", ordinal: 2 });
+  calls[5].resolve(packed.Records[2]);
+  await back;
+  assert.deepEqual(anchors, [position]);
+});
+
+test("retry refreshes a stale index and keeps the requested file if it reappears", async (t) => {
+  const { loader, calls, panel, states } = setup(t);
+  const a = loader.loadScope(scope("combined"));
+  calls[0].resolve(index("one"));
+  await turn();
+  calls[1].resolve(packed.Records[0]);
+  await a;
+
+  const select = loader.selectFile(2);
+  calls[2].reject(failure("stale"));
+  await turn();
+  calls[3].reject(failure("failed"));
+  await select;
+  const retry = loader.retry();
+  assert.equal(calls[4].route, "comparison");
+  const parsed = decodeIndex(packed.Index);
+  calls[4].resolve({
+    ...index("without"),
+    index: Buffer.from(JSON.stringify({ ...parsed, files: [parsed.files[0]] })).toString("base64"),
+  });
+  await retry;
+  assert.equal(states.at(-1).phase, "error");
+  assert.match(panel.textContent, /unavailable/i);
+  assert.equal(calls.length, 5);
+  const back = loader.retry();
+  calls[5].resolve(index("restored"));
+  await turn();
+  assert.deepEqual(calls[6].args, { key: "restored", ordinal: 2 });
+  calls[6].resolve(packed.Records[2]);
+  await back;
+  assert.match(panel.textContent, /now/);
+});
+
+test("repeated returns keep the old-pane reading position inside a long deletion", async (t) => {
+  const env = fakeDom();
+  const panel = env.container(1000);
+  const scroller = Object.assign(env.container(1000), {
+    clientHeight: 400, clientTop: 0, scrollTop: 0,
+    scrollBy(_x, y) { this.scrollTop += y; this.fire("scroll"); },
+  });
+  scroller.append(panel);
+  const shift = (node) => Number(node.style.transform?.match(/translateY\((.*)px\)/)?.[1] ?? 0);
+  const rect = (top, width, height, left = 0) => ({ top, bottom: top + height, left, right: left + width, width, height });
+  env.doc.rectOf = (node) => {
+    if (node === scroller) return rect(0, 1000, 400);
+    const top = -scroller.scrollTop;
+    if (node.hasClass("gr-side")) return rect(top + shift(node), 480, (node.children.length - 1) * 20);
+    if (node.hasClass("gr-body")) return rect(top, 1000, parseFloat(node.style.height) || 4000);
+    if (node.hasClass("gr-gap")) return rect(top, 40, 4000, 480);
+    if (node.tag === "svg") return env.doc.rectOf(node.parent);
+    if (node.hasClass("gr-line") || node.hasClass("gr-end")) {
+      return rect(top + shift(node.parent) + Number(node.getAttribute("data-index")) * 20, 480, 20);
+    }
+    return rect(0, 0, 0);
+  };
+  const names = { oldName: "lines.txt", newName: "lines.txt" };
+  const record = { ...names, original: "x\n".repeat(200), edits: [[50, 100, ""]] };
+  const files = [{ ...names, ordinal: 0, kind: "full", changes: 1, status: "M" }];
+  const encoded = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files })).toString("base64");
+  let viewer;
+  const loader = createHistoryLoader(panel, {
+    scroller, mount: (...args) => (viewer = mount(...args)), inflate: async () => record,
+    request: async (route, params) => route === "file" ? "mock" : { key: "1", index: encoded, empty: params.first === "empty" },
+  });
+  t.after(() => { loader.dispose(); env.restore(); });
+  await loader.loadScope(scope("combined"));
+  env.flush();
+  scroller.scrollBy(0, 1800);
+  env.flush();
+  const anchor = viewer.anchor();
+  assert.equal(anchor.side, "old");
+  for (let i = 0; i < 2; i++) {
+    await loader.loadScope(scope("empty"));
+    await loader.loadScope(scope("combined"));
+    env.flush();
+    assert.equal(scroller.scrollTop, 1800);
+    assert.deepEqual(viewer.anchor(), anchor);
+  }
+});

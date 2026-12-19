@@ -230,7 +230,7 @@ function fileIcon(path) {
 
 // A rename or copy needs two Markdown paths. Additions and deletions
 // have only one side, even when the index supplies both display names.
-function markdownFile(info) {
+export function markdownFile(info) {
   return info.kind === "full" &&
     (info.status === "A" || fileIcon(info.oldName)[0] === "markdown") &&
     (info.status === "D" || fileIcon(info.newName)[0] === "markdown");
