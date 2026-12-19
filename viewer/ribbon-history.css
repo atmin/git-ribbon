@@ -1,0 +1,66 @@
+.gr-timeline {
+  direction: ltr;
+  color-scheme: light dark;
+  color: CanvasText;
+  background: Canvas;
+  font: 0.875rem/1.35 system-ui, sans-serif;
+  min-width: 0;
+}
+
+.gr-timeline .gr-timeline-scroll {
+  overflow-x: auto;
+}
+
+.gr-timeline .gr-timeline-track {
+  display: flex;
+  width: max-content;
+}
+
+.gr-timeline .gr-timeline-group {
+  position: relative;
+  display: flex;
+  padding-block-start: 1.4rem;
+  border-inline-start: 1px solid GrayText;
+}
+
+.gr-timeline .gr-timeline-day {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0.25rem;
+  white-space: nowrap;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.gr-timeline .gr-timeline-mark {
+  box-sizing: border-box;
+  width: 5.5rem;
+  min-height: 2rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  color: ButtonText;
+  background: ButtonFace;
+  border: 1px solid GrayText;
+  cursor: pointer;
+}
+
+.gr-timeline .gr-timeline-mark[aria-pressed="true"] {
+  background: Highlight;
+  color: HighlightText;
+}
+
+.gr-timeline .gr-timeline-mark[aria-current="true"] {
+  border-block-end: 4px solid currentColor;
+}
+
+.gr-timeline button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}

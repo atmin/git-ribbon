@@ -19,7 +19,7 @@ func TestAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"ribbon-history.css", "ribbon-history.js", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("assets = %v, want %v", names, want)
 	}
 	data, err := Assets.ReadFile("viewer.js")
@@ -61,6 +61,7 @@ func TestAssets(t *testing.T) {
 }
 
 func TestStyles(t *testing.T) {
+	t.Run("history", testHistoryStyles)
 	data, err := Assets.ReadFile("viewer.css")
 	if err != nil {
 		t.Fatal(err)
@@ -204,5 +205,34 @@ func TestStyles(t *testing.T) {
 	}
 	if regexp.MustCompile(`\.gr-text[^{}]*\{[^}]*user-select: none`).MatchString(css) {
 		t.Error("source text must stay selectable")
+	}
+}
+
+func testHistoryStyles(t *testing.T) {
+	data, err := Assets.ReadFile("ribbon-history.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := regexp.MustCompile(`([^{}]+)\{`).FindAllStringSubmatch(string(data), -1)
+	if len(rules) == 0 {
+		t.Fatal("ribbon-history.css has no rules")
+	}
+	rootClass := regexp.MustCompile(`^\.gr-(timeline|commit-list)(?:$|[ :\[>])`)
+	for _, rule := range rules {
+		head := strings.TrimSpace(rule[1])
+		if strings.HasPrefix(head, "@media ") {
+			continue
+		}
+		for _, selector := range strings.Split(head, ",") {
+			root := strings.TrimSpace(selector)
+			if !rootClass.MatchString(root) {
+				t.Errorf("history selector %q is not scoped to a history component", root)
+			}
+		}
+	}
+	for _, bad := range []string{"@import", "url(", "@font-face", "\r"} {
+		if strings.Contains(string(data), bad) {
+			t.Errorf("history styles contain %q", bad)
+		}
 	}
 }
