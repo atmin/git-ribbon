@@ -1,0 +1,144 @@
+.history-browser .history-app {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  height: 100dvh;
+  min-width: 0;
+}
+
+.history-browser [hidden] { display: none !important; }
+
+.history-browser .history-header,
+.history-browser .history-extent,
+.history-browser .history-toolbar,
+.history-browser .history-controls,
+.history-browser .history-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+}
+
+.history-browser .history-header {
+  padding: 0.55rem 1rem;
+  border-bottom: 1px solid var(--border);
+  justify-content: space-between;
+}
+
+.history-browser h1 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.history-browser code {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.history-browser .history-track { min-width: 0; }
+
+.history-browser .history-extent {
+  padding: 0.25rem 1rem 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.history-browser .history-toolbar,
+.history-browser .history-file {
+  justify-content: space-between;
+  padding: 0.4rem 0.7rem;
+  background: var(--bar);
+  border-block: 1px solid var(--border);
+}
+
+.history-browser .history-button {
+  padding: 0.2rem 0.5rem;
+  min-height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  cursor: pointer;
+}
+
+.history-browser .history-button:disabled { color: var(--muted); cursor: default; }
+.history-browser .history-button[aria-expanded="true"],
+.history-browser .history-button[aria-pressed="true"] { border-color: var(--focus); }
+.history-browser .history-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.history-browser #net-counts { font-variant-numeric: tabular-nums; color: var(--muted); }
+.history-browser #net-counts span { margin-inline-end: 0.45rem; }
+
+.history-browser .history-layout {
+  display: grid;
+  grid-template-columns: minmax(13rem, 27%) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.history-browser .history-layout[data-sidebar="closed"] { grid-template-columns: minmax(0, 1fr); }
+
+.history-browser .history-sidebar {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+  border-inline-end: 1px solid var(--border);
+}
+
+.history-browser #commit-list { min-block-size: 0; }
+.history-browser #file-list { overflow: auto; overscroll-behavior: contain; }
+.history-browser #retry-counts { margin: 0.4rem; }
+
+.history-browser .history-file-choice {
+  display: block;
+  width: 100%;
+  padding: 0.45rem 0.65rem;
+  border: 0;
+  border-inline-start: 0.25rem solid transparent;
+  border-block-end: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--ink);
+  font: 0.85rem/1.35 var(--mono);
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+  cursor: pointer;
+}
+
+.history-browser .history-file-choice[aria-current="true"] {
+  border-inline-start-color: var(--focus);
+  background: var(--bar);
+}
+
+.history-browser .history-file-choice:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+.history-browser .history-comparison {
+  display: grid;
+  grid-template-rows: fit-content(35%) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.history-browser .history-file { border-block-start: 0; min-height: 0; overflow: auto; }
+.history-browser .history-file h2 {
+  margin: 0;
+  font: 600 0.875rem/1.4 var(--mono);
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+}
+.history-browser .history-file-meta { color: var(--muted); font-size: 0.8rem; }
+.history-browser .history-scroll { min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.history-browser #diff > p { padding-inline: 1rem; }
+
+@media (max-width: 760px) {
+  .history-browser .history-layout { display: block; position: relative; }
+  .history-browser .history-comparison { height: 100%; }
+  .history-browser .history-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(91%, 22rem);
+    z-index: 3;
+    box-shadow: 0.3rem 0 0.9rem rgb(0 0 0 / 18%);
+  }
+}

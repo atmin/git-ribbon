@@ -50,6 +50,7 @@ export function createHistoryLoader(container, {
       files: index?.files ?? [],
       counts: index?.counts,
       file,
+      rendered: displayed && file && markdownFile(file) ? handle?.rendered : undefined,
     });
   }
 
@@ -94,7 +95,7 @@ export function createHistoryLoader(container, {
   }
 
   async function fetchIndex(task) {
-    const data = await request("comparison", scope, task.signal);
+    const data = await request("comparison", { first: scope.first, last: scope.last }, task.signal);
     if (!known(task)) return false;
     if (typeof data?.key !== "string" || typeof data?.empty !== "boolean") {
       throw new Error("The comparison index is missing or damaged.");
@@ -157,6 +158,12 @@ export function createHistoryLoader(container, {
       view: position?.view,
       trackScroll: true,
       rendered: position?.rendered ?? markdownFile(selected),
+      onViewMarkup(change) {
+        if (!known(task) || !handle) return;
+        handle.setRendered(false);
+        handle.goTo(change);
+        notify("ready");
+      },
     });
     encoded = undefined;
     if (!known(task)) return;
@@ -180,8 +187,8 @@ export function createHistoryLoader(container, {
     if (disposed) return;
     remember();
     const task = begin();
-    scope = { first: next.first, last: next.last };
-    scopeKey = JSON.stringify([scope.first, scope.last]);
+    scope = { first: next.first, last: next.last, inspection: next.inspection === true };
+    scopeKey = JSON.stringify([scope.first, scope.last, scope.inspection]);
     index = file = undefined;
     requestedIdentity = requiredIdentity;
     note("Loading comparison…");
@@ -222,6 +229,11 @@ export function createHistoryLoader(container, {
   return {
     loadScope,
     selectFile,
+    toggleRendered() {
+      if (!displayed || !file || !markdownFile(file) || !handle?.setRendered) return;
+      handle.setRendered(!handle.rendered);
+      notify("ready");
+    },
     retry() {
       if (file && index?.key) return selectFile(file.ordinal);
       if (scope) return loadScope(scope, requestedIdentity);
