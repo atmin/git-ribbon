@@ -54,10 +54,9 @@ function setup(t, overrides = {}) {
   return { ui, env, page, calls, select: (range) => selectRange(range), visible: (ids) => visible(ids) };
 }
 
-function chooseFile(ui, ordinal) {
-  const picker = ui.diff.byClass("ribbon-picker")[0];
-  picker.value = String(ordinal);
-  picker.fire("change");
+function activePath(ui) {
+  const section = ui.diff.byClass("ribbon-current")[0];
+  return (section ?? ui.diff).byClass("ribbon-path")[0]?.getAttribute("title");
 }
 
 async function until(condition) {
@@ -79,9 +78,9 @@ test("range and row selections restore the same file and line after successive i
     },
   });
   await page.ready;
-  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === "café.txt");
+  await until(() => activePath(ui) === "café.txt");
   select({ first: "c2", last: "c4" });
-  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === "café.txt");
+  await until(() => activePath(ui) === "café.txt");
   assert.equal(ui["commit-list"].byClass("gr-commit-row").length, 3);
   assert.equal(ui["commit-list"].byTag("tag").length, 0);
   ui["show-files"].click();
@@ -95,7 +94,7 @@ test("range and row selections restore the same file and line after successive i
   ui["all-commits"].click();
   await until(() => ui.diff.textContent.includes("now"));
   assert.deepEqual(restores.slice(-1), [anchor]);
-  assert.equal(ui.diff.byClass("ribbon-path")[0].getAttribute("title"), "long.txt");
+  assert.equal(activePath(ui), "long.txt");
   assert.equal(ui["show-commits"].focused, 1);
   assert.deepEqual(calls.filter(({ route }) => route === "comparison").map(({ args }) => args), [
     { first: "c4", last: "c4" }, { first: "c2", last: "c4" }, { first: "c2", last: "c2" },
@@ -200,7 +199,7 @@ test("visible count requests settle even when a row has no totals", async (t) =>
   assert.equal(ui["retry-counts"].hidden, true);
 });
 
-test("compact selection preserves Files and only the Commits overlay makes the diff inert", async (t) => {
+test("compact selection keeps either bounded panel open and the diff interactive", async (t) => {
   const { page, ui, select } = setup(t, {
     compact: true,
     comparison: (args) => {
@@ -211,20 +210,72 @@ test("compact selection preserves Files and only the Commits overlay makes the d
   await page.ready;
   await until(() => ui.diff.textContent.includes("No changes"));
   assert.equal(ui.sidebar.hidden, true);
+  ui["show-commits"].click();
+  assert.equal(ui["history-app"].fire("keydown", { key: "Escape", target: ui["diff-scroll"] }).defaultPrevented, true);
+  assert.equal(ui.sidebar.hidden, true, "Escape also closes the navigator when the reader is empty");
   ui["show-files"].click();
   assert.equal(ui.sidebar.hidden, true);
-  assert.equal(ui.comparison.inert, false);
+  assert.notEqual(ui.comparison.inert, true);
   select({ first: "c2", last: "c4" });
   assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
   assert.equal(ui.sidebar.hidden, true);
   ui["show-commits"].click();
   assert.equal(ui.sidebar.hidden, false);
-  assert.equal(ui.comparison.inert, true);
+  assert.notEqual(ui.comparison.inert, true);
   ui["commit-list"].byTag("button")[0].click();
   await until(() => ui.diff.textContent.includes("first parent is unavailable"));
+  assert.equal(ui.sidebar.hidden, false);
+  ui["history-app"].fire("keydown", { key: "Escape", target: ui["commit-list"].byTag("button")[0] });
   assert.equal(ui.sidebar.hidden, true);
-  assert.equal(ui["show-commits"].focused, 1);
+  assert.equal(ui["show-commits"].focused, 2);
   assert.equal(ui["commit-list"].byTag("button").length, 3);
+});
+
+test("both navigators retain the active viewer and a pending visible file", async (t) => {
+  const pending = Promise.withResolvers();
+  let reflowing = false;
+  const { page, ui, calls, env } = setup(t, {
+    file: ({ ordinal }) => ordinal === 2 ? pending.promise : packed.Records[ordinal],
+    mount(container, record, options) {
+      const handle = mount(container, record, options);
+      handle.anchor = () => ({ side: "new", line: 1, offset: 0 });
+      handle.restore = () => { reflowing = false; return true; };
+      return handle;
+    },
+  });
+  env.doc.rectOf = (node) => {
+    const index = node.hasClass("ribbon-section") ? Number(node.getAttribute("data-index")) : 0;
+    const top = index === 0 ? 0 : (reflowing ? 800 : 120) + (index - 1) * 150;
+    return { top, bottom: top + 150, height: 150, width: 900 };
+  };
+  await page.ready;
+  await until(() => ui.diff.byClass("ribbon-current")[0]?.byClass("gr-viewer").length === 1);
+  const active = ui.diff.byClass("ribbon-current")[0].byClass("gr-viewer")[0];
+  env.flush();
+  await until(() => calls.some(({ route, args }) => route === "file" && args.ordinal === 2));
+  const request = calls.find(({ route, args }) => route === "file" && args.ordinal === 2);
+  assert.equal(ui["show-commits"].getAttribute("aria-expanded"), "true");
+  assert.equal(ui.diff.byClass("ribbon-tree")[0].hidden, true);
+  ui["show-files"].click();
+  reflowing = true;
+  env.flush();
+  assert.equal(request.signal.aborted, false, "transient wrapping cannot evict a visible request");
+  env.flush();
+  assert.equal(ui.diff.byClass("ribbon-current")[0].byClass("gr-viewer")[0], active);
+  assert.equal(ui.diff.byClass("ribbon-leaf")[0].getAttribute("aria-current"), "true");
+  ui["show-commits"].click();
+  assert.equal(ui.diff.byClass("ribbon-current")[0].byClass("gr-viewer")[0], active);
+  assert.equal(request.signal.aborted, false);
+  pending.resolve(packed.Records[2]);
+  await until(() => ui.diff.byClass("ribbon-section")[2]?.byClass("gr-viewer").length === 1);
+  assert.equal(calls.filter(({ route, args }) => route === "file" && args.ordinal === 2).length, 1);
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+  ui["show-commits"].click();
+  await until(() => ui.diff.byClass("ribbon-section").length === 0 && ui.diff.byClass("gr-viewer").length === 1);
+  assert.equal(activePath(ui), "café.txt");
+  ui["show-commits"].click();
+  await until(() => ui.diff.byClass("ribbon-current")[0]?.byClass("gr-viewer").length === 1);
+  assert.equal(activePath(ui), "café.txt");
 });
 
 test("history Files uses the shared tree, reader and divider without reloading the index on tab switches", async (t) => {
@@ -256,7 +307,7 @@ test("history Files uses the shared tree, reader and divider without reloading t
   const leaves = tree.byClass("ribbon-leaf");
   assert.equal(leaves.length, 3);
   assert.equal(tree.byClass("ribbon-folder").length, 2);
-  assert.equal(ui.comparison.inert, false);
+  assert.notEqual(ui.comparison.inert, true);
   leaves[1].click();
   await until(() => ui.diff.textContent.includes("edit 1"));
   assert.equal(leaves[1].getAttribute("aria-current"), "true");
@@ -279,9 +330,17 @@ test("history Files uses the shared tree, reader and divider without reloading t
   assert.equal(Number(divider.getAttribute("aria-valuenow")), width + 8);
   ui["show-commits"].click();
   assert.equal(tree.hidden, true);
+  env.flush();
+  env.flush();
+  scroller.scrollTop = 228;
+  scroller.fire("scroll");
+  env.flush();
+  await until(() => activePath(ui) === names[1]);
+  const activeSection = ui.diff.byClass("ribbon-current")[0];
   ui["show-files"].click();
   assert.equal(tree.hidden, false);
-  assert.equal(leaves[2].getAttribute("aria-current"), "true");
+  assert.equal(leaves[1].getAttribute("aria-current"), "true");
+  assert.equal(ui.diff.byClass("ribbon-current")[0], activeSection);
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
   select({ first: "c2", last: "c4" });
   await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
@@ -334,18 +393,49 @@ test("failed totals wait for explicit retry and closing the sidebar cancels pend
 });
 
 test("inspecting a one-commit range keeps its combined file separate", async (t) => {
-  const { page, ui } = setup(t);
+  const anchor = { side: "new", line: 700, offset: 13 };
+  const restored = [];
+  const { page, ui, env } = setup(t, {
+    mount(container, record, options) {
+      const handle = mount(container, record, options);
+      if (record.newName === "long.txt") {
+        handle.anchor = () => anchor;
+        handle.restore = (saved) => (restored.push(saved), true);
+      }
+      return handle;
+    },
+  });
   await page.ready;
   await until(() => ui.diff.textContent.includes("new 世界"));
-  chooseFile(ui, 1);
-  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === "a.bin");
+  ui["show-files"].click();
+  ui.diff.byClass("ribbon-leaf")[1].click();
+  await until(() => activePath(ui) === "a.bin");
+  ui["show-commits"].click();
   ui["commit-list"].byTag("button")[0].click();
-  await until(() => ui.diff.textContent.includes("new 世界"));
-  chooseFile(ui, 2);
-  await until(() => ui.diff.textContent.includes("now"));
+  await until(() => activePath(ui) === "café.txt");
+  ui["show-files"].click();
+  ui.diff.byClass("ribbon-leaf")[2].click();
+  await until(() => ui.diff.byClass("ribbon-current")[0]?.textContent.includes("now"));
+  const inspected = ui.diff.byClass("ribbon-current")[0];
+  const change = ui.diff.byClass("ribbon-counter")[0].textContent;
+  for (const navigate of ["show-commits", "show-files"]) {
+    ui[navigate].click();
+    env.flush();
+    env.flush();
+    assert.equal(ui.diff.byClass("ribbon-current")[0], inspected);
+    assert.deepEqual(restored.at(-1), anchor);
+    assert.equal(ui.diff.byClass("ribbon-counter")[0].textContent, change);
+  }
+  ui["show-files"].click();
+  await until(() => !ui.diff.byClass("ribbon-current").length && ui.diff.textContent.includes("now"));
+  assert.equal(activePath(ui), "long.txt");
+  ui["show-commits"].click();
+  await until(() => ui.diff.byClass("ribbon-current")[0]?.textContent.includes("now"));
+  assert.deepEqual(restored.at(-1), anchor);
+  assert.equal(ui.diff.byClass("ribbon-counter")[0].textContent, change);
   ui["all-commits"].click();
   await until(() => ui.diff.textContent.includes("binary content"));
-  assert.equal(ui.diff.byClass("ribbon-path")[0].getAttribute("title"), "a.bin");
+  assert.equal(activePath(ui), "a.bin");
 });
 
 test("the read-only page can switch Markdown between rendered and source views", async (t) => {
@@ -376,7 +466,8 @@ test("the selected file shows its status and both modes for a mode change", asyn
   const index = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files })).toString("base64");
   const { page, ui } = setup(t, { comparison: () => ({ key: "key", index, empty: false }) });
   await page.ready;
-  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === name);
-  assert.equal(ui.diff.byClass("ribbon-status")[0].textContent, "Modified");
-  assert.match(ui.diff.byClass("ribbon-mode")[0].textContent, /100644.*100755/);
+  await until(() => activePath(ui) === name);
+  const current = ui.diff.byClass("ribbon-current")[0];
+  assert.equal(current.byClass("ribbon-status")[0].textContent, "Modified");
+  assert.match(current.byClass("ribbon-mode")[0].textContent, /100644.*100755/);
 });

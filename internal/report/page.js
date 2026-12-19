@@ -302,7 +302,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 // Internal shared file tree and comparison reader. The host supplies its file index and record source.
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, filesOpen = true, scroller = null, attachReview,
-  initialPosition, onCloseFiles, onFileChange,
+  initialPosition, continuous = filesOpen, onClosePanel, onFileChange,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -392,7 +392,7 @@ export function mountFiles(root, {
   previous.setAttribute("aria-keyshortcuts", "ArrowUp");
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
-  if (!onCloseFiles) bar.append(filesButton);
+  if (!onClosePanel) bar.append(filesButton);
   bar.append(file, formatNote, rendered, views, slot, steps);
   const area = element("section", "comparison");
   area.setAttribute("tabindex", "-1");
@@ -520,17 +520,21 @@ export function mountFiles(root, {
   // Split and Unified before the next frame. Keep the same file until then.
   function waitForLayout() {
     if (reflow) win.cancelAnimationFrame(reflow.frame);
-    else reflow = { anchor: drag?.anchor ?? handle?.anchor() };
+    else reflow = {
+      anchor: drag?.anchor ?? handle?.anchor(),
+      offset: browsing && !handle && !destination ? readingPosition().offset : undefined,
+    };
     reflow.frame = win.requestAnimationFrame(() => {
       reflow.frame = win.requestAnimationFrame(restoreReadingLine);
     });
   }
 
   function restoreReadingLine() {
-    const { anchor } = reflow;
+    const { anchor, offset } = reflow;
     measureHeader();
     compensate();
     if (anchor) handle.restore(anchor);
+    else if (offset !== undefined) restoreSectionOffset(offset);
     rememberChange();
     reflow = null;
     pin();
@@ -544,7 +548,7 @@ export function mountFiles(root, {
     const available = workspace.clientWidth || root.clientWidth;
     const stacked = stackedLayout(available);
     const preserve = browsing || handle;
-    if (preserve && workspaceWidth && !destination && (available !== workspaceWidth || browsing && stacked !== divider.hidden)) {
+    if (preserve && workspaceWidth && !destination && (available !== workspaceWidth || treeOpen && stacked !== divider.hidden)) {
       // The window already has its new width. Read the line with the old
       // wrapping and tree position before applying the new layout.
       workspace.style.width = workspaceWidth + "px";
@@ -552,8 +556,8 @@ export function mountFiles(root, {
       workspace.style.width = "";
     }
     workspaceWidth = available;
-    workspace.classList.toggle("ribbon-stacked", browsing && stacked);
-    divider.hidden = !browsing || stacked;
+    workspace.classList.toggle("ribbon-stacked", treeOpen && stacked);
+    divider.hidden = !treeOpen || stacked;
     if (divider.hidden) {
       endDrag();
       return;
@@ -639,7 +643,7 @@ export function mountFiles(root, {
   function showFile(info) {
     picker.value = String(info.ordinal);
     if (browsing) {
-      showLeaf(info.ordinal);
+      if (treeOpen) showLeaf(info.ordinal);
       return;
     }
     ordinal.replaceChildren(`${info.ordinal + 1} / ${files.length}`);
@@ -716,6 +720,7 @@ export function mountFiles(root, {
   const expanded = new Map();
   let sections = [];
   let browsing = false;
+  let treeOpen = false;
   let frame;
   let observer;
   let inset = 0;
@@ -727,7 +732,7 @@ export function mountFiles(root, {
     const height = header.getBoundingClientRect().height;
     workspace.style.setProperty("--ribbon-header-height", height + "px");
     const stacked = stackedLayout();
-    inset = height + (stacked ? tree.getBoundingClientRect().height : 0);
+    inset = height + (treeOpen && stacked ? tree.getBoundingClientRect().height : 0);
     workspace.style.setProperty("--ribbon-inset", inset + "px");
   }
 
@@ -905,9 +910,9 @@ export function mountFiles(root, {
 
   function updateWindow() {
     frame = undefined;
-    if (disposed || !browsing) return;
+    if (disposed || !browsing || reflow) return;
     compensate();
-    if (lastScroll !== scrollPosition() && !locked() && !reflow) {
+    if (lastScroll !== scrollPosition() && !locked()) {
       // A resize can round several section heights to fractional pixels.
       // Keep the current header until a sliver of the previous file is visible.
       const index = fileAt(inset + 0.5);
@@ -934,7 +939,23 @@ export function mountFiles(root, {
   }
 
   function toggleFiles() {
+    changeLayout(!browsing, !browsing);
+  }
+
+  function changeLayout(readContinuously, showTree, applyLayout) {
     if (locked()) return;
+    if (readContinuously === browsing) {
+      if (browsing) waitForLayout();
+      applyLayout?.();
+      setTreeOpen(showTree);
+      if (treeOpen) showLeaf(selected);
+      resizeReader();
+      if (browsing) {
+        measureHeader();
+        compensate();
+      }
+      return;
+    }
     const saved = readingPosition();
     const { anchor } = saved;
     const first = !browsing && !annotation?.highlighted && anchor && handle?.lineAt(anchor.side, 1)?.getBoundingClientRect();
@@ -943,7 +964,8 @@ export function mountFiles(root, {
     const start = !browsing && scrollPosition() <= 1;
     const fits = box?.height > 0 && box.bottom <= viewportTop() + viewportHeight() + 1;
     clearWindow();
-    setFilesOpen(!browsing);
+    applyLayout?.();
+    setReadingMode(readContinuously, showTree);
     selectFile(selected, false, null, { ...saved, atFirst, start: start && fits });
   }
 
@@ -959,14 +981,25 @@ export function mountFiles(root, {
     };
   }
 
-  function setFilesOpen(open) {
+  function restoreSectionOffset(offset) {
+    const height = sections[selected].getBoundingClientRect().height;
+    scrollBy(sectionTop(selected) - inset + Math.min(offset, Math.max(0, height - 2)));
+  }
+
+  function setTreeOpen(open) {
+    treeOpen = open;
+    filesButton.setAttribute("aria-expanded", String(treeOpen));
+    workspace.classList.toggle("ribbon-tree-open", treeOpen);
+    tree.hidden = !treeOpen;
+    if (treeOpen && !leaves.length) buildTree();
+  }
+
+  function setReadingMode(open, showTree) {
     browsing = open;
-    filesButton.setAttribute("aria-expanded", String(browsing));
+    setTreeOpen(showTree);
     workspace.classList.toggle("ribbon-browsing", browsing);
     file.hidden = picker.hidden = browsing;
-    tree.hidden = !browsing;
     if (browsing) {
-      if (!leaves.length) buildTree();
       sections = files.map((info) => {
         const node = element("section", "section");
         node.setAttribute("data-index", info.ordinal);
@@ -981,7 +1014,7 @@ export function mountFiles(root, {
         measureHeader();
         if (entries.some((entry) => entry.target === tree)) {
           const height = tree.getBoundingClientRect().height;
-          if (height !== treeHeight) scrollLeaf(leaves[selected].leaf);
+          if (treeOpen && height !== treeHeight) scrollLeaf(leaves[selected].leaf);
           treeHeight = height;
         }
         compensate();
@@ -1074,11 +1107,8 @@ export function mountFiles(root, {
         }
         if (target?.imageView) viewer?.setView?.(target.imageView);
         if (target?.offset && !entry.failed) {
-          if (browsing) {
-            const height = sections[selected].getBoundingClientRect().height;
-            const offset = Math.min(target.offset, Math.max(0, height - 2));
-            scrollBy(sectionTop(selected) - inset + offset);
-          } else scrollBy(target.offset - scrollPosition());
+          if (browsing) restoreSectionOffset(target.offset);
+          else scrollBy(target.offset - scrollPosition());
           lastScroll = scrollPosition();
           schedule();
         }
@@ -1130,7 +1160,7 @@ export function mountFiles(root, {
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
     if (browsing && event.key === "Escape" && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
-      if (onCloseFiles) onCloseFiles();
+      if (onClosePanel) onClosePanel();
       else {
         toggleFiles();
         filesButton.focus({ preventScroll: true });
@@ -1182,7 +1212,7 @@ export function mountFiles(root, {
   });
   header.append(bar);
 
-  if (!onCloseFiles) click(filesButton, toggleFiles);
+  if (!onClosePanel) click(filesButton, toggleFiles);
   listen(scroller ?? win, "scroll", schedule);
   function resizeReader() {
     if (disposed) return;
@@ -1256,7 +1286,7 @@ export function mountFiles(root, {
       pin();
     });
   }
-  setFilesOpen(filesOpen);
+  setReadingMode(continuous, filesOpen);
   wantedView = initialPosition?.view ?? wantedView;
   wantRendered = initialPosition?.rendered ?? wantRendered;
   const firstFile = initialPosition?.identity === undefined ? files[initialPosition?.ordinal ?? 0]
@@ -1283,8 +1313,8 @@ export function mountFiles(root, {
       return ready;
     },
     retry() { return retryFile(selected); },
-    showFiles(open) {
-      if (open !== browsing) toggleFiles();
+    showPanel(panel, applyLayout) {
+      changeLayout(!!panel, panel === "files", applyLayout);
     },
     dispose() {
       if (disposed) return;

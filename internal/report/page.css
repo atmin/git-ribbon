@@ -105,11 +105,12 @@ body { margin: 0; }
 .ribbon-header .ribbon-files[aria-expanded="true"] { color: var(--focus); border-color: currentColor; background: var(--paper); }
 .ribbon-browsing {
   display: grid;
-  grid-template-columns: var(--ribbon-tree-width, 225px) 0 minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   isolation: isolate;
   overflow-anchor: none;
 }
+.ribbon-browsing.ribbon-tree-open { grid-template-columns: var(--ribbon-tree-width, 225px) 0 minmax(0, 1fr); }
 .ribbon-tree {
   position: sticky;
   top: var(--ribbon-header-height);

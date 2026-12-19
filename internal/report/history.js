@@ -47,14 +47,12 @@ export function mountHistoryPage(doc, {
   }
 
   function select(range) {
-    if (compact.matches && sidebar === "commits") showSidebar(null);
     if (model.range?.first === range.first && model.range.last === range.last && !model.focus) return;
     model = { ...model, range, focus: null };
     compare();
   }
 
   function inspect(focus) {
-    if (compact.matches && sidebar === "commits") closeSidebar(commitsToggle);
     if (model.focus === focus) return;
     model = { ...model, focus };
     compare();
@@ -72,25 +70,20 @@ export function mountHistoryPage(doc, {
   });
   const loader = createHistoryLoader(get("diff"), {
     mount, scroller: get("diff-scroll"), request, onChange: showComparison,
-    onCloseFiles: () => closeSidebar(filesToggle),
+    onClosePanel: () => closeSidebar(sidebar === "files" ? filesToggle : commitsToggle),
   });
-
-  function coverComparison() {
-    get("comparison").inert = compact.matches && sidebar === "commits";
-  }
 
   function showSidebar(nextSidebar) {
     const commits = nextSidebar === "commits";
     const files = nextSidebar === "files";
-    // Capture the reader position before the outer grid changes its width.
-    loader.showFiles(files);
-    sidebar = nextSidebar;
-    get("sidebar").hidden = !commits;
-    get("layout").setAttribute("data-sidebar", sidebar ?? "closed");
-    coverComparison();
-    commitList.hidden = !commits;
-    commitsToggle.setAttribute("aria-expanded", commits);
-    filesToggle.setAttribute("aria-expanded", files);
+    loader.showPanel(nextSidebar, () => {
+      sidebar = nextSidebar;
+      get("sidebar").hidden = !commits;
+      get("layout").setAttribute("data-sidebar", sidebar ?? "closed");
+      commitList.hidden = !commits;
+      commitsToggle.setAttribute("aria-expanded", commits);
+      filesToggle.setAttribute("aria-expanded", files);
+    });
     if (!commits) {
       cancelCounts();
     } else {
@@ -273,11 +266,15 @@ export function mountHistoryPage(doc, {
     showCountRetry();
     void loadCounts();
   });
-  if (compact.addEventListener) listen(compact, "change", coverComparison);
   listen(get("history-app"), "keydown", (event) => {
-    if (event.defaultPrevented || event.key !== "Escape") return;
-    if (compact.matches && sidebar === "commits") closeSidebar(commitsToggle);
-    else if (sidebar === "files" && event.target === filesToggle) closeSidebar(filesToggle);
+    if (!sidebar || event.defaultPrevented || event.key !== "Escape") return;
+    const toggle = sidebar === "files" ? filesToggle : commitsToggle;
+    const target = event.target;
+    if (target === toggle || sidebar === "commits" && (get("sidebar").contains(target) || commitList.contains(target)) ||
+        get("diff-scroll").contains(target) && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
+      closeSidebar(toggle);
+      event.preventDefault();
+    }
   });
 
   showSidebar(sidebar);

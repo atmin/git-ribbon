@@ -36,6 +36,24 @@ function setup(t, overrides = {}) {
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
+test("a delayed index opens in the latest requested navigator", async (t) => {
+  const { loader, calls, panel } = setup(t);
+  const ready = loader.loadScope(scope("combined"));
+  loader.showPanel("files");
+  loader.showPanel("commits");
+  calls[0].resolve(index());
+  await turn();
+  calls[1].resolve(packed.Records[0]);
+  await ready;
+  assert.equal(panel.byClass("ribbon-section").length, 3);
+  assert.equal(panel.byClass("ribbon-tree")[0].hidden, true);
+  const active = panel.byClass("ribbon-current")[0];
+  loader.showPanel("files");
+  assert.equal(panel.byClass("ribbon-section")[0], active);
+  assert.equal(panel.byClass("ribbon-tree")[0].hidden, false);
+  assert.equal(calls.length, 2);
+});
+
 test("a comparison shares eviction recovery while neighboring requests settle independently", async () => {
   const calls = [];
   const comparison = createHistoryScope(scope("combined"), (route, args, signal) =>

@@ -78,6 +78,40 @@ test("the read-only Files mount follows a bounded viewport and releases distant 
   assert.equal(root.style["--ribbon-viewport-height"], "");
 });
 
+test("hiding the navigator leaves continuous section and fold state in place", async (t) => {
+  const { page, all, get } = await setup(t, [{ lines: 90 }, { lines: 90 }]);
+  const viewer = await page.ready;
+  const section = all("section")[0];
+  viewer.reveal("new", 40);
+  const folds = viewer.folds;
+  assert.ok(folds.some((fold) => fold.expanded));
+  page.showPanel("commits");
+  assert.equal(get("tree").hidden, true);
+  assert.equal(all("section")[0], section);
+  assert.equal(await page.ready, viewer);
+  assert.deepEqual(viewer.folds, folds);
+  page.showPanel("files");
+  assert.equal(get("tree").hidden, false);
+  assert.equal(await page.ready, viewer);
+});
+
+test("a narrower image section keeps the same file when changing navigators", async (t) => {
+  const { page, env, heights, selected } = await setup(t, [image, summary], {
+    inflate: async () => ({}),
+    mount: async () => ({ changes: 1, attach() {}, dispose() {} }),
+  });
+  heights[0] = 900;
+  env.win.scrollBy(0, 600);
+  env.flush();
+  assert.equal(page.position().offset, 600);
+  page.showPanel("commits", () => { heights[0] = 250; });
+  env.flush();
+  env.flush();
+  env.flush();
+  assert.equal(selected(), 0);
+  assert.equal(page.position().offset, 248);
+});
+
 // Place short sections one after another. Keep the viewport small enough to exercise eviction.
 async function setup(t, extra, images, options) {
   const env = fakeDom();
