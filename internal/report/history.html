@@ -27,33 +27,21 @@
   <div class="history-toolbar">
     <div class="history-controls" role="group" aria-label="Sidebar">
       <button id="show-commits" type="button" class="history-button" aria-controls="commit-list">Commits</button>
-      <button id="show-files" type="button" class="history-button" aria-controls="file-list">Files</button>
+      <button id="show-files" type="button" class="history-button" aria-controls="diff">Files</button>
     </div>
     <div class="history-controls" aria-label="Comparison">
       <button id="all-commits" type="button" class="history-button" disabled>All commits</button>
       <span id="scope-title" role="status"></span>
       <span id="net-counts"></span>
+      <button id="retry-file" type="button" class="history-button" hidden>Retry comparison</button>
     </div>
   </div>
   <div class="history-layout" id="layout">
-    <aside id="sidebar" class="history-sidebar" aria-label="Commits and files">
+    <aside id="sidebar" class="history-sidebar" aria-label="Commits">
       <div id="commit-list"></div>
       <button id="retry-counts" type="button" class="history-button" hidden>Retry commit totals</button>
-      <div id="file-list" role="group" aria-label="Changed files" hidden></div>
     </aside>
     <section id="comparison" class="history-comparison" aria-label="Diff">
-      <div class="history-file">
-        <div>
-          <h2 id="file-title"></h2>
-          <div id="file-meta" class="history-file-meta"></div>
-        </div>
-        <div class="history-controls" role="group" aria-label="Choose file">
-          <button id="previous-file" type="button" class="history-button" aria-label="Previous file" disabled>‹</button>
-          <button id="next-file" type="button" class="history-button" aria-label="Next file" disabled>›</button>
-          <button id="toggle-rendered" type="button" class="history-button" aria-pressed="false" hidden>Rendered</button>
-          <button id="retry-file" type="button" class="history-button" hidden>Retry comparison</button>
-        </div>
-      </div>
       <div id="diff-scroll" class="history-scroll" role="region" aria-label="File comparison" tabindex="0">
         <div id="diff"></div>
       </div>

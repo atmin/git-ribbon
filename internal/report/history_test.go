@@ -49,4 +49,14 @@ func TestHistoryAssets(t *testing.T) {
 			t.Errorf("history entry contains %q", bad)
 		}
 	}
+	loader := string(assets["internal/report/history-load.js"])
+	if !strings.Contains(loader, "mountFiles(container,") || !strings.Contains(loader, "fetchRecord: task.record") {
+		t.Error("history does not mount the shared Files reader with on-demand records")
+	}
+	html := string(assets[""])
+	for _, removed := range []string{`id="file-list"`, `id="previous-file"`, `id="next-file"`} {
+		if strings.Contains(html, removed) {
+			t.Errorf("history duplicates the reader control %s", removed)
+		}
+	}
 }

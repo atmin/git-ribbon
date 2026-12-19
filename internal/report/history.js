@@ -11,21 +11,6 @@ function localDay(unix) {
     .map((part) => String(part).padStart(2, "0")).join("-");
 }
 
-const fileStatuses = { A: "Added", C: "Copied", D: "Deleted", M: "Modified", R: "Renamed", T: "Type changed" };
-
-function fileMetadata(file) {
-  if (!file) return "";
-  const { status, oldMode, newMode } = file;
-  const modes = [oldMode, newMode].filter((mode) => mode && mode !== "000000");
-  const change = oldMode !== newMode ? modes.join(" to ") : "";
-  return [fileStatuses[status], change].filter(Boolean).join(" · ");
-}
-
-function fileLabel(file) {
-  if (!file) return "";
-  return file.oldName === file.newName ? file.newName : file.newName + " (was " + file.oldName + ")";
-}
-
 export function mountHistoryPage(doc, {
   request = readHistory, mount = mountViewer, mountTimeline: timelineMount = mountTimeline, mountCommitList: listMount = mountCommitList,
 } = {}) {
@@ -34,15 +19,11 @@ export function mountHistoryPage(doc, {
   const compact = win.matchMedia("(max-width: 760px)");
   const track = get("timeline");
   const commitList = get("commit-list");
-  const fileList = get("file-list");
   const commitsToggle = get("show-commits");
   const filesToggle = get("show-files");
   const all = get("all-commits");
-  const previousFile = get("previous-file");
-  const nextFile = get("next-file");
   const earlier = get("load-earlier");
   const retryFile = get("retry-file");
-  const rendered = get("toggle-rendered");
   const retryCounts = get("retry-counts");
   const notice = get("history-notice");
 
@@ -57,9 +38,6 @@ export function mountHistoryPage(doc, {
   let visibleIDs = [];
   const countState = new Map();
   const countRetries = new Set();
-  let activeFiles = [];
-  let fileButtons = [];
-  let ordinal = -1;
   let disposed = false;
 
   function listen(node, type, fn) {
@@ -68,14 +46,14 @@ export function mountHistoryPage(doc, {
   }
 
   function select(range) {
-    if (compact.matches && sidebar) showSidebar(null);
+    if (compact.matches && sidebar === "commits") showSidebar(null);
     if (model.range?.first === range.first && model.range.last === range.last && !model.focus) return;
     model = { ...model, range, focus: null };
     compare();
   }
 
   function inspect(focus) {
-    if (compact.matches) closeSidebar(commitsToggle);
+    if (compact.matches && sidebar === "commits") closeSidebar(commitsToggle);
     if (model.focus === focus) return;
     model = { ...model, focus };
     compare();
@@ -93,21 +71,23 @@ export function mountHistoryPage(doc, {
   });
   const loader = createHistoryLoader(get("diff"), {
     mount, scroller: get("diff-scroll"), request, onChange: showComparison,
+    onCloseFiles: () => closeSidebar(filesToggle),
   });
 
   function coverComparison() {
-    get("comparison").inert = compact.matches && sidebar !== null;
+    get("comparison").inert = compact.matches && sidebar === "commits";
   }
 
   function showSidebar(nextSidebar) {
+    const commits = nextSidebar === "commits";
+    const files = nextSidebar === "files";
+    // Capture the reader position before the outer grid changes its width.
+    loader.showFiles(files);
     sidebar = nextSidebar;
-    const commits = sidebar === "commits";
-    const files = sidebar === "files";
-    get("sidebar").hidden = !sidebar;
+    get("sidebar").hidden = !commits;
     get("layout").setAttribute("data-sidebar", sidebar ?? "closed");
     coverComparison();
     commitList.hidden = !commits;
-    fileList.hidden = !files;
     commitsToggle.setAttribute("aria-expanded", commits);
     filesToggle.setAttribute("aria-expanded", files);
     if (!commits) {
@@ -153,48 +133,9 @@ export function mountHistoryPage(doc, {
     updateSelection();
   }
 
-  function clearFileButtons() {
-    for (const { node, choose } of fileButtons) node.removeEventListener("click", choose);
-    fileList.replaceChildren();
-    fileButtons = [];
-  }
-
-  function showFiles(files) {
-    if (files === activeFiles) return;
-    clearFileButtons();
-    activeFiles = files;
-    for (const file of files) {
-      const node = doc.createElement("button");
-      node.setAttribute("type", "button");
-      node.setAttribute("class", "history-file-choice");
-      node.append(fileLabel(file));
-      const choose = () => {
-        if (compact.matches) closeSidebar(filesToggle);
-        void loader.selectFile(file.ordinal);
-      };
-      node.addEventListener("click", choose);
-      fileButtons.push({ node, choose });
-      fileList.append(node);
-    }
-    if (!files.length) fileList.append("No files to show.");
-  }
-
   function showComparison(state) {
-    showFiles(state.files);
-    ordinal = state.file?.ordinal ?? -1;
-    get("file-title").replaceChildren(fileLabel(state.file));
-    get("file-meta").replaceChildren(fileMetadata(state.file));
     filesToggle.replaceChildren(state.files.length ? "Files " + state.files.length : "Files");
-    previousFile.disabled = ordinal <= 0;
-    nextFile.disabled = ordinal < 0 || ordinal + 1 >= state.files.length;
-    retryFile.hidden = state.phase !== "error" || state.code === "parent";
-    rendered.hidden = state.rendered === undefined;
-    rendered.setAttribute("aria-pressed", state.rendered === true);
-    for (let i = 0; i < fileButtons.length; i++) {
-      const { node } = fileButtons[i];
-      if (i === ordinal) node.setAttribute("aria-current", "true");
-      else node.removeAttribute("aria-current");
-    }
+    retryFile.hidden = state.phase !== "error" || !!state.file || state.code === "parent";
     const totals = get("net-counts");
     totals.replaceChildren();
     if (validCount(state.counts?.additions) && validCount(state.counts?.removals)) {
@@ -307,13 +248,10 @@ export function mountHistoryPage(doc, {
   listen(all, "click", () => {
     if (!model.focus) return;
     select(model.range);
-    commitsToggle.focus({ preventScroll: true });
+    (sidebar === "files" ? filesToggle : commitsToggle).focus({ preventScroll: true });
   });
   listen(earlier, "click", () => void loadPage());
   listen(retryFile, "click", () => void loader.retry());
-  listen(rendered, "click", () => loader.toggleRendered());
-  listen(previousFile, "click", () => { if (!previousFile.disabled) void loader.selectFile(ordinal - 1); });
-  listen(nextFile, "click", () => { if (!nextFile.disabled) void loader.selectFile(ordinal + 1); });
   listen(retryCounts, "click", () => {
     for (const id of failedCounts()) {
       countState.delete(id);
@@ -324,9 +262,9 @@ export function mountHistoryPage(doc, {
   });
   if (compact.addEventListener) listen(compact, "change", coverComparison);
   listen(get("history-app"), "keydown", (event) => {
-    if (event.key === "Escape" && compact.matches && sidebar) {
-      closeSidebar(sidebar === "commits" ? commitsToggle : filesToggle);
-    }
+    if (event.defaultPrevented || event.key !== "Escape") return;
+    if (compact.matches && sidebar === "commits") closeSidebar(commitsToggle);
+    else if (sidebar === "files" && event.target === filesToggle) closeSidebar(filesToggle);
   });
 
   showSidebar(sidebar);
@@ -340,7 +278,6 @@ export function mountHistoryPage(doc, {
       pageTask = undefined;
       cancelCounts();
       for (const remove of listeners) remove();
-      clearFileButtons();
       loader.dispose();
       timeline.dispose();
       list.dispose();

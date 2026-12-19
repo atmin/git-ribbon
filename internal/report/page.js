@@ -194,7 +194,9 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate 
       if (task.signal.aborted) return null;
       clear();
       const noGzip = error instanceof GzipUnavailable || error?.gzipUnavailable;
-      message(noGzip ? error.message : `The ${info.kind === "image" ? "preview" : "comparison"} for this file is missing or damaged.`, "alert", ...known);
+      const detail = fetchRecord && (error?.code === "file-unavailable" ? "The file is unavailable in the refreshed comparison."
+        : error?.code === "stale" ? "This comparison expired. Retry the file." : "");
+      message(noGzip ? error.message : detail || `The ${info.kind === "image" ? "preview" : "comparison"} for this file is missing or damaged.`, "alert", ...known);
       return null;
     } finally {
       if (pending === task) pending = null;
@@ -300,7 +302,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 // Internal shared file tree and comparison reader. The host supplies its file index and record source.
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, filesOpen = true, scroller = null, attachReview,
-  initialPosition,
+  initialPosition, onCloseFiles, onFileChange,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -390,7 +392,8 @@ export function mountFiles(root, {
   previous.setAttribute("aria-keyshortcuts", "ArrowUp");
   next.setAttribute("aria-keyshortcuts", "ArrowDown");
   steps.append(counter, previous, next);
-  bar.append(filesButton, file, formatNote, rendered, views, slot, steps);
+  if (!onCloseFiles) bar.append(filesButton);
+  bar.append(file, formatNote, rendered, views, slot, steps);
   const area = element("section", "comparison");
   area.setAttribute("tabindex", "-1");
   area.setAttribute("aria-label", "File comparison");
@@ -540,7 +543,7 @@ export function mountFiles(root, {
   function sizeTree(width) {
     const available = workspace.clientWidth || root.clientWidth;
     const stacked = stackedLayout(available);
-    const preserve = browsing || (handle && live.get(selected)?.markdown);
+    const preserve = browsing || handle;
     if (preserve && workspaceWidth && !destination && (available !== workspaceWidth || browsing && stacked !== divider.hidden)) {
       // The window already has its new width. Read the line with the old
       // wrapping and tree position before applying the new layout.
@@ -854,6 +857,11 @@ export function mountFiles(root, {
       entry.loaded = true;
       entry.viewer = viewer;
       entry.failed = !viewer && info.kind !== "summary";
+      if (entry.failed && fetchRecord) {
+        const retry = element("button", "retry-file", "Retry file");
+        retry.setAttribute("type", "button");
+        body.append(retry);
+      }
       entry.text = info.kind === "image" ? null : viewer;
       if (entry.slot) entry.slot.hidden = !entry.slot.children.length;
       if (entry.text) {
@@ -940,12 +948,14 @@ export function mountFiles(root, {
   }
 
   function readingPosition() {
-    const anchor = reflow?.anchor ?? handle?.anchor() ?? destination?.anchor;
-    const offset = destination?.offset ?? (browsing ? Math.max(0, inset - sectionTop(selected)) : scrollPosition());
-    const imageView = files[selected].kind === "image" ? live.get(selected)?.viewer?.view ?? destination?.imageView : undefined;
+    const entry = live.get(selected);
+    const saved = destination ?? entry?.restoreTarget;
+    const anchor = reflow?.anchor ?? handle?.anchor() ?? saved?.anchor;
+    const offset = saved?.offset ?? (browsing ? Math.max(0, inset - sectionTop(selected)) : scrollPosition());
+    const imageView = files[selected].kind === "image" ? entry?.viewer?.view ?? saved?.imageView : undefined;
     return {
       ordinal: selected, identity: fileIdentity(files[selected]), anchor, offset,
-      change: active, view: wantedView, rendered: wantRendered, imageView,
+      change: active >= 0 ? active : saved?.change ?? active, view: wantedView, rendered: wantRendered, imageView,
     };
   }
 
@@ -1043,6 +1053,7 @@ export function mountFiles(root, {
       handle = entry.text;
       const complete = afterRead;
       afterRead = null;
+      if (entry.failed && target) entry.restoreTarget = target;
       destination = null;
       if (handle) {
         if (target) {
@@ -1073,8 +1084,10 @@ export function mountFiles(root, {
         }
       }
       complete?.(viewer);
+      onFileChange?.(info, entry.failed ? "error" : "ready");
       return viewer;
     });
+    onFileChange?.(info, "loading-file");
   }
 
   function selectFile(index, backwards = false, complete = null, target = null) {
@@ -1117,12 +1130,15 @@ export function mountFiles(root, {
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
     if (browsing && event.key === "Escape" && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
-      toggleFiles();
-      filesButton.focus({ preventScroll: true });
+      if (onCloseFiles) onCloseFiles();
+      else {
+        toggleFiles();
+        filesButton.focus({ preventScroll: true });
+      }
       event.preventDefault();
       return;
     }
-    if (target !== area && (scroller || target !== doc && target !== doc.body && target !== doc.documentElement)) return;
+    if (target !== area && target !== scroller && (scroller || target !== doc && target !== doc.body && target !== doc.documentElement)) return;
     const selection = doc.getSelection();
     if (target?.isContentEditable || (selection && !selection.isCollapsed)) return;
     switch (event.key) {
@@ -1166,7 +1182,7 @@ export function mountFiles(root, {
   });
   header.append(bar);
 
-  click(filesButton, toggleFiles);
+  if (!onCloseFiles) click(filesButton, toggleFiles);
   listen(scroller ?? win, "scroll", schedule);
   function resizeReader() {
     if (disposed) return;
@@ -1203,6 +1219,15 @@ export function mountFiles(root, {
   listen(area, "focusin", imageControl);
   listen(area, "pointerdown", imageControl);
   listen(area, "click", imageControl);
+  if (fetchRecord) {
+    listen(area, "click", (event) => {
+      if (!event.target.closest(".ribbon-retry-file")) return;
+      const section = event.target.closest(".ribbon-section");
+      const index = section ? Number(section.getAttribute("data-index")) : selected;
+      area.focus({ preventScroll: true });
+      retryFile(index);
+    });
+  }
   let pointer = false;
   listen(picker, "pointerdown", () => { pointer = true; });
   listen(picker, "keydown", () => { pointer = false; });
@@ -1211,7 +1236,7 @@ export function mountFiles(root, {
     if (pointer) area.focus({ preventScroll: true });
     pointer = false;
   });
-  listen(scroller ? root : doc, "keydown", keydown);
+  listen(scroller ?? doc, "keydown", keydown);
   // Keep the focus a slider received directly or from a button being disabled.
   function focusAfterImageClick(event) {
     if (event.target.type === "range" || doc.activeElement?.type === "range") return;
@@ -1237,18 +1262,29 @@ export function mountFiles(root, {
   const firstFile = initialPosition?.identity === undefined ? files[initialPosition?.ordinal ?? 0]
     : files.find((info) => fileIdentity(info) === initialPosition.identity);
   selectFile(firstFile?.ordinal ?? 0, false, null, firstFile ? initialPosition ?? null : null);
+
+  function retryFile(index) {
+    const entry = live.get(index);
+    if (!entry?.failed) return ready;
+    const target = index === selected && readingPosition();
+    release(entry);
+    if (!target) return load(index).ready;
+    follow(selected, target);
+    return ready;
+  }
+
   return {
     get ready() {
       return ready;
     },
     position: readingPosition,
-    retry() {
-      const entry = live.get(selected);
-      if (!entry?.failed) return ready;
-      const target = readingPosition();
-      release(entry);
-      follow(selected, target);
+    select(ordinal) {
+      selectFile(ordinal);
       return ready;
+    },
+    retry() { return retryFile(selected); },
+    showFiles(open) {
+      if (open !== browsing) toggleFiles();
     },
     dispose() {
       if (disposed) return;

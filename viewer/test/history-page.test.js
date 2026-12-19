@@ -19,12 +19,12 @@ function setup(t, overrides = {}) {
   const env = fakeDom();
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
-    "history-app", "comparison", "timeline", "commit-list", "file-list", "sidebar", "layout", "show-commits", "show-files", "all-commits", "extent",
-    "pinned-tip", "history-notice", "load-earlier", "retry-counts", "scope-title", "net-counts", "file-title",
-    "file-meta", "previous-file", "next-file", "diff-scroll", "diff", "retry-file", "toggle-rendered",
+    "history-app", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits", "extent",
+    "pinned-tip", "history-notice", "load-earlier", "retry-counts", "scope-title", "net-counts",
+    "diff-scroll", "diff", "retry-file",
   ];
   const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
-  ui["diff-scroll"].scrollTop = 0;
+  Object.assign(ui["diff-scroll"], { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
   ui["diff-scroll"].append(ui.diff);
   env.doc.getElementById = (id) => ui[id];
   const calls = [];
@@ -54,6 +54,12 @@ function setup(t, overrides = {}) {
   return { ui, env, page, calls, select: (range) => selectRange(range), visible: (ids) => visible(ids) };
 }
 
+function chooseFile(ui, ordinal) {
+  const picker = ui.diff.byClass("ribbon-picker")[0];
+  picker.value = String(ordinal);
+  picker.fire("change");
+}
+
 async function until(condition) {
   for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 3));
@@ -73,13 +79,13 @@ test("range and row selections restore the same file and line after successive i
     },
   });
   await page.ready;
-  await until(() => ui["file-title"].textContent === "café.txt");
+  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === "café.txt");
   select({ first: "c2", last: "c4" });
-  await until(() => ui["file-title"].textContent === "café.txt");
+  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === "café.txt");
   assert.equal(ui["commit-list"].byClass("gr-commit-row").length, 3);
   assert.equal(ui["commit-list"].byTag("tag").length, 0);
   ui["show-files"].click();
-  ui["file-list"].byTag("button")[2].click();
+  ui.diff.byClass("ribbon-leaf")[2].click();
   await until(() => ui.diff.textContent.includes("now"));
   ui["show-commits"].click();
   ui["commit-list"].byTag("button")[0].click();
@@ -88,8 +94,8 @@ test("range and row selections restore the same file and line after successive i
   await until(() => ui.diff.textContent.includes("new 世界"));
   ui["all-commits"].click();
   await until(() => ui.diff.textContent.includes("now"));
-  assert.deepEqual(restores, [anchor]);
-  assert.equal(ui["file-title"].textContent, "long.txt");
+  assert.deepEqual(restores.slice(-1), [anchor]);
+  assert.equal(ui.diff.byClass("ribbon-path")[0].getAttribute("title"), "long.txt");
   assert.equal(ui["show-commits"].focused, 1);
   assert.deepEqual(calls.filter(({ route }) => route === "comparison").map(({ args }) => args), [
     { first: "c4", last: "c4" }, { first: "c2", last: "c4" }, { first: "c2", last: "c2" },
@@ -138,7 +144,7 @@ test("visible count requests settle even when a row has no totals", async (t) =>
   assert.equal(ui["retry-counts"].hidden, true);
 });
 
-test("compact selection closes the sidebar and keeps empty changes and unavailable parents readable", async (t) => {
+test("compact selection preserves Files and only the Commits overlay makes the diff inert", async (t) => {
   const { page, ui, select } = setup(t, {
     compact: true,
     comparison: (args) => {
@@ -150,21 +156,98 @@ test("compact selection closes the sidebar and keeps empty changes and unavailab
   await until(() => ui.diff.textContent.includes("No changes"));
   assert.equal(ui.sidebar.hidden, true);
   ui["show-files"].click();
-  assert.equal(ui.sidebar.hidden, false);
-  assert.equal(ui.comparison.inert, true);
-  ui["history-app"].fire("keydown", { key: "Escape", target: ui["show-files"] });
   assert.equal(ui.sidebar.hidden, true);
   assert.equal(ui.comparison.inert, false);
-  ui["show-files"].click();
   select({ first: "c2", last: "c4" });
+  assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
   assert.equal(ui.sidebar.hidden, true);
   ui["show-commits"].click();
   assert.equal(ui.sidebar.hidden, false);
+  assert.equal(ui.comparison.inert, true);
   ui["commit-list"].byTag("button")[0].click();
   await until(() => ui.diff.textContent.includes("first parent is unavailable"));
   assert.equal(ui.sidebar.hidden, true);
   assert.equal(ui["show-commits"].focused, 1);
   assert.equal(ui["commit-list"].byTag("button").length, 3);
+});
+
+test("history Files uses the shared tree, reader and divider without reloading the index on tab switches", async (t) => {
+  const names = ["docs/nested/first.txt", "docs/nested/second.txt", "src/third.txt"];
+  const files = names.map((name, ordinal) => ({
+    ordinal, oldName: name, newName: name, status: "M", oldMode: "100644", newMode: "100644", kind: "full", changes: 1,
+  }));
+  const index = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files })).toString("base64");
+  const { page, ui, calls, env, select } = setup(t, {
+    comparison: () => ({ key: "test", index, empty: false }),
+    file: ({ ordinal }) => {
+      const name = names[ordinal];
+      return gzipSync(JSON.stringify({ oldName: name, newName: name, original: "one\ntwo\nthree\n", edits: [[1, 1, "edit " + ordinal + "\n"]] })).toString("base64");
+    },
+  });
+  await page.ready;
+  await until(() => ui.diff.textContent.includes("edit 0"));
+  const scroller = ui["diff-scroll"];
+  Object.assign(scroller, { clientHeight: 300, clientTop: 0, scrollHeight: 1100 });
+  env.doc.rectOf = (node) => {
+    const section = node.getAttribute("data-index");
+    const top = section === null ? 90 : 130 + Number(section) * 220 - scroller.scrollTop;
+    const height = node === scroller ? 300 : node.hasClass("ribbon-header") ? 40 : section === null ? 0 : 220;
+    return { top, bottom: top + height, width: 900, height };
+  };
+  ui.diff.clientWidth = 900;
+  ui["show-files"].click();
+  const tree = ui.diff.byClass("ribbon-tree")[0];
+  const leaves = tree.byClass("ribbon-leaf");
+  assert.equal(leaves.length, 3);
+  assert.equal(tree.byClass("ribbon-folder").length, 2);
+  assert.equal(ui.comparison.inert, false);
+  leaves[1].click();
+  await until(() => ui.diff.textContent.includes("edit 1"));
+  assert.equal(leaves[1].getAttribute("aria-current"), "true");
+  assert.equal(scroller.scrollTop, 220);
+  assert.equal(scroller.fire("keydown", { key: "ArrowRight" }).defaultPrevented, true);
+  assert.equal(leaves[2].getAttribute("aria-current"), "true");
+  assert.equal(scroller.fire("keydown", { key: "ArrowLeft" }).defaultPrevented, true);
+  assert.equal(leaves[1].getAttribute("aria-current"), "true");
+  const otherFolder = tree.byClass("ribbon-folder")[1];
+  otherFolder.click();
+  assert.equal(otherFolder.getAttribute("aria-expanded"), "false");
+  scroller.scrollTop = 448;
+  scroller.fire("scroll");
+  env.flush();
+  assert.equal(leaves[2].getAttribute("aria-current"), "true");
+  assert.equal(otherFolder.getAttribute("aria-expanded"), "true");
+  const divider = ui.diff.byClass("ribbon-divider")[0];
+  const width = Number(divider.getAttribute("aria-valuenow"));
+  divider.fire("keydown", { key: "ArrowRight" });
+  assert.equal(Number(divider.getAttribute("aria-valuenow")), width + 8);
+  ui["show-commits"].click();
+  assert.equal(tree.hidden, true);
+  ui["show-files"].click();
+  assert.equal(tree.hidden, false);
+  assert.equal(leaves[2].getAttribute("aria-current"), "true");
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+  select({ first: "c2", last: "c4" });
+  await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
+  assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
+  ui.diff.byClass("ribbon-leaf")[2].click();
+  await until(() => ui.diff.textContent.includes("edit 2"));
+  ui["show-commits"].click();
+  ui["commit-list"].byTag("button")[0].click();
+  await until(() => ui.diff.textContent.includes("edit 0"));
+  ui["show-files"].click();
+  assert.equal(ui.diff.byClass("ribbon-leaf")[0].getAttribute("aria-current"), "true");
+  ui.diff.clientWidth = 390;
+  env.resize(scroller, 390);
+  env.flush();
+  assert.equal(ui.diff.byClass("ribbon-divider")[0].hidden, true);
+  ui["all-commits"].click();
+  await until(() => ui.diff.byClass("ribbon-leaf")[2]?.getAttribute("aria-current") === "true");
+  assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
+  assert.equal(ui.diff.byClass("ribbon-comments").length, 0);
+  page.dispose();
+  assert.equal(ui.diff.children.length, 0);
+  assert.equal(scroller.listenerCount(), 0);
 });
 
 test("failed totals wait for explicit retry and closing the sidebar cancels pending work", async (t) => {
@@ -198,16 +281,15 @@ test("inspecting a one-commit range keeps its combined file separate", async (t)
   const { page, ui } = setup(t);
   await page.ready;
   await until(() => ui.diff.textContent.includes("new 世界"));
-  ui["next-file"].click();
-  await until(() => ui["file-title"].textContent === "a.bin");
+  chooseFile(ui, 1);
+  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === "a.bin");
   ui["commit-list"].byTag("button")[0].click();
   await until(() => ui.diff.textContent.includes("new 世界"));
-  ui["next-file"].click();
-  ui["next-file"].click();
+  chooseFile(ui, 2);
   await until(() => ui.diff.textContent.includes("now"));
   ui["all-commits"].click();
   await until(() => ui.diff.textContent.includes("binary content"));
-  assert.equal(ui["file-title"].textContent, "a.bin");
+  assert.equal(ui.diff.byClass("ribbon-path")[0].getAttribute("title"), "a.bin");
 });
 
 test("the read-only page can switch Markdown between rendered and source views", async (t) => {
@@ -220,13 +302,14 @@ test("the read-only page can switch Markdown between rendered and source views",
     file: () => record.toString("base64"),
   });
   await page.ready;
-  await until(() => !ui["toggle-rendered"].hidden);
-  assert.equal(ui["toggle-rendered"].getAttribute("aria-pressed"), "true");
-  ui["toggle-rendered"].click();
-  assert.equal(ui["toggle-rendered"].getAttribute("aria-pressed"), "false");
+  const rendered = () => ui.diff.byClass("ribbon-rendered")[0];
+  await until(() => rendered()?.getAttribute("aria-pressed") === "true" && !rendered().disabled);
+  assert.equal(rendered().getAttribute("aria-pressed"), "true");
+  rendered().click();
+  assert.equal(rendered().getAttribute("aria-pressed"), "false");
   assert.match(ui.diff.textContent, /## New/);
-  ui["toggle-rendered"].click();
-  assert.equal(ui["toggle-rendered"].getAttribute("aria-pressed"), "true");
+  rendered().click();
+  assert.equal(rendered().getAttribute("aria-pressed"), "true");
   assert.doesNotMatch(ui.diff.textContent, /## New/);
 });
 
@@ -237,6 +320,7 @@ test("the selected file shows its status and both modes for a mode change", asyn
   const index = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files })).toString("base64");
   const { page, ui } = setup(t, { comparison: () => ({ key: "key", index, empty: false }) });
   await page.ready;
-  await until(() => ui["file-title"].textContent === name);
-  assert.equal(ui["file-meta"].textContent, "Modified · 100644 to 100755");
+  await until(() => ui.diff.byClass("ribbon-path")[0]?.getAttribute("title") === name);
+  assert.equal(ui.diff.byClass("ribbon-status")[0].textContent, "Modified");
+  assert.match(ui.diff.byClass("ribbon-mode")[0].textContent, /100644.*100755/);
 });

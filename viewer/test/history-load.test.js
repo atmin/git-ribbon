@@ -16,7 +16,7 @@ const failure = (code) => Object.assign(new Error("Request failed: " + code), { 
 function setup(t, overrides = {}) {
   const env = fakeDom();
   const panel = env.container(600);
-  const scroller = Object.assign(env.container(600), { scrollTop: 0 });
+  const scroller = Object.assign(env.container(600), { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
   scroller.append(panel);
   const calls = [];
   const states = [];
@@ -86,6 +86,7 @@ test("scope and file changes abort older work and prevent stale failures", async
   assert.deepEqual(calls[2].args, { key: "b", ordinal: 0 });
   const switchFile = loader.selectFile(2);
   assert.equal(calls[2].signal.aborted, true);
+  await turn();
   calls[3].resolve(packed.Records[2]);
   await switchFile;
   calls[2].reject(failure("stale"));
@@ -96,7 +97,7 @@ test("scope and file changes abort older work and prevent stale failures", async
   assert.equal(states.at(-1).phase, "ready");
   await loader.selectFile(1);
   assert.equal(calls.length, 4);
-  assert.equal(panel.textContent, "binary content");
+  assert.equal(panel.byClass("ribbon-comparison")[0].textContent, "binary content");
 });
 
 test("disposal aborts a pending inflation and discards its result", async (t) => {
@@ -132,6 +133,7 @@ test("empty, damaged and unavailable comparisons stay recoverable", async (t) =>
   assert.equal(states.at(-1).phase, "error");
   assert.match(panel.textContent, /damaged/i);
   const retry = loader.retry();
+  await turn();
   calls[3].resolve(packed.Records[0]);
   await retry;
   assert.match(panel.textContent, /new 世界/);
@@ -149,6 +151,7 @@ test("eviction refreshes once and rematches the file across changed ordinals", a
   calls[1].resolve(packed.Records[0]);
   await initial;
   const load = loader.selectFile(2);
+  await turn();
   calls[2].reject(failure("stale"));
   await turn();
   const parsed = decodeIndex(packed.Index);
@@ -159,7 +162,8 @@ test("eviction refreshes once and rematches the file across changed ordinals", a
   calls[4].resolve(packed.Records[2]);
   await load;
   assert.match(panel.textContent, /now/);
-  const again = loader.selectFile(1);
+  const again = loader.selectFile(0);
+  await turn();
   calls[5].reject(failure("stale"));
   await turn();
   calls[6].resolve(index("another"));
@@ -167,7 +171,7 @@ test("eviction refreshes once and rematches the file across changed ordinals", a
   calls[7].reject(failure("stale"));
   await again;
   assert.equal(calls.length, 8);
-  assert.match(panel.textContent, /stale/i);
+  assert.match(panel.textContent, /expired/i);
 });
 
 test("image records read on demand and a return restores their panel offset", async (t) => {
@@ -187,7 +191,7 @@ test("image records read on demand and a return restores their panel offset", as
   await turn();
   calls[1].resolve(pictures.Records[0]);
   await a;
-  assert.equal(panel.textContent, "pic.png");
+  assert.equal(panel.byClass("ribbon-comparison")[0].textContent, "pic.png");
   scroller.scrollTop = 73;
   const b = loader.loadScope(scope("other"));
   calls[2].resolve({ key: "empty", empty: true });
@@ -215,7 +219,7 @@ test("history requests send the same-origin header for indexes and records", asy
   assert.equal(result, "record");
 });
 
-test("returning to a text comparison restores its anchor and selected file", async (t) => {
+test("returning to a text comparison restores its anchor and selected file after a record retry", async (t) => {
   const anchors = [];
   const position = { side: "new", line: 700, offset: 13 };
   const { loader, calls, states } = setup(t, {
@@ -226,6 +230,7 @@ test("returning to a text comparison restores its anchor and selected file", asy
       return {
         changes: 1,
         anchor: () => position,
+        folds: [], setView() {}, goTo() {},
         restore(anchor) { anchors.push(anchor); return true; },
         dispose() {},
       };
@@ -235,6 +240,7 @@ test("returning to a text comparison restores its anchor and selected file", asy
   calls[0].resolve(index("one"));
   await turn();
   const select = loader.selectFile(2);
+  await turn();
   calls[2].resolve(packed.Records[2]);
   await select;
   calls[1].resolve(packed.Records[0]);
@@ -247,8 +253,15 @@ test("returning to a text comparison restores its anchor and selected file", asy
   calls[4].resolve(index("three"));
   await turn();
   assert.deepEqual(calls[5].args, { key: "three", ordinal: 2 });
-  calls[5].resolve(packed.Records[2]);
+  calls[5].resolve("damaged");
   await back;
+  assert.equal(states.at(-1).phase, "error");
+  assert.deepEqual(anchors, []);
+  const retry = loader.retry();
+  await turn();
+  assert.deepEqual(calls[6].args, { key: "three", ordinal: 2 });
+  calls[6].resolve(packed.Records[2]);
+  await retry;
   assert.deepEqual(anchors, [position]);
 });
 
@@ -261,11 +274,13 @@ test("retry refreshes a stale index and keeps the requested file if it reappears
   await a;
 
   const select = loader.selectFile(2);
+  await turn();
   calls[2].reject(failure("stale"));
   await turn();
   calls[3].reject(failure("failed"));
   await select;
   const retry = loader.retry();
+  await turn();
   assert.equal(calls[4].route, "comparison");
   const parsed = decodeIndex(packed.Index);
   calls[4].resolve({
@@ -277,6 +292,7 @@ test("retry refreshes a stale index and keeps the requested file if it reappears
   assert.match(panel.textContent, /unavailable/i);
   assert.equal(calls.length, 5);
   const back = loader.retry();
+  await turn();
   calls[5].resolve(index("restored"));
   await turn();
   assert.deepEqual(calls[6].args, { key: "restored", ordinal: 2 });
@@ -313,13 +329,18 @@ test("repeated returns keep the old-pane reading position inside a long deletion
   const encoded = Buffer.from(JSON.stringify({ scope: { title: "Test" }, files })).toString("base64");
   let viewer;
   const loader = createHistoryLoader(panel, {
-    scroller, mount: (...args) => (viewer = mount(...args)), inflate: async () => record,
+    scroller,
+    mount(area, data, options) {
+      area.clientWidth = 1000;
+      return (viewer = mount(area, data, options));
+    },
+    inflate: async () => record,
     request: async (route, params) => route === "file" ? "mock" : { key: "1", index: encoded, empty: params.first === "empty" },
   });
   t.after(() => { loader.dispose(); env.restore(); });
   await loader.loadScope(scope("combined"));
   env.flush();
-  scroller.scrollBy(0, 1800);
+  scroller.scrollBy(0, 1800 - scroller.scrollTop);
   env.flush();
   const anchor = viewer.anchor();
   assert.equal(anchor.side, "old");
