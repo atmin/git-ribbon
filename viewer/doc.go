@@ -76,6 +76,11 @@
 // Commit dots include the entry label in accessible names and hover details.
 // Day and month cells expose period dates and counts.
 //
+// Optionally pass onEarlier and set model.canLoadEarlier when an earlier page
+// is available. The timeline calls onEarlier when the reader approaches the
+// loaded start or uses the earlier arrow there. The host loads the page,
+// coalesces pending requests and prepends entries with update(model).
+//
 // onSelect receives an inclusive range. onInspect receives an ID.
 // onVisible receives the IDs visible in the list's scroll area.
 // Give the list a bounded container height to scroll independently.

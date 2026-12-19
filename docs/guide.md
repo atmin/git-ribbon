@@ -53,7 +53,8 @@ Run `git ribbon --history` from the repository. Add a commit ID, tag or branch n
 Git Ribbon resolves the tip once, prints a private loopback URL and opens it in your browser. Press Ctrl+C to stop the session.
 
 The timeline walks the tip’s first parents. A merge occupies one slot and includes its changes against its first parent.
-The browser starts with up to 100 commits. Choose **Load earlier** for another page. The loaded count covers the pages you have opened.
+The browser starts with up to 100 commits. Scroll left or use the earlier arrow to load more history.
+Loading earlier commits keeps your selection and comparison. If a request fails, choose **Retry earlier commits**.
 A range starting at a root commit compares against the empty tree.
 A range starting at a commit whose first parent is unavailable cannot be compared. Choose a later first commit.
 
@@ -66,11 +67,11 @@ The toolbar totals describe that net change. Individual totals load as rows come
 Choose a row in **Commits** to inspect its own changes, even when the combined diff is empty.
 **All N commits** restores the combined diff, its file and your reading position.
 
-Open **Files** to use the same tree and continuous comparison as an ordinary review. The highlighted path follows your scroll. Pick a path to jump to its changes or summary.
-The tree stacks above the diff on narrow screens. On wider layouts, drag or use the keyboard to resize its divider.
-Close **Files** to read the current file at full width. Reopen **Files** to continue at the same line.
-On narrow screens, **Commits** opens over the diff. Select a commit or press Escape to close the overlay.
-The same controls work in the combined comparison and during inspection.
+Open **Commits** or **Files** to scroll across the changed files in the range or the commit you are inspecting.
+Switch panels to keep reading the same file at the same line. The sticky file row shows the picker, file details and change controls.
+In **Files**, the highlighted path follows your scroll. Choose a path to jump to its changes or summary.
+On narrow screens the open panel stacks above the diff. On wider screens, use the divider to resize **Files**.
+Close the open panel to read just the current file. Reopen either panel to continue scrolling across files.
 
 The history browser is read-only. To leave comments and copy a Markdown review, open a regular HTML review using one of the commands above.
 
