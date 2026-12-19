@@ -69,19 +69,11 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	if err := r.Check(ctx); err != nil {
-		return Scope{}, err
-	}
-	out, err := r.Output(ctx, nil, "rev-parse", "--show-toplevel")
+	s, err := openRepository(ctx, r)
 	if err != nil {
-		var ge *GitError
-		if errors.As(err, &ge) {
-			return Scope{}, fmt.Errorf("%w: %w", ErrRepository, err)
-		}
 		return Scope{}, err
 	}
-	root := strings.TrimSuffix(string(out), "\n")
-	s := Scope{Form: form, Root: root, Runner: Runner{Git: r.Git, Dir: root}}
+	s.Form = form
 
 	switch form {
 	case Working, Staged:
@@ -126,6 +118,22 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 		}
 	}
 	return s, nil
+}
+
+func openRepository(ctx context.Context, r Runner) (Scope, error) {
+	if err := r.Check(ctx); err != nil {
+		return Scope{}, err
+	}
+	out, err := r.Output(ctx, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) {
+			return Scope{}, fmt.Errorf("%w: %w", ErrRepository, err)
+		}
+		return Scope{}, err
+	}
+	root := strings.TrimSuffix(string(out), "\n")
+	return Scope{Root: root, Runner: Runner{Git: r.Git, Dir: root}}, nil
 }
 
 // parseArgs accepts only the four documented forms.
@@ -216,36 +224,15 @@ const maxHeaderLine = 4096
 // so a shallow boundary is an error and not a root. A commit with no parent
 // line compares with the empty tree.
 func (s *Scope) readCommit(ctx context.Context) error {
-	cmd := s.Runner.Command(ctx, "cat-file", "commit", s.Right)
-	stderr := &limitedBuffer{max: maxStderr}
-	cmd.Stderr = stderr
-	pipe, err := cmd.StdoutPipe()
+	commit, err := readCommitObject(ctx, s.Runner, s.Right)
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	parent, subject, perr := scanCommit(bufio.NewReaderSize(pipe, maxHeaderLine))
-	_, _ = io.Copy(io.Discard, pipe)
-	if err := cmd.Wait(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return &GitError{Args: cmd.Args[1:], ExitCode: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
-		}
-		return err
-	}
-	if perr != nil {
-		return perr
-	}
-	s.Subject = strings.ToValidUTF8(subject, "�")
-	if parent == "" {
+	s.Subject = strings.ToValidUTF8(commit.subject, "�")
+	if commit.parent == "" {
 		return s.setEmptyLeft(ctx)
 	}
-	id, err := s.commitID(ctx, parent)
+	id, err := s.commitID(ctx, commit.parent)
 	if err != nil {
 		return fmt.Errorf("parent of %s is unavailable (shallow history?): %w", s.Right[:7], err)
 	}
@@ -253,24 +240,55 @@ func (s *Scope) readCommit(ctx context.Context) error {
 	return nil
 }
 
-// scanCommit returns the first parent ID and the first message line.
-func scanCommit(r *bufio.Reader) (parent, subject string, err error) {
-	inBody := false
+type commitObject struct {
+	parent, subject string
+}
+
+func readCommitObject(ctx context.Context, runner Runner, id string) (commitObject, error) {
+	cmd := runner.Command(ctx, "cat-file", "commit", id)
+	stderr := &limitedBuffer{max: maxStderr}
+	cmd.Stderr = stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return commitObject{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return commitObject{}, err
+	}
+	object, parseErr := scanCommit(bufio.NewReaderSize(pipe, maxHeaderLine))
+	_, _ = io.Copy(io.Discard, pipe)
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return commitObject{}, ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return commitObject{}, &GitError{Args: cmd.Args[1:], ExitCode: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
+		}
+		return commitObject{}, err
+	}
+	return object, parseErr
+}
+
+// scanCommit retains the literal first parent and the first line of the message.
+func scanCommit(r *bufio.Reader) (commitObject, error) {
+	var object commitObject
 	for {
 		line, err := readBounded(r)
-		if err == io.EOF {
-			return parent, "", nil
-		}
-		if err != nil {
-			return "", "", err
-		}
 		switch {
-		case inBody:
-			return parent, strings.TrimSuffix(line, "\r"), nil
+		case err == io.EOF:
+			return object, nil
+		case err != nil:
+			return commitObject{}, err
 		case line == "":
-			inBody = true
-		case parent == "" && strings.HasPrefix(line, "parent "):
-			parent = strings.TrimSpace(line[len("parent "):])
+			subject, err := readBounded(r)
+			object.subject = strings.TrimSuffix(subject, "\r")
+			if err == io.EOF {
+				err = nil
+			}
+			return object, err
+		case object.parent == "" && strings.HasPrefix(line, "parent "):
+			object.parent = strings.TrimSpace(line[len("parent "):])
 		}
 	}
 }
