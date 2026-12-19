@@ -57,6 +57,35 @@
 // standalone example in testdata/host demonstrates both scroll containers
 // with external scripts and styles under a same-origin policy.
 //
+// # History mounts
+//
+// Serve ribbon-history.js and ribbon-history.css from [Assets] when a page uses
+// the timeline or commit list. Both mounts take a container, a model and
+// optional callbacks. Each container belongs to its mount.
+//
+//	import { mountTimeline, mountCommitList } from "./ribbon-history.js";
+//	const timeline = mountTimeline(track, model, { onSelect });
+//	const commits = mountCommitList(list, model, { onInspect, onVisible });
+//
+// Supply model.entries in display order, oldest first. Each entry has a unique
+// opaque string id, a civil day in YYYY-MM-DD form, a label and a subject.
+// Optionally supply additions and removals as nonnegative line counts.
+// Supply model.range as ordered endpoint IDs { first, last } or null.
+// Supply model.focus as an inspected ID inside the range or null.
+// Set model.hasEarlier when the oldest visible bucket may be incomplete.
+//
+// onSelect receives an inclusive range. onInspect receives an ID.
+// onVisible receives the IDs visible in the list's scroll area.
+// Give the list a bounded container height to scroll independently.
+//
+// The host owns the model. Call update(model) on each mounted component to
+// present a new selection, inspection or set of entries. Updates preserve the
+// visible entry and keyboard focus when possible and emit no selection events.
+// Call dispose() before removing each mount. Repeated disposal is safe.
+//
+// The host resolves comparison endpoints and mounts the diff with mount.
+// The example in testdata/host shows the three mounts using local fixtures.
+//
 // # Origin
 //
 // The line, word and Unified algorithms in viewer.js are copied from the memcore repository, file

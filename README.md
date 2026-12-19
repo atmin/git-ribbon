@@ -36,6 +36,9 @@ In a trusted repository, run `git ribbon` to review staged and unstaged changes 
 
 </details>
 
+Run `git ribbon --history` to browse first-parent history from `HEAD`. Give the command a commit or branch name to choose a different tip.
+The history browser is read-only and runs on loopback until you press Ctrl+C. [Choose a history range](docs/guide.md#1-choose-what-to-compare).
+
 ## Compare images
 
 View both versions side by side. Choose **Divider** and drag the line to compare details, or choose **Difference** to highlight changed pixels.
@@ -55,6 +58,8 @@ Select lines and click **+** to leave a comment.
 
 Git Ribbon leaves your repository untouched. The HTML report works offline and can contain complete source files and original images, including metadata.
 Check the report and Markdown excerpts for secrets before sharing.
+
+Keep the history URL private. It can appear in process arguments, browser history and terminal output.
 
 ## License and development
 

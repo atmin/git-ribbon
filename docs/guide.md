@@ -47,6 +47,30 @@ Run one of these commands from any directory in a trusted working tree.
 Git Ribbon prints the path to a temporary HTML file and opens it in your browser. The command leaves the working tree, index and refs unchanged.
 
 <details>
+<summary>Browse commit history</summary>
+
+Run `git ribbon --history` from the repository. Add a commit ID, tag or branch name to choose a tip other than `HEAD`.
+Git Ribbon resolves the tip once, prints a private loopback URL and opens it in your browser. Press Ctrl+C to stop the session.
+
+The timeline walks the tip’s first parents. A merge occupies one slot and includes its changes against its first parent.
+The browser starts with up to 100 commits. Choose **Load earlier** for another page. The loaded count covers the pages you have opened.
+A range starting at a root commit compares against the empty tree.
+A range starting at a commit whose first parent is unavailable cannot be compared. Choose a later first commit.
+
+Drag or Shift-click to select an inclusive range. Switch among **Commits**, **Days** and **Months** without changing the selected endpoints.
+A day or month marked `4/6` has four of its six loaded commits selected. An asterisk marks a bucket that may be incomplete.
+The diff compares the first parent of the first selected commit with the last selected commit.
+The toolbar totals describe that net change. Individual totals load as rows come into view.
+Choose a row in **Commits** to inspect its own changes, even when the combined diff is empty.
+**All N commits** restores the combined diff, its file and your reading position.
+
+The history browser is read-only. To leave comments and copy a Markdown review, open a regular HTML review using one of the commands above.
+
+Keep the private URL to yourself. It can appear in terminal output, browser history and the browser opener’s process arguments.
+
+</details>
+
+<details>
 <summary>Why is a change missing?</summary>
 
 The default comparison shows the net change to tracked files since `HEAD`. It skips untracked files.
@@ -74,7 +98,7 @@ Delete the temporary copy when you finish.
 
 ## 2. Read the changes
 
-Every report starts with **Files** open. Scroll through the changed files on one page.
+Every HTML review starts with **Files** open. Scroll through the changed files on one page.
 The tree highlights the current file. Choose a file to jump to its first change or summary.
 Icons distinguish source files, tests, JSON and Markdown. Hover over a shortened filename to see the full path and status.
 

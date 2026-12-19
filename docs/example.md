@@ -7,7 +7,8 @@ In this worked example, you’ll check a retry policy against its tests and char
 
 Open the [live sample review](https://atmin.github.io/git-ribbon/) in another tab. You can try it without installing Git Ribbon.
 
-For offline use, open [index.html](index.html) on GitHub and choose **Download raw file**. Open the saved file in your browser.
+The sample is an HTML review. For offline use, open [index.html](index.html) on GitHub and choose **Download raw file**.
+Open the saved file in your browser.
 
 ## 1. Find the retry limit
 
