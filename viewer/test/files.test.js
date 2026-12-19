@@ -150,6 +150,60 @@ async function setup(t, extra, images, options) {
   return { env, page, root, get, all, key, reads, review, mounted, selected, toggle, jumps, heights, waitFor };
 }
 
+test("closing and reopening Files restores a summary relative to its own section", async (t) => {
+  const { env, page, all, toggle, heights } = await setup(t, [{}, summary, {}]);
+  all("leaf")[1].click();
+  await page.ready;
+  env.win.scrollBy(0, 35);
+  env.flush();
+  assert.equal(page.position().ordinal, 1);
+  assert.equal(page.position().offset, 35);
+  await toggle();
+  assert.equal(env.win.scrollY, 35);
+  heights[0] += 92;
+  await toggle();
+  assert.equal(page.position().ordinal, 1);
+  assert.equal(page.position().offset, 35);
+  assert.equal(env.win.scrollY, heights[0] + 35);
+});
+
+test("retrying a damaged comparison starts at its first change", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const root = env.container(600);
+  const name = "retry.txt";
+  const file = { ordinal: 0, oldName: name, newName: name, status: "M", kind: "full", changes: 2 };
+  let fetches = 0;
+  const view = mountFiles(root, {
+    files: [file], mount, filesOpen: false,
+    fetchRecord: async (info) => ({ info, encoded: ++fetches }),
+    async inflate(record) {
+      if (record === 1) throw new Error("Damaged record");
+      return { oldName: name, newName: name, original: "one\ntwo\nthree\n", edits: [[0, 1, "first\n"], [1, 1, "last\n"]] };
+    },
+  });
+  t.after(view.dispose);
+  assert.equal(await view.ready, null);
+  const handle = await view.retry();
+  assert.equal(handle.active, 0);
+  assert.equal(root.byClass("ribbon-counter")[0].textContent, "1 / 2");
+  root.byClass("ribbon-next")[0].click();
+  assert.equal(handle.active, 1);
+  const saved = view.position();
+  view.dispose();
+  const other = { ...file, oldName: "summary.bin", newName: "summary.bin", kind: "summary", changes: 0, reason: "binary content" };
+  const restored = mountFiles(root, {
+    filesOpen: false, initialPosition: saved,
+    files: [other, { ...file, ordinal: 1 }], mount,
+    read: () => undefined,
+    inflate: async () => ({ oldName: name, newName: name, original: "one\ntwo\nthree\n", edits: [[0, 1, "first\n"], [1, 1, "last\n"]] }),
+  });
+  t.after(restored.dispose);
+  assert.equal((await restored.ready).active, 1);
+  assert.equal(restored.position().ordinal, 1);
+  assert.equal(restored.position().identity, saved.identity);
+});
+
 test("Rendered follows late neighbors, Files switches and a markup button in a different section", async (t) => {
   const { get, page, env, mounted, toggle, selected, waitFor } = await setup(t, [
     { newName: "first.md" }, { newName: "other.markdown", changes: 2, insert: "**line 1**\n" },

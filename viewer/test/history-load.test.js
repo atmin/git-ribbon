@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHistoryLoader, readHistory } from "../../internal/report/history-load.js";
+import { createHistoryLoader, createHistoryScope, readHistory } from "../../internal/report/history-load.js";
 import { decodeIndex, inflateRecord } from "../../internal/report/page.js";
 import { reportImages } from "../../internal/report/images.js";
 import { mount } from "../viewer.js";
@@ -35,6 +35,46 @@ function setup(t, overrides = {}) {
 }
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a comparison shares eviction recovery while neighboring requests settle independently", async () => {
+  const calls = [];
+  const comparison = createHistoryScope(scope("combined"), (route, args, signal) =>
+    new Promise((resolve, reject) => calls.push({ route, args, signal, resolve, reject })));
+  const initial = comparison.index();
+  calls[0].resolve(index("old"));
+  const { files } = await initial;
+  const removed = new AbortController();
+  const first = comparison.record(files[0], removed.signal);
+  const last = comparison.record(files[2]);
+  void first.catch(() => {});
+  await turn();
+  calls[2].reject(failure("stale"));
+  calls[1].reject(failure("stale"));
+  await turn();
+  assert.deepEqual(calls.map(({ route }) => route), ["comparison", "file", "file", "comparison"]);
+  const parsed = decodeIndex(packed.Index);
+  const changed = { ...parsed, files: [files[2], files[1], files[0]].map((file, ordinal) => ({ ...file, ordinal })) };
+  calls[3].resolve({ ...index("new"), index: Buffer.from(JSON.stringify(changed)).toString("base64") });
+  await turn();
+  const retried = calls.slice(4);
+  assert.deepEqual(retried.map(({ args }) => args).sort((a, b) => a.ordinal - b.ordinal),
+    [{ key: "new", ordinal: 0 }, { key: "new", ordinal: 2 }]);
+  removed.abort();
+  assert.equal(retried.find(({ args }) => args.ordinal === 2).signal.aborted, true);
+  const other = retried.find(({ args }) => args.ordinal === 0);
+  assert.equal(other.signal.aborted, false);
+  other.resolve("neighbor");
+  assert.deepEqual(await last, { info: changed.files[0], encoded: "neighbor" });
+  retried.find(({ args }) => args.ordinal === 2).resolve("late");
+  await assert.rejects(first, { name: "AbortError" });
+  assert.deepEqual(await comparison.record(files[1]), { info: changed.files[1], encoded: undefined });
+  const pending = comparison.record(files[0]);
+  await turn();
+  comparison.dispose();
+  assert.equal(calls.at(-1).signal.aborted, true);
+  calls.at(-1).resolve("late");
+  await assert.rejects(pending, { name: "AbortError" });
+});
 
 test("scope and file changes abort older work and prevent stale failures", async (t) => {
   const { loader, calls, panel, states } = setup(t);

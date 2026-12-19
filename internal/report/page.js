@@ -125,7 +125,7 @@ function binaryBreakdown({ old, new: added }) {
 // record, and mount(record, info, signal, gif). Mount resolves to a prepared handle
 // with changes, attach(container) and dispose(). Nothing is attached after a
 // newer load, so a late result is disposed.
-export function createFileLoader(container, { mount, read, inflate = inflateRecord, images = null }) {
+export function createFileLoader(container, { mount, read, fetchRecord, inflate = inflateRecord, images = null }) {
   let current = null;
   let pending = null;
   let disposed = false;
@@ -161,11 +161,15 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
     const task = new AbortController();
     pending = task;
     try {
+      // Offline records are available synchronously. A history file can
+      // receive a new ordinal after the comparison key expires.
+      const input = fetchRecord ? await fetchRecord(info, task.signal) : { info, encoded: read(info.ordinal) };
+      if (task.signal.aborted) return null;
       if (info.kind === "image") {
         if (!images?.mount) throw new Error("Image previews are unavailable.");
-        const record = await images.inflate(read(info.ordinal), info, task.signal, images.gif);
+        const record = await images.inflate(input.encoded, input.info, task.signal, images.gif);
         if (task.signal.aborted) return null;
-        const prepared = await images.mount(record, info, task.signal, images.gif);
+        const prepared = await images.mount(record, input.info, task.signal, images.gif);
         if (task.signal.aborted) {
           prepared?.dispose();
           return null;
@@ -176,7 +180,7 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
         current.attach(container, options.host);
         return current;
       }
-      const record = await inflate(read(info.ordinal), task.signal);
+      const record = await inflate(input.encoded, task.signal);
       if (task.signal.aborted) return null;
       if (record.oldName !== info.oldName || record.newName !== info.newName ||
           (info.kind === "full" ? !Array.isArray(record.edits) : !Array.isArray(record.excerpts))) {
@@ -207,6 +211,10 @@ export function createFileLoader(container, { mount, read, inflate = inflateReco
 
 function fileLabel(info) {
   return info.oldName === info.newName ? info.newName : `${info.newName} (was ${info.oldName})`;
+}
+
+export function fileIdentity(file) {
+  return JSON.stringify([file.oldName, file.newName, file.status]);
 }
 
 // Only fixed SVG paths reach the icon. A test directory can also contain documentation and fixtures.
@@ -291,7 +299,8 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 
 // Internal shared file tree and comparison reader. The host supplies its file index and record source.
 export function mountFiles(root, {
-  files, mount, read, images = null, inflate, filesOpen = true, scroller = null, attachReview,
+  files, mount, read, fetchRecord, images = null, inflate, filesOpen = true, scroller = null, attachReview,
+  initialPosition,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -805,6 +814,7 @@ export function mountFiles(root, {
       mount,
       images,
       read,
+      fetchRecord,
       inflate,
     });
     entry.ready = entry.loader.loadFile(info, {
@@ -843,6 +853,7 @@ export function mountFiles(root, {
       if (!current()) return null;
       entry.loaded = true;
       entry.viewer = viewer;
+      entry.failed = !viewer && info.kind !== "summary";
       entry.text = info.kind === "image" ? null : viewer;
       if (entry.slot) entry.slot.hidden = !entry.slot.children.length;
       if (entry.text) {
@@ -916,16 +927,26 @@ export function mountFiles(root, {
 
   function toggleFiles() {
     if (locked()) return;
-    const anchor = reflow?.anchor ?? handle?.anchor() ?? destination?.anchor;
+    const saved = readingPosition();
+    const { anchor } = saved;
     const first = !browsing && !annotation?.highlighted && anchor && handle?.lineAt(anchor.side, 1)?.getBoundingClientRect();
     const atFirst = first && first.top >= viewportTop() + header.getBoundingClientRect().height - 1 && first.top < viewportTop() + viewportHeight();
     const box = live.get(selected)?.body.getBoundingClientRect();
     const start = !browsing && scrollPosition() <= 1;
     const fits = box?.height > 0 && box.bottom <= viewportTop() + viewportHeight() + 1;
-    const change = active;
     clearWindow();
     setFilesOpen(!browsing);
-    selectFile(selected, false, null, { anchor, change, atFirst, start: start && fits });
+    selectFile(selected, false, null, { ...saved, atFirst, start: start && fits });
+  }
+
+  function readingPosition() {
+    const anchor = reflow?.anchor ?? handle?.anchor() ?? destination?.anchor;
+    const offset = destination?.offset ?? (browsing ? Math.max(0, inset - sectionTop(selected)) : scrollPosition());
+    const imageView = files[selected].kind === "image" ? live.get(selected)?.viewer?.view ?? destination?.imageView : undefined;
+    return {
+      ordinal: selected, identity: fileIdentity(files[selected]), anchor, offset,
+      change: active, view: wantedView, rendered: wantRendered, imageView,
+    };
   }
 
   function setFilesOpen(open) {
@@ -1016,7 +1037,7 @@ export function mountFiles(root, {
     showView(entry.view, !!entry.canSplit);
     const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : info.changes ? 0 : -1;
     if (!target && handle?.active < 0) handle.activate(current);
-    else showChange(target?.change ?? current);
+    else showChange(target?.change >= 0 ? target.change : current);
     ready = entry.ready.then((viewer) => {
       if (id !== request) return null;
       handle = entry.text;
@@ -1039,6 +1060,16 @@ export function mountFiles(root, {
         if (!viewer) {
           showView(null, false);
           showChange(-1);
+        }
+        if (target?.imageView) viewer?.setView?.(target.imageView);
+        if (target?.offset && !entry.failed) {
+          if (browsing) {
+            const height = sections[selected].getBoundingClientRect().height;
+            const offset = Math.min(target.offset, Math.max(0, height - 2));
+            scrollBy(sectionTop(selected) - inset + offset);
+          } else scrollBy(target.offset - scrollPosition());
+          lastScroll = scrollPosition();
+          schedule();
         }
       }
       complete?.(viewer);
@@ -1201,9 +1232,22 @@ export function mountFiles(root, {
     });
   }
   setFilesOpen(filesOpen);
-  selectFile(0);
+  wantedView = initialPosition?.view ?? wantedView;
+  wantRendered = initialPosition?.rendered ?? wantRendered;
+  const firstFile = initialPosition?.identity === undefined ? files[initialPosition?.ordinal ?? 0]
+    : files.find((info) => fileIdentity(info) === initialPosition.identity);
+  selectFile(firstFile?.ordinal ?? 0, false, null, firstFile ? initialPosition ?? null : null);
   return {
     get ready() {
+      return ready;
+    },
+    position: readingPosition,
+    retry() {
+      const entry = live.get(selected);
+      if (!entry?.failed) return ready;
+      const target = readingPosition();
+      release(entry);
+      follow(selected, target);
       return ready;
     },
     dispose() {

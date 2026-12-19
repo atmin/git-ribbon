@@ -1,4 +1,4 @@
-import { createFileLoader, decodeIndex, markdownFile } from "./page.js";
+import { createFileLoader, decodeIndex, fileIdentity, markdownFile } from "./page.js";
 import { reportPrism } from "./prism.js";
 import { reportMarkdown } from "./markdown.js";
 import { reportImages } from "./images.js";
@@ -22,8 +22,57 @@ export async function readHistory(route, params, signal, send = globalThis.fetch
   return route === "file" ? response.text() : response.json();
 }
 
-function fileIdentity(file) {
-  return JSON.stringify([file.oldName, file.newName, file.status]);
+function comparisonIndex(data) {
+  if (typeof data?.key !== "string" || typeof data?.empty !== "boolean") {
+    throw new Error("The comparison index is missing or damaged.");
+  }
+  return { key: data.key, files: data.empty ? [] : decodeIndex(data.index).files, counts: data.counts };
+}
+
+// Each comparison owns its index and shares a refresh. Only the section that
+// requested a record owns that file request and its eventual viewer.
+export function createHistoryScope({ first, last }, request = readHistory) {
+  const controller = new AbortController();
+  let current;
+  let pending;
+
+  function index() {
+    if (controller.signal.aborted) return Promise.reject(controller.signal.reason);
+    if (current) return Promise.resolve(current);
+    pending ??= request("comparison", { first, last }, controller.signal).then((data) => {
+      controller.signal.throwIfAborted();
+      current = comparisonIndex(data);
+      return current;
+    }).finally(() => { pending = undefined; });
+    return pending;
+  }
+
+  async function record(file, section) {
+    const signal = section ? AbortSignal.any([controller.signal, section]) : controller.signal;
+    const identity = fileIdentity(file);
+    let snapshot = await index();
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const info = snapshot.files.find((candidate) => fileIdentity(candidate) === identity);
+      if (!info || info.kind !== file.kind || info.changes !== file.changes) {
+        throw new Error("The file is unavailable in the refreshed comparison.");
+      }
+      if (info.kind === "summary") return { info, encoded: undefined };
+      try {
+        const encoded = await request("file", { key: snapshot.key, ordinal: info.ordinal }, signal);
+        signal.throwIfAborted();
+        return { info, encoded };
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error?.code !== "stale") throw error;
+        if (current === snapshot) current = undefined;
+        if (attempt) throw error;
+        snapshot = await index();
+      }
+    }
+  }
+
+  return { index, record, dispose: () => controller.abort() };
 }
 
 // Load only the record that the host displays. The file loader owns the
@@ -97,11 +146,7 @@ export function createHistoryLoader(container, {
   async function fetchIndex(task) {
     const data = await request("comparison", { first: scope.first, last: scope.last }, task.signal);
     if (!known(task)) return false;
-    if (typeof data?.key !== "string" || typeof data?.empty !== "boolean") {
-      throw new Error("The comparison index is missing or damaged.");
-    }
-    const files = data.empty ? [] : decodeIndex(data.index).files;
-    index = { key: data.key, files, counts: data.counts };
+    index = comparisonIndex(data);
     return true;
   }
 

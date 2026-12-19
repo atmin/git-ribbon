@@ -131,6 +131,56 @@ test("corrupt records report the error locally and leave the next file usable", 
   }
 });
 
+test("asynchronous sections settle out of order and can retry a damaged record locally", async (t) => {
+  const pending = [];
+  const fetchRecord = (info, signal) => new Promise((resolve) => pending.push({ info, signal, resolve }));
+  const { c, env, loader: left } = setup(t, { fetchRecord });
+  const rightNode = env.container();
+  const right = createFileLoader(rightNode, { mount, fetchRecord });
+  t.after(right.dispose);
+  const a = left.loadFile(files[0]);
+  const b = right.loadFile(files[2]);
+  pending[1].resolve({ info: files[2], encoded: Records[2] });
+  assert.ok(await b);
+  pending[0].resolve({ info: files[0], encoded: "damaged" });
+  assert.equal(await a, null);
+  assert.match(c.textContent, /damaged/);
+  assert.match(rightNode.textContent, /now/);
+  const retry = left.loadFile(files[0]);
+  right.dispose();
+  assert.equal(pending[2].signal.aborted, false);
+  pending[2].resolve({ info: files[0], encoded: Records[0] });
+  assert.ok(await retry);
+  assert.match(c.textContent, /new 世界/);
+  assert.equal(rightNode.children.length, 0);
+});
+
+test("releasing an asynchronous image section disposes its late preview without affecting a neighbor", async (t) => {
+  const prepared = Promise.withResolvers();
+  const mounting = Promise.withResolvers();
+  let previewDisposed = 0;
+  const { c, env, loader } = setup(t, {
+    fetchRecord: async (info) => ({ info, encoded: packed.Records[info.ordinal] }),
+    images: {
+      inflate: async () => ({}),
+      mount: (_, __, signal) => { mounting.resolve(signal); return prepared.promise; },
+    },
+  });
+  const neighborNode = env.container();
+  const neighbor = createFileLoader(neighborNode, { mount, read: (i) => Records[i] });
+  t.after(neighbor.dispose);
+  const image = loader.loadFile(imageFiles[0]);
+  const signal = await mounting.promise;
+  assert.ok(await neighbor.loadFile(files[0]));
+  loader.dispose();
+  assert.equal(signal.aborted, true);
+  prepared.resolve({ changes: 1, attach: () => assert.fail("disposed preview attached"), dispose: () => previewDisposed++ });
+  assert.equal(await image, null);
+  assert.equal(previewDisposed, 1);
+  assert.equal(c.children.length, 0);
+  assert.match(neighborNode.textContent, /new 世界/);
+});
+
 const MiB = 1 << 20;
 const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 const gz = (data) => gzipSync(data).toString("base64");
