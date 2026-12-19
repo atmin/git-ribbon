@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -15,11 +16,16 @@ import (
 )
 
 var (
-	ErrUnbornHistory = errors.New("the branch has no commits")
-	ErrHistoryCursor = errors.New("unknown history cursor")
+	ErrUnbornHistory    = errors.New("the branch has no commits")
+	ErrHistoryCursor    = errors.New("unknown history cursor")
+	ErrHistorySelection = errors.New("history selection must use loaded commits in history order")
+	ErrHistoryParent    = errors.New("the first parent is unavailable")
 )
 
 const historyPageSize = 100
+
+// MaxHistoryCountBatch bounds the number of row comparisons in one request.
+const MaxHistoryCountBatch = 32
 
 // HistoryEntry holds the display metadata for one commit.
 type HistoryEntry struct {
@@ -42,10 +48,11 @@ type History struct {
 	base Scope
 	tip  string
 
-	mu    sync.Mutex
-	pages map[string]HistoryPage
-	next  string
-	order map[string]int
+	mu       sync.Mutex
+	pages    map[string]HistoryPage
+	next     string
+	order    map[string]int
+	boundary string
 }
 
 // OpenHistory resolves the tip once, including tips with unavailable parents.
@@ -113,6 +120,7 @@ func (h *History) Page(ctx context.Context, cursor string) (HistoryPage, error) 
 	}
 	h.pages[cursor] = page
 	h.next = page.Next
+	h.boundary = page.Boundary
 	return clonePage(page), nil
 }
 
@@ -285,4 +293,158 @@ func (h *History) recoverPage(ctx context.Context, start string, walkErr error) 
 		}
 	}
 	return makeHistoryPage(entries, boundary), nil
+}
+
+// Scope compares the inclusive first-parent span between loaded endpoints.
+func (h *History) Scope(ctx context.Context, first, last string) (Scope, error) {
+	if err := ctx.Err(); err != nil {
+		return Scope{}, err
+	}
+	h.mu.Lock()
+	start, hasStart := h.order[first]
+	end, hasEnd := h.order[last]
+	boundary := h.boundary
+	h.mu.Unlock()
+	if !hasStart || !hasEnd || start < end {
+		return Scope{}, ErrHistorySelection
+	}
+	if first == boundary {
+		return Scope{}, ErrHistoryParent
+	}
+	scope := h.base
+	scope.Form = HistoryRange
+	scope.Right = first
+	if err := scope.readCommit(ctx); err != nil {
+		if errors.Is(err, ErrRevision) {
+			return Scope{}, fmt.Errorf("%w: %w", ErrHistoryParent, err)
+		}
+		return Scope{}, err
+	}
+	scope.Right = last
+	if first != last {
+		scope.Subject = ""
+	}
+	scope.Title = "History " + first[:7] + " through " + last[:7]
+	return scope, nil
+}
+
+// HistoryCount gives exact line totals when every file has numeric counts.
+type HistoryCount struct {
+	ID        string `json:"id"`
+	Additions *int64 `json:"additions,omitempty"`
+	Removals  *int64 `json:"removals,omitempty"`
+}
+
+// Counts computes only the requested rows. A missing parent or a binary
+// change leaves the row totals unknown.
+func (h *History) Counts(ctx context.Context, ids []string) ([]HistoryCount, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !h.validCountBatch(ids) {
+		return nil, ErrHistorySelection
+	}
+	counts := make([]HistoryCount, 0, len(ids))
+	for _, id := range ids {
+		row := HistoryCount{ID: id}
+		scope, err := h.Scope(ctx, id, id)
+		switch {
+		case errors.Is(err, ErrHistoryParent):
+		case err != nil:
+			return nil, err
+		default:
+			add, remove, known, err := lineCounts(ctx, scope)
+			if err != nil {
+				return nil, err
+			}
+			if known {
+				row.Additions, row.Removals = &add, &remove
+			}
+		}
+		counts = append(counts, row)
+	}
+	return counts, nil
+}
+
+func (h *History) validCountBatch(ids []string) bool {
+	if len(ids) == 0 || len(ids) > MaxHistoryCountBatch {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if _, loaded := h.order[id]; !loaded || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+func lineCounts(ctx context.Context, scope Scope) (int64, int64, bool, error) {
+	args := append(slices.Clone(diffArgs), "--numstat")
+	args = append(append(args, scope.DiffArgs()...), "--")
+	cmd := scope.Runner.Command(ctx, args...)
+	stderr := &limitedBuffer{max: maxStderr}
+	cmd.Stderr = stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return 0, 0, false, err
+	}
+	add, remove, known, parseErr := scanNumstat(bufio.NewReader(pipe))
+	_, _ = io.Copy(io.Discard, pipe)
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return 0, 0, false, ctx.Err()
+	}
+	var exit *exec.ExitError
+	if errors.As(waitErr, &exit) {
+		return 0, 0, false, &GitError{Args: args, ExitCode: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
+	}
+	if waitErr != nil {
+		return 0, 0, false, waitErr
+	}
+	return add, remove, known, parseErr
+}
+
+func scanNumstat(r *bufio.Reader) (add, remove int64, known bool, err error) {
+	known = true
+	for {
+		if _, err := r.Peek(1); err == io.EOF {
+			return add, remove, known, nil
+		} else if err != nil {
+			return 0, 0, false, err
+		}
+		record, err := readUntil(r, 0)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		fields := strings.SplitN(string(record), "\t", 3)
+		if len(fields) != 3 {
+			return 0, 0, false, fmt.Errorf("%w: malformed line counts", ErrMismatch)
+		}
+		if fields[2] == "" {
+			// A rename or copy uses an empty path followed by both NUL-terminated names.
+			for range 2 {
+				if _, err := readUntil(r, 0); err != nil {
+					return 0, 0, false, err
+				}
+			}
+		}
+		if fields[0] == "-" && fields[1] == "-" {
+			known = false
+			continue
+		}
+		a, aerr := strconv.ParseInt(fields[0], 10, 64)
+		d, derr := strconv.ParseInt(fields[1], 10, 64)
+		if aerr != nil || derr != nil || a < 0 || d < 0 || a > math.MaxInt64-add || d > math.MaxInt64-remove {
+			return 0, 0, false, fmt.Errorf("%w: invalid line count", ErrMismatch)
+		}
+		add += a
+		remove += d
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -27,14 +28,16 @@ var (
 	ErrTruncated = errors.New("truncated Git output")
 )
 
-// readArgs is the comparison, before the sides and `--`. Git decides which
-// lines changed. The patch carries the real names, modes and full object IDs.
-var readArgs = []string{
-	"--no-pager", "-c", "core.quotePath=true", "-c", "diff.autoRefreshIndex=true", "diff", "--raw", "-z", "-p", "--full-index", "--no-abbrev",
-	"--find-renames", "-U3", "--inter-hunk-context=0", "--no-ext-diff", "--no-textconv",
-	"--diff-algorithm=myers", "--default-prefix", "--no-color", "--submodule=short", "-O/dev/null",
-	"--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
+// diffArgs holds the shared settings for patches and line totals.
+var diffArgs = []string{
+	"--no-pager", "-c", "core.quotePath=true", "-c", "diff.autoRefreshIndex=true", "diff", "-z",
+	"--find-renames", "--no-ext-diff", "--no-textconv", "--diff-algorithm=myers",
+	"--default-prefix", "--no-color", "--submodule=short", "-O/dev/null",
 }
+
+// The patch carries the real names, modes and full object IDs.
+var readArgs = append(slices.Clone(diffArgs), "--raw", "-p", "--full-index", "--no-abbrev", "-U3",
+	"--inter-hunk-context=0", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ")
 
 const (
 	// maxLine bounds a raw path or a patch header line.

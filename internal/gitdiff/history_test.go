@@ -190,3 +190,148 @@ func TestHistoryBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoryScope(t *testing.T) {
+	t.Run("boundaries", testHistoryComparisonsAtBoundaries)
+	ctx := context.Background()
+	r := newRepo(t)
+	a := r.commit("baseline", map[string]string{"a": "baseline\n"})
+	b := r.commit("one change", map[string]string{"a": "changed\n"})
+	c := r.commit("another change", map[string]string{"a": "more\n"})
+	d := r.commit("complete revert", map[string]string{"a": "baseline\n"})
+	tree := r.git("rev-parse", d+"^{tree}")
+	side := historyCommit(t, r, tree, a, "side only")
+	merge := r.git("commit-tree", tree, "-p", d, "-p", side, "-m", "merge")
+	history, err := OpenHistory(ctx, r.runner(), merge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Scope(ctx, b, d); !errors.Is(err, ErrHistorySelection) {
+		t.Fatalf("unloaded range: %v", err)
+	}
+	if _, err := history.Page(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		first, last, before string
+		emptyTree           bool
+	}{{b, d, a, false}, {c, c, b, false}, {a, a, r.emptyTree(), true}, {merge, merge, d, false}} {
+		scope, err := history.Scope(ctx, tc.first, tc.last)
+		if err != nil || scope.Form != HistoryRange || scope.LeftEmpty != tc.emptyTree ||
+			!slices.Equal(scope.DiffArgs(), []string{tc.before, tc.last}) {
+			t.Fatalf("scope %s through %s: %+v, %v", tc.first, tc.last, scope, err)
+		}
+	}
+	net, err := history.Scope(ctx, b, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if net.Subject != "" {
+		t.Fatalf("range inherited a single commit subject: %q", net.Subject)
+	}
+	if err := Read(ctx, net, func(*File) error { return errors.New("revert should leave no files") }); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{d, b}, {b, side}, {"HEAD", d}, {a[:7], a}} {
+		if _, err := history.Scope(ctx, pair[0], pair[1]); !errors.Is(err, ErrHistorySelection) {
+			t.Errorf("invalid range %v: %v", pair, err)
+		}
+	}
+}
+
+func TestHistoryCounts(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	odd := "odd\tpath\n"
+	a := r.commit("baseline", map[string]string{odd: "first\nsecond\n", "binary": "\x00original"})
+	b := r.commit("add a line", map[string]string{odd: "first\nsecond\nthird\n"})
+	r.git("mv", odd, "renamed\n")
+	c := r.commit("rename", nil)
+	d := r.commit("binary", map[string]string{"binary": "\x00new"})
+	e := r.commit("empty", nil)
+	history, err := OpenHistory(ctx, r.runner(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Page(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := history.Counts(ctx, []string{b, c, d, e, a})
+	if err != nil || len(counts) != 5 {
+		t.Fatalf("counts: %+v, %v", counts, err)
+	}
+	for i, want := range []struct {
+		id    string
+		add   int64
+		known bool
+	}{{b, 1, true}, {c, 0, true}, {d, 0, false}, {e, 0, true}, {a, 0, false}} {
+		row := counts[i]
+		if row.ID != want.id || (row.Additions != nil) != want.known || (row.Removals != nil) != want.known ||
+			want.known && (*row.Additions != want.add || *row.Removals != 0) {
+			t.Errorf("counts %d: %+v", i, row)
+		}
+	}
+	for _, ids := range [][]string{{b, "HEAD"}, {b, b}} {
+		if _, err := history.Counts(ctx, ids); !errors.Is(err, ErrHistorySelection) {
+			t.Errorf("invalid counts batch: %v", err)
+		}
+	}
+
+	t.Run("batch limit", func(t *testing.T) {
+		tree := r.git("rev-parse", e+"^{tree}")
+		tip := e
+		var loaded []string
+		for i := range MaxHistoryCountBatch + 1 {
+			tip = historyCommit(t, r, tree, tip, fmt.Sprint("loaded ", i))
+			loaded = append(loaded, tip)
+		}
+		history, err := OpenHistory(ctx, r.runner(), tip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := history.Page(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := history.Counts(ctx, loaded); !errors.Is(err, ErrHistorySelection) {
+			t.Fatalf("oversized batch of loaded commits: %v", err)
+		}
+	})
+}
+
+func testHistoryComparisonsAtBoundaries(t *testing.T) {
+	ctx := context.Background()
+	for _, shallow := range []bool{false, true} {
+		t.Run(fmt.Sprint("shallow=", shallow), func(t *testing.T) {
+			r := newRepo(t)
+			a := r.commit("parent", map[string]string{"file": "a\n"})
+			b := r.commit("boundary", map[string]string{"file": "b\n"})
+			c := r.commit("later", map[string]string{"file": "c\n"})
+			if shallow {
+				dst := t.TempDir()
+				r.git("clone", "--quiet", "--depth=2", "file://"+r.Dir, dst)
+				r = &testRepo{t: t, Dir: dst}
+			} else if err := os.Remove(filepath.Join(r.Dir, ".git", "objects", a[:2], a[2:])); err != nil {
+				t.Fatal(err)
+			}
+			history, err := OpenHistory(ctx, r.runner(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := history.Page(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := history.Scope(ctx, b, c); !errors.Is(err, ErrHistoryParent) {
+				t.Fatalf("boundary scope: %v", err)
+			}
+			later, err := history.Scope(ctx, c, c)
+			if err != nil || later.Left != b || later.Right != c {
+				t.Fatalf("later scope: %+v, %v", later, err)
+			}
+			counts, err := history.Counts(ctx, []string{b, c})
+			if err != nil || len(counts) != 2 || counts[0].Additions != nil || counts[0].Removals != nil ||
+				counts[1].Additions == nil || *counts[1].Additions != 1 || counts[1].Removals == nil || *counts[1].Removals != 1 {
+				t.Fatalf("boundary counts: %+v, %v", counts, err)
+			}
+		})
+	}
+}

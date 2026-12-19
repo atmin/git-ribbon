@@ -12,7 +12,7 @@ import (
 	"unicode"
 )
 
-// Form is one of the four comparisons.
+// Form identifies how the comparison sides were chosen.
 type Form int
 
 const (
@@ -24,6 +24,8 @@ const (
 	Commit
 	// Range compares the merge base of two tips with the right tip.
 	Range
+	// HistoryRange compares the first parent of the first commit with the last commit.
+	HistoryRange
 )
 
 // Scope is a resolved request. Every ID is a full object ID.
