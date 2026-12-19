@@ -50,7 +50,7 @@ test("timeline selection changes the range and the host can pin a different base
   const { ui } = setup(t);
   const defs = ui.timeline.byClass("gr-timeline-mark");
   const patch = () => ui.diff.byClass("gr-diff")[0].textContent;
-  defs.find((node) => node.textContent === "Published").click();
+  defs.find((node) => node.getAttribute("aria-label").startsWith("Published,")).click();
   assert.equal(ui.commits.byClass("gr-commit-row").length, 1);
   assert.match(patch(), /-Status: retained.*\+Status: published/s);
   ui.pin.click();

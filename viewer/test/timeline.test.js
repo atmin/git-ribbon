@@ -15,7 +15,10 @@ test("timeline keeps host order, treats labels as text and emits an opaque range
   const selections = [];
   const handle = mountTimeline(container, { entries, range: null }, { onSelect: (range) => selections.push(range) });
   const marks = () => container.byClass("gr-timeline-mark");
-  assert.deepEqual(marks().map((mark) => mark.textContent), entries.map((entry) => entry.label));
+  assert.deepEqual(marks().map((mark) => mark.textContent), ["", ""]);
+  for (const [index, mark] of marks().entries()) {
+    for (const value of Object.values(entries[index])) assert.ok(mark.getAttribute("aria-label").includes(value));
+  }
   assert.equal(container.byTag("img").length, 0);
   assert.equal(container.byClass("gr-timeline-day").length, 1);
   assert.equal(marks()[0].getAttribute("aria-pressed"), "false");
@@ -27,6 +30,83 @@ test("timeline keeps host order, treats labels as text and emits an opaque range
   assert.equal(marks().length, 1);
   assert.equal(marks()[0].getAttribute("aria-pressed"), "true");
   assert.equal(selections.length, 1);
+});
+
+test("the selected run connects endpoints and shows inspection separately", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const items = Array.from({ length: 5 }, (_, i) => ({
+    id: String(i), label: String(i), subject: "", day: i < 3 ? "2026-02-01" : "2026-02-02",
+  }));
+  mountTimeline(container, { entries: items, range: { first: "1", last: "3" }, focus: "2" });
+  const marks = container.byClass("gr-timeline-mark");
+  assert.deepEqual(marks.map((mark) => mark.getAttribute("data-range")), [null, "start", "inside", "end", null]);
+  assert.deepEqual(marks.map((mark) => mark.getAttribute("aria-current")), [null, null, "true", null, null]);
+  const control = (label) => container.byTag("button").find((node) => node.textContent === label);
+  assert.equal(control("Commits").getAttribute("aria-pressed"), "true");
+  control("Days").click();
+  assert.equal(control("Commits").getAttribute("aria-pressed"), "false");
+  assert.equal(control("Days").getAttribute("aria-pressed"), "true");
+  const [first, last] = container.byClass("gr-timeline-bucket");
+  assert.equal(first.getAttribute("aria-pressed"), "mixed");
+  assert.match(first.textContent, /2\/3/);
+  assert.equal(last.getAttribute("aria-pressed"), "mixed");
+  assert.match(last.textContent, /1\/2/);
+  assert.equal(container.byClass("gr-timeline-selected-dates")[0].textContent, "1–2 Feb 2026");
+});
+
+test("paging shows the month of the visible marks between its arrows", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const items = Array.from({ length: 3 }, (_, i) => ({
+    id: String(i), label: String(i), subject: "", day: `2026-0${i + 1}-01`,
+  }));
+  const handle = mountTimeline(container, { entries: items, range: null });
+  const viewport = container.byClass("gr-timeline-scroll")[0];
+  const pager = container.byClass("gr-timeline-pager")[0];
+  const marks = container.byClass("gr-timeline-mark");
+  viewport.clientWidth = 100;
+  viewport.scrollWidth = 300;
+  viewport.scrollLeft = 0;
+  env.doc.rectOf = (node) => {
+    const index = marks.indexOf(node);
+    const left = index * 100 - viewport.scrollLeft;
+    return index < 0 ? { left: 0, right: 100 } : { left, right: left + 100 };
+  };
+  viewport.fire("scroll");
+  const [previous, period, next] = pager.children;
+  assert.equal(period.textContent, "Jan 2026");
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, false);
+  next.click();
+  assert.equal(viewport.scrollLeft, 80);
+  assert.equal(period.textContent, "Feb 2026");
+  handle.dispose();
+});
+
+test("zoom anchors inspection and locating centers a range that fits", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), label: String(i), subject: "", day: "2026-02-" + String(i + 1).padStart(2, "0"),
+  }));
+  mountTimeline(container, { entries: items, range: { first: "3", last: "5" }, focus: "4" });
+  const viewport = container.byClass("gr-timeline-scroll")[0];
+  viewport.scrollLeft = 0;
+  env.doc.rectOf = (node) => {
+    const marks = [...container.byClass("gr-timeline-mark"), ...container.byClass("gr-timeline-bucket")];
+    const i = marks.indexOf(node);
+    const width = marks[0]?.hasClass("gr-timeline-mark") ? 100 : 200;
+    const left = i * width - viewport.scrollLeft;
+    return i < 0 ? { left: 0, right: 650 } : { left, right: left + width };
+  };
+  container.byClass("gr-timeline-locate")[0].click();
+  assert.equal(viewport.scrollLeft, 125);
+  container.byTag("button").find((node) => node.textContent === "Days").click();
+  assert.equal(viewport.scrollLeft, 575);
 });
 
 test("timeline instances update and dispose independently", (t) => {
@@ -62,7 +142,7 @@ test("day labels select only the contiguous run in host order", (t) => {
   const again = { ...entries[0], id: "again" };
   mountTimeline(container, { entries: [...entries, after, again], range: null }, { onSelect: (range) => calls.push(range) });
   const labels = container.byClass("gr-timeline-day");
-  assert.deepEqual(labels.map((label) => label.textContent), [entries[0].day, after.day, again.day]);
+  assert.deepEqual(labels.map((label) => label.getAttribute("aria-label")), ["Select 2 on 2026-02-01", "Select 1 on 2026-02-02", "Select 1 on 2026-02-01"]);
   labels[0].click();
   labels[2].click();
   assert.deepEqual(calls, [{ first: "x:2", last: "x:1" }, { first: "again", last: "again" }]);
@@ -120,17 +200,17 @@ test("zoom retains selected IDs through leap day, gaps and earlier entries", (t)
   const zoom = (label) => container.byTag("button").find((node) => node.textContent === label).click();
   const buckets = () => container.byClass("gr-timeline-bucket");
   zoom("Days");
-  assert.match(buckets()[0].textContent, /2024-02-29.*4/);
+  assert.match(buckets()[0].textContent, /29 Feb.*4/);
   assert.match(buckets()[0].getAttribute("aria-label"), /incomplete/i);
-  assert.match(container.byClass("gr-timeline-break")[0].textContent, /60 days/);
-  assert.equal(buckets().filter((node) => /2024-02-29/.test(node.textContent)).length, 2);
+  assert.equal(container.byClass("gr-timeline-break")[0].getAttribute("title"), "60 days");
+  assert.equal(buckets().filter((node) => /2024-02-29/.test(node.getAttribute("aria-label"))).length, 2);
   const prepended = [entry("older", leap[0].day), entry("old", leap[0].day), ...model.entries];
   handle.update({ ...model, entries: prepended, hasEarlier: false });
   assert.match(buckets()[0].textContent, /4\/6/);
   assert.doesNotMatch(buckets()[0].getAttribute("aria-label"), /incomplete/i);
   zoom("Months");
-  assert.match(buckets()[0].textContent, /2024-02.*4\/6/);
-  assert.equal(container.byClass("gr-timeline-empty")[0].textContent, "2024-04");
+  assert.match(buckets()[0].textContent, /Feb.*4\/6/);
+  assert.equal(container.byClass("gr-timeline-empty")[0].getAttribute("title"), "2024-04");
   handle.update({ ...model, entries: prepended, hasEarlier: true });
   assert.match(buckets()[0].getAttribute("aria-label"), /incomplete/i);
   assert.deepEqual(calls, []);

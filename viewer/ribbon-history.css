@@ -1,165 +1,359 @@
 .gr-timeline {
   direction: ltr;
   color-scheme: light dark;
-  color: CanvasText;
-  background: Canvas;
-  font: 0.875rem/1.35 system-ui, sans-serif;
+  --timeline-page: light-dark(#fff, #181a1b);
+  --timeline-ink: light-dark(#202521, #e9e9e7);
+  --timeline-muted: light-dark(#606860, #afb7b2);
+  --timeline-edge: light-dark(#daddd7, #404542);
+  --timeline-bar: light-dark(#f5f6f2, #242826);
+  --timeline-line: light-dark(#c2c9c4, #565f5b);
+  --timeline-blue: light-dark(#295da2, #94bfff);
+  --timeline-soft: light-dark(#e4effe, #213957);
+  --timeline-onblue: light-dark(#fff, #13243b);
+  --timeline-green: light-dark(#1d6e47, #82d7a8);
+  --timeline-step: 38px;
+  color: var(--timeline-ink);
+  background: var(--timeline-page);
+  font: 13px/1.45 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   min-width: 0;
+  container-type: inline-size;
+}
+
+.gr-timeline button {
+  box-sizing: border-box;
+  color: inherit;
+  font: inherit;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.gr-timeline button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.gr-timeline .gr-timeline-controls,
+.gr-timeline .gr-timeline-pager,
+.gr-timeline .gr-timeline-levels {
+  display: flex;
+  align-items: center;
+}
+
+.gr-timeline .gr-timeline-controls {
+  position: relative;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px 0;
+  font-size: 12px;
+}
+
+.gr-timeline .gr-timeline-pager { gap: 4px; }
+
+.gr-timeline .gr-timeline-pager button {
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  border: 1px solid var(--timeline-edge);
+  font-size: 19px;
+  line-height: 1;
+}
+
+.gr-timeline .gr-timeline-locate {
+  order: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 3px 6px;
+  color: var(--timeline-muted);
+}
+.gr-timeline .gr-timeline-target { font-size: 19px; line-height: 1; }
+.gr-timeline .gr-timeline-locate:disabled { visibility: hidden; }
+
+.gr-timeline .gr-timeline-pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.gr-timeline .gr-timeline-period {
+  min-width: 88px;
+  padding-inline: 6px;
+  text-align: center;
+  font-weight: 550;
+}
+
+.gr-timeline .gr-timeline-levels {
+  margin-inline-start: auto;
+  padding: 3px;
+  gap: 1px;
+  border-radius: 7px;
+  background: var(--timeline-bar);
+  box-shadow: inset 0 0 0 1px var(--timeline-edge);
+}
+
+.gr-timeline .gr-timeline-levels button {
+  padding: 5px 12px;
+  color: var(--timeline-muted);
+  font-weight: 500;
+}
+
+.gr-timeline .gr-timeline-levels button[aria-pressed="true"] {
+  color: var(--timeline-ink);
+  background: var(--timeline-page);
+  box-shadow: 0 0 0 1px var(--timeline-edge);
+  font-weight: 600;
+}
+
+.gr-timeline .gr-timeline-pager button:enabled:hover,
+.gr-timeline .gr-timeline-levels button:hover,
+.gr-timeline .gr-timeline-locate:hover {
+  color: var(--timeline-blue);
+  background: var(--timeline-soft);
 }
 
 .gr-timeline .gr-timeline-scroll {
-  overflow-x: auto;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--timeline-line) transparent;
+  overscroll-behavior-x: contain;
+  touch-action: pan-y;
+  padding-block-end: 8px;
+  user-select: none;
+  cursor: grab;
 }
 
 .gr-timeline .gr-timeline-track {
+  position: relative;
   display: flex;
+  isolation: isolate;
   width: max-content;
+  min-height: 110px;
+  margin-inline: auto;
+  padding-inline: 8px;
+}
+
+.gr-timeline .gr-timeline-track:not(:empty)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 67px 27px auto;
+  height: 2px;
+  background: var(--timeline-line);
+}
+
+.gr-timeline .gr-timeline-track[data-scale="Days"] {
+  --timeline-step: 58px;
+}
+
+.gr-timeline .gr-timeline-track[data-scale="Months"] {
+  --timeline-step: 67px;
 }
 
 .gr-timeline .gr-timeline-group {
   position: relative;
   display: flex;
-  padding-block-start: 1.4rem;
-  border-inline-start: 1px solid GrayText;
 }
 
-.gr-timeline .gr-timeline-day {
+.gr-timeline .gr-timeline-group::before {
+  content: "";
   position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 0.25rem;
-  white-space: nowrap;
+  z-index: -2;
+  inset: 7px 0 9px;
+  border-inline-start: 1px solid var(--timeline-edge);
+  pointer-events: none;
+}
+
+.gr-timeline .gr-timeline-group.gr-timeline-shaded::before {
+  background: color-mix(in srgb, var(--timeline-bar) 82%, var(--timeline-page));
+  border-radius: 5px;
+}
+
+.gr-timeline .gr-timeline-caption,
+.gr-timeline .gr-timeline-tick,
+.gr-timeline .gr-timeline-empty,
+.gr-timeline .gr-timeline-break {
+  position: absolute;
+  inset: 11px 0 auto;
+  height: 29px;
+  align-content: center;
+  color: var(--timeline-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+  white-space: pre-line;
+  line-height: 1.15;
+}
+
+.gr-timeline .gr-timeline-caption { pointer-events: none; }
+.gr-timeline .gr-timeline-day {
+  position: sticky;
+  inset-inline: 8px;
+  display: block;
+  max-width: 100%;
+  min-width: min(100%, var(--timeline-step));
+  height: 100%;
+  margin-inline: auto;
+  pointer-events: auto;
+  line-height: inherit;
+}
+
+.gr-timeline .gr-timeline-day:hover {
+  color: var(--timeline-blue);
+  text-decoration: underline;
+}
+
+.gr-timeline .gr-timeline-mark,
+.gr-timeline .gr-timeline-bucket {
+  position: relative;
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: var(--timeline-step);
   padding: 0;
-  color: inherit;
-  background: none;
-  border: 0;
-  font: inherit;
-  font-size: 0.75rem;
-  cursor: pointer;
 }
 
 .gr-timeline .gr-timeline-mark {
+  height: 48px;
+  margin-block-start: 44px;
+}
+
+.gr-timeline .gr-timeline-bucket { height: 92px; }
+
+.gr-timeline .gr-timeline-dot,
+.gr-timeline .gr-timeline-count {
+  position: relative;
+  z-index: 1;
+}
+
+.gr-timeline .gr-timeline-dot {
   box-sizing: border-box;
-  width: 5.5rem;
-  min-height: 2rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: inherit;
-  color: ButtonText;
-  background: ButtonFace;
-  border: 1px solid GrayText;
-  cursor: pointer;
-}
-
-.gr-timeline .gr-timeline-mark[aria-pressed="true"] {
-  background: Highlight;
-  color: HighlightText;
-}
-
-.gr-timeline .gr-timeline-mark[aria-current="true"] {
-  border-block-end: 4px solid currentColor;
-}
-
-.gr-timeline button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -3px;
-}
-
-.gr-timeline .gr-timeline-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0.2rem;
-}
-
-.gr-timeline .gr-timeline-control {
-  font: inherit;
-  color: ButtonText;
-  background: ButtonFace;
-  border: 1px solid GrayText;
-  padding: 0.2rem 0.45rem;
-  cursor: pointer;
-}
-
-.gr-timeline .gr-timeline-control[aria-pressed="true"] {
-  border-color: Highlight;
-  box-shadow: inset 0 -2px Highlight;
-}
-
-.gr-timeline .gr-timeline-scroll {
-  touch-action: pan-y;
-  padding-block-end: 0.6rem;
-  user-select: none;
-  cursor: grab;
-}
-
-.gr-timeline .gr-timeline-bucket {
-  box-sizing: border-box;
-  width: 6rem;
-  font: inherit;
-  color: ButtonText;
-  background: ButtonFace;
-  border: 1px solid GrayText;
-  padding: 0.2rem;
-  cursor: pointer;
-}
-
-.gr-timeline .gr-timeline-period {
-  display: block;
-  font-size: 0.75rem;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--timeline-muted);
+  background: var(--timeline-page);
 }
 
 .gr-timeline .gr-timeline-count {
-  font-weight: 650;
-}
-
-.gr-timeline .gr-timeline-incomplete {
-  margin-inline-start: 0.25rem;
-}
-
-.gr-timeline .gr-timeline-bucket[data-density="1"] {
-  background: color-mix(in srgb, ButtonFace, Highlight 9%);
-}
-
-.gr-timeline .gr-timeline-bucket[data-density="2"] {
-  background: color-mix(in srgb, ButtonFace, Highlight 16%);
-}
-
-.gr-timeline .gr-timeline-bucket[data-density="3"] {
-  background: color-mix(in srgb, ButtonFace, Highlight 23%);
-}
-
-.gr-timeline .gr-timeline-bucket[data-density="4"] {
-  background: color-mix(in srgb, ButtonFace, Highlight 30%);
-}
-
-.gr-timeline .gr-timeline-bucket[aria-pressed="true"] {
-  background: Highlight;
-  color: HighlightText;
-}
-
-.gr-timeline .gr-timeline-bucket[aria-pressed="mixed"] {
-  border: 2px dashed Highlight;
-}
-
-.gr-timeline .gr-timeline-bucket[aria-current="true"] {
-  border-block-end: 4px solid currentColor;
-}
-
-.gr-timeline .gr-timeline-break,
-.gr-timeline .gr-timeline-empty {
-  align-self: stretch;
+  align-self: end;
   display: grid;
   place-items: center;
-  box-sizing: border-box;
-  min-width: 5.5rem;
-  padding: 0.2rem;
-  text-align: center;
-  font-size: 0.75rem;
+  min-width: 32px;
+  height: 32px;
+  margin-block-end: 8px;
+  padding-inline: 3px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--timeline-green) var(--timeline-heat, 12%), var(--timeline-page));
+  font: 600 12px ui-monospace, Menlo, monospace;
 }
 
+.gr-timeline .gr-timeline-bucket[data-density="1"] { --timeline-heat: 18%; }
+.gr-timeline .gr-timeline-bucket[data-density="2"] { --timeline-heat: 24%; }
+.gr-timeline .gr-timeline-bucket[data-density="3"] { --timeline-heat: 31%; }
+.gr-timeline .gr-timeline-bucket[data-density="4"] { --timeline-heat: 38%; }
+
+.gr-timeline [data-range]::before,
+.gr-timeline .gr-timeline-crossed::before {
+  content: "";
+  position: absolute;
+  inset: 67px 0 auto;
+  height: 3px;
+  background: var(--timeline-blue);
+  pointer-events: none;
+}
+
+.gr-timeline .gr-timeline-mark[data-range]::before { top: 23px; }
+.gr-timeline [data-range="start"]::before { left: 50%; }
+.gr-timeline [data-range="end"]::before { right: 50%; }
+.gr-timeline [data-range="single"]::before { display: none; }
+
+.gr-timeline [aria-pressed="true"] .gr-timeline-dot,
+.gr-timeline [aria-pressed="true"] .gr-timeline-count {
+  color: var(--timeline-onblue);
+  border-color: var(--timeline-blue);
+  background: var(--timeline-blue);
+}
+
+.gr-timeline [data-range]:not([data-range="inside"])[aria-pressed="true"] .gr-timeline-dot,
+.gr-timeline [data-range]:not([data-range="inside"])[aria-pressed="true"] .gr-timeline-count {
+  box-shadow: 0 0 0 2px var(--timeline-page), 0 0 0 4px var(--timeline-blue);
+}
+
+.gr-timeline [aria-pressed="mixed"] .gr-timeline-count {
+  min-width: 40px;
+  color: var(--timeline-blue);
+  background: var(--timeline-soft);
+  outline: 1.5px dashed var(--timeline-blue);
+  outline-offset: 1px;
+}
+
+.gr-timeline button:hover .gr-timeline-dot,
+.gr-timeline button:hover .gr-timeline-count {
+  outline: 2px solid var(--timeline-blue);
+  outline-offset: 3px;
+}
+
+.gr-timeline [aria-current="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block-end: -6px;
+  width: 10px;
+  height: 6px;
+  background: var(--timeline-ink);
+  clip-path: polygon(0 100%, 50% 0, 100% 100%);
+}
+
+.gr-timeline .gr-timeline-empty,
 .gr-timeline .gr-timeline-break {
-  border-inline: 1px dashed GrayText;
+  position: relative;
+  inset: auto;
+  height: auto;
+  align-content: normal;
+  padding-block-start: 20px;
+}
+
+.gr-timeline .gr-timeline-empty { width: var(--timeline-step); }
+.gr-timeline .gr-timeline-break { width: 70px; font-size: 11px; }
+
+.gr-timeline .gr-timeline-empty::after,
+.gr-timeline .gr-timeline-break::after {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+}
+
+.gr-timeline .gr-timeline-empty::after {
+  content: "";
+  top: 65px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--timeline-line);
+}
+
+.gr-timeline .gr-timeline-break::after {
+  content: "···";
+  top: 57px;
+  color: var(--timeline-muted);
+  background: var(--timeline-page);
+  font: 16px/22px ui-monospace, monospace;
+}
+
+@container (max-width: 575px) {
+  .gr-timeline .gr-timeline-controls { justify-content: center; }
+  .gr-timeline .gr-timeline-levels { margin-inline-start: 0; }
+  .gr-timeline .gr-timeline-levels button { padding-inline: 10px; }
+  .gr-timeline .gr-timeline-locate { order: 0; }
+}
+
+@media (pointer: coarse) {
+  .gr-timeline { --timeline-step: 44px; }
+  .gr-timeline .gr-timeline-control { min-width: 44px; min-height: 44px; }
+  .gr-timeline .gr-timeline-caption { inset-block-start: 0; height: 44px; }
 }
 
 .gr-commit-list {

@@ -229,7 +229,7 @@ func testHistoryStyles(t *testing.T) {
 	rootClass := regexp.MustCompile(`^\.gr-(timeline|commit-list)(?:$|[ :\[>])`)
 	for _, rule := range rules {
 		head := strings.TrimSpace(rule[1])
-		if strings.HasPrefix(head, "@media ") {
+		if strings.HasPrefix(head, "@media ") || strings.HasPrefix(head, "@container ") {
 			continue
 		}
 		for _, selector := range strings.Split(head, ",") {

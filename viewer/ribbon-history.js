@@ -18,6 +18,19 @@ function listen(cleanup, node, type, fn) {
 
 const scales = ["Months", "Days", "Commits"];
 const dayMillis = 86400000;
+const monthFormat = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
+const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const weekdayFormat = new Intl.DateTimeFormat("en", { weekday: "short", timeZone: "UTC" });
+
+function tickLabel(period, scale, size = 1) {
+  const date = new Date((scale === "Months" ? period + "-01" : period) + "T00:00:00Z");
+  if (!Number.isFinite(date.getTime())) return period;
+  const month = monthFormat.format(date);
+  if (scale === "Months") return date.getUTCMonth() === 0 ? month + " ’" + period.slice(2, 4) : month;
+  if (scale === "Days" || size === 2) return dateFormat.format(date);
+  if (size === 1) return date.getUTCDate() + "\n" + month;
+  return weekdayFormat.format(date) + " " + dateFormat.format(date);
+}
 
 function periodFor(day, scale) {
   return scale === "Months" ? day.slice(0, 7) : day;
@@ -61,6 +74,11 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
   const win = doc.defaultView || globalThis;
   const root = element(doc, "div", "gr-timeline");
   const controls = element(doc, "div", "gr-timeline-controls");
+  const pager = element(doc, "div", "gr-timeline-pager");
+  const period = element(doc, "span", "gr-timeline-period");
+  const levels = element(doc, "div", "gr-timeline-levels");
+  levels.setAttribute("role", "group");
+  levels.setAttribute("aria-label", "Timeline zoom");
   const viewport = element(doc, "div", "gr-timeline-scroll");
   const track = element(doc, "div", "gr-timeline-track");
   viewport.setAttribute("role", "group");
@@ -74,6 +92,7 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
   let indices = new Map();
   let slots = [];
   let marks = [];
+  let gaps = [];
   let cleanTrack = [];
   const cleanMount = [];
   let disposed = false;
@@ -84,25 +103,67 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
   let frame;
   let ignorePointerClick = false;
 
-  function control(label, description, fn) {
+  function control(group, label, description, fn) {
     const node = button(doc, "gr-timeline-control", label);
     if (description) node.setAttribute("aria-label", description);
     listen(cleanMount, node, "click", fn);
-    controls.append(node);
+    group.append(node);
     return node;
   }
 
-  control("‹", "Scroll to earlier history", () => { viewport.scrollLeft -= viewport.clientWidth * 0.8; });
-  control("›", "Scroll to later history", () => { viewport.scrollLeft += viewport.clientWidth * 0.8; });
-  control("Show selection", null, () => reveal(slotFor(model.focus ?? model.range?.last)));
-  const zoom = scales.map((level) => control(level, null, () => {
+  function page(direction) {
+    viewport.scrollLeft += direction * viewport.clientWidth * 0.8;
+    updatePager();
+  }
+  const previous = control(pager, "‹", "Scroll to earlier history", () => page(-1));
+  pager.append(period);
+  const next = control(pager, "›", "Scroll to later history", () => page(1));
+  const locate = control(controls, "", "Show selection", revealSelection);
+  const selectedDates = element(doc, "span", "gr-timeline-selected-dates");
+  const target = element(doc, "span", "gr-timeline-target", "◎");
+  target.setAttribute("aria-hidden", "true");
+  locate.append(selectedDates, target);
+  locate.classList.add("gr-timeline-locate");
+  locate.setAttribute("title", "Show selection");
+  controls.append(pager, levels);
+  const zoom = scales.map((level) => control(levels, level, null, () => {
     if (level === scale) return;
-    const position = currentPosition();
+    const position = zoomPosition();
     const active = activeID();
     cancelGesture();
     scale = level;
     render(position, active);
   }));
+
+  function updatePager() {
+    previous.disabled = !viewport.scrollLeft;
+    next.disabled = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft < 1;
+    const { left, right } = viewport.getBoundingClientRect();
+    let firstDay;
+    let lastDay;
+    for (const { first, last, node } of slots) {
+      const rect = node.getBoundingClientRect();
+      const center = (rect.left + rect.right) / 2;
+      if (center >= right) break;
+      if (center < left) continue;
+      firstDay ??= model.entries[first].day;
+      lastDay = model.entries[last].day;
+    }
+    if (!firstDay) {
+      period.replaceChildren(model.entries.length ? "…" : "—");
+      return;
+    }
+    const firstYear = firstDay.slice(0, 4);
+    const lastYear = lastDay.slice(0, 4);
+    const firstMonth = tickLabel(firstDay.slice(0, 7), "Months").split(" ")[0];
+    const lastMonth = tickLabel(lastDay.slice(0, 7), "Months").split(" ")[0];
+    period.replaceChildren(firstYear !== lastYear ? firstYear + " – " + lastYear
+      : scale === "Months" ? firstYear : (firstMonth === lastMonth ? firstMonth : firstMonth + " – " + lastMonth) + " " + firstYear);
+  }
+
+  listen(cleanMount, viewport, "scroll", updatePager);
+  const resize = win.ResizeObserver && new win.ResizeObserver(updatePager);
+  resize?.observe(viewport);
 
   function toIDs({ first, last }) {
     return { first: model.entries[first].id, last: model.entries[last].id };
@@ -125,6 +186,20 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
 
   function highlight(preview) {
     const { first, last } = preview ?? bounds(model.range);
+    const from = model.entries[first]?.day;
+    const to = model.entries[last]?.day;
+    locate.disabled = !from || !to;
+    if (from && to) {
+      const a = tickLabel(from, "Days");
+      const b = tickLabel(to, "Days");
+      const fromYear = from.slice(0, 4);
+      const toYear = to.slice(0, 4);
+      selectedDates.replaceChildren(from === to ? b + " " + toYear
+        : (from.slice(0, 7) === to.slice(0, 7) ? String(Number(from.slice(8))) : a)
+          + (fromYear === toYear ? "" : " " + fromYear) + "–" + b + " " + toYear);
+    } else {
+      selectedDates.replaceChildren();
+    }
     const focus = indices.get(model.focus);
     for (const mark of marks) {
       const total = mark.last - mark.first + 1;
@@ -136,19 +211,26 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       } else {
         mark.node.removeAttribute("aria-current");
       }
+      if (!mark.dayLabel && count) {
+        const starts = first >= mark.first && first <= mark.last;
+        const ends = last >= mark.first && last <= mark.last;
+        mark.node.setAttribute("data-range", starts && ends ? "single" : starts ? "start" : ends ? "end" : "inside");
+      } else {
+        mark.node.removeAttribute("data-range");
+      }
       if (!mark.bucket) continue;
       const incomplete = mark.first === 0 && model.hasEarlier;
       const quantity = count > 0 && count < total ? count + "/" + total : String(total);
       mark.node.replaceChildren(
-        element(doc, "span", "gr-timeline-period", mark.period),
-        element(doc, "span", "gr-timeline-count", quantity),
-        ...(incomplete ? [element(doc, "span", "gr-timeline-incomplete", "*")] : []),
+        element(doc, "span", "gr-timeline-tick", tickLabel(mark.period, scale)),
+        element(doc, "span", "gr-timeline-count", quantity + (incomplete ? "*" : "")),
       );
       mark.node.setAttribute("aria-label", [
         mark.period, total + " commits", count + " selected", ...(incomplete ? ["History may be incomplete"] : []),
       ].join(", "));
       mark.node.setAttribute("data-density", Math.min(4, Math.floor(Math.log2(total))));
     }
+    for (const gap of gaps) gap.node.classList.toggle("gr-timeline-crossed", first < gap.index && last >= gap.index);
   }
 
   function clearTrack() {
@@ -156,6 +238,7 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     cleanTrack = [];
     slots = [];
     marks = [];
+    gaps = [];
     track.replaceChildren();
   }
 
@@ -185,40 +268,58 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     bind(node, mark);
   }
 
-  function addGap(previous, current) {
+  function addGap(previous, { period: current, first: index }) {
     const from = periodNumber(previous, scale);
     const count = periodNumber(current, scale) - from - 1;
     if (count > 0 && count <= 2 && scale !== "Commits") {
       for (let step = 1; step <= count; step++) {
-        track.append(element(doc, "span", "gr-timeline-empty", periodLabel(from + step, scale)));
+        const date = periodLabel(from + step, scale);
+        const node = element(doc, "span", "gr-timeline-empty", tickLabel(date, scale));
+        node.setAttribute("title", date);
+        gaps.push({ node, index });
+        track.append(node);
       }
-    } else if (count > 0) {
+    } else if (count > 2) {
       const unit = scale === "Months" ? "month" : "day";
-      track.append(element(doc, "span", "gr-timeline-break", count + " " + unit + (count === 1 ? "" : "s")));
+      const description = count + " " + unit + "s";
+      const node = element(doc, "span", "gr-timeline-break", count + (scale === "Months" ? "mo gap" : "d gap"));
+      node.setAttribute("title", description);
+      gaps.push({ node, index });
+      track.append(node);
     }
   }
 
   function render(position, active) {
     clearTrack();
+    track.setAttribute("data-scale", scale);
     zoom.forEach((node, i) => node.setAttribute("aria-pressed", scales[i] === scale));
-    let previous;
+    let lastPeriod;
+    let shaded = true;
     for (const run of timelineGroups(model.entries, scale)) {
-      if (previous) addGap(previous, run.period);
-      previous = run.period;
+      if (lastPeriod) addGap(lastPeriod, run);
+      lastPeriod = run.period;
       if (scale !== "Commits") {
         const node = button(doc, "gr-timeline-bucket");
         addSlot(track, node, { ...run, node, bucket: true });
         continue;
       }
       const group = element(doc, "div", "gr-timeline-group");
-      const label = button(doc, "gr-timeline-day", run.period);
-      group.append(label);
+      group.classList.toggle("gr-timeline-shaded", shaded);
+      shaded = !shaded;
+      const size = run.last - run.first + 1;
+      const label = button(doc, "gr-timeline-day", tickLabel(run.period, scale, size));
+      label.setAttribute("aria-label", "Select " + size + " on " + run.period);
+      const caption = element(doc, "div", "gr-timeline-caption");
+      caption.append(label);
+      group.append(caption);
       bind(label, { ...run, node: label, dayLabel: true });
       for (let index = run.first; index <= run.last; index++) {
-        const { label, day, subject } = model.entries[index];
-        const node = button(doc, "gr-timeline-mark", label);
-        node.setAttribute("title", subject);
-        node.setAttribute("aria-label", [label, day, subject].join(", "));
+        const { id, label, day, subject } = model.entries[index];
+        const node = button(doc, "gr-timeline-mark");
+        const description = [label, day, subject, ...(id === label ? [] : [id])].filter(Boolean).join(", ");
+        node.setAttribute("title", description);
+        node.setAttribute("aria-label", description);
+        node.append(element(doc, "span", "gr-timeline-dot"));
         addSlot(group, node, { first: index, last: index, node });
       }
       track.append(group);
@@ -226,7 +327,8 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     highlight();
     if (position) {
       const slot = slotFor(position.id);
-      const shift = slot ? slot.node.getBoundingClientRect().left - viewport.getBoundingClientRect().left : 0;
+      const rect = slot?.node.getBoundingClientRect();
+      const shift = rect ? (position.center ? (rect.left + rect.right) / 2 : rect.left) - viewport.getBoundingClientRect().left : 0;
       viewport.scrollLeft = slot ? viewport.scrollLeft + shift - position.left : position.scroll;
       savedPosition = slot ? { ...position, actualScroll: viewport.scrollLeft } : undefined;
     } else {
@@ -235,6 +337,7 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     const next = active && slotFor(active.id);
     const label = next && active.dayLabel && marks.find((mark) => mark.dayLabel && next.first >= mark.first && next.first <= mark.last);
     (label || next)?.node.focus({ preventScroll: true });
+    updatePager();
   }
 
   function slotFor(id) {
@@ -258,12 +361,45 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
     };
   }
 
+  function zoomPosition() {
+    const { left, right } = viewport.getBoundingClientRect();
+    const visible = (slot) => {
+      const rect = slot.node.getBoundingClientRect();
+      const center = (rect.left + rect.right) / 2;
+      return center >= left && center < right;
+    };
+    const inspected = slotFor(model.focus);
+    const { first, last } = bounds(model.range);
+    const selected = slots.filter((slot) => slot.first <= last && slot.last >= first && visible(slot));
+    const slot = inspected && visible(inspected) ? inspected : selected[Math.floor(selected.length / 2)];
+    if (!slot) return currentPosition();
+    const rect = slot.node.getBoundingClientRect();
+    const index = slot === inspected ? indices.get(model.focus) : Math.max(slot.first, first);
+    return { id: model.entries[index].id, left: (rect.left + rect.right) / 2 - left, center: true, scroll: viewport.scrollLeft };
+  }
+
+  function revealSelection() {
+    const first = slotFor(model.range?.first);
+    const last = slotFor(model.range?.last);
+    if (!first || !last) return;
+    const start = first.node.getBoundingClientRect().left;
+    const end = last.node.getBoundingClientRect().right;
+    const visible = viewport.getBoundingClientRect();
+    if (end - start <= visible.right - visible.left) {
+      viewport.scrollLeft += (start + end - visible.left - visible.right) / 2;
+      updatePager();
+    } else {
+      reveal(slotFor(model.focus) ?? last);
+    }
+  }
+
   function reveal(slot) {
     if (!slot) return;
     const rect = slot.node.getBoundingClientRect();
     const visible = viewport.getBoundingClientRect();
     if (rect.left < visible.left) viewport.scrollLeft += rect.left - visible.left;
     if (rect.right > visible.right) viewport.scrollLeft += rect.right - visible.right;
+    updatePager();
   }
 
   function showGestureAt(x) {
@@ -378,6 +514,7 @@ export function mountTimeline(container, initial, { onSelect } = {}) {
       disposed = true;
       cancelGesture();
       clearTrack();
+      resize?.disconnect();
       for (const cleanup of cleanMount) cleanup();
       root.remove();
     },
