@@ -37,6 +37,7 @@ In a trusted repository, run `git ribbon` to review staged and unstaged changes 
 </details>
 
 Run `git ribbon --history` to browse first-parent history from `HEAD`. Give the command a commit or branch name to choose a different tip.
+Select a range and open **Files** to read its changes in the same tree and continuous diff as an ordinary review.
 The history browser is read-only and runs on loopback until you press Ctrl+C. [Choose a history range](docs/guide.md#1-choose-what-to-compare).
 
 ## Compare images

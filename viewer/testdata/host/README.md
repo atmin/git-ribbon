@@ -36,6 +36,8 @@ For inspection, the comparison containers are `#review` and `#history`. The latt
 ## Version history
 
 Open `/history` on the same origin. Select a range, then choose a row to compare it with its stored parent.
+Blue marks and rings show the selection. A separate marker shows which version you are inspecting.
+Switch to **Days** or **Months** to see counts and partial selections.
 Choose **Use Draft as baseline** while viewing the combined comparison.
 From an inspection, choose **All N versions** to return to the combined file and scroll offset.
 The Imported row demonstrates a version with an unavailable parent.

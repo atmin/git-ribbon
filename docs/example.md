@@ -72,3 +72,5 @@ Look for the two lines of code under `src/client.js`. The chart comment includes
 ---
 
 Ready to try this in your repository? [Review your own changes with Git Ribbon](guide.md).
+
+To browse past commits, run `git ribbon --history` and open **Files** to use the tree and continuous diff in a read-only comparison. [Browse repository history](guide.md#1-choose-what-to-compare).

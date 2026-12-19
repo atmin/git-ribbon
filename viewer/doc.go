@@ -73,6 +73,8 @@
 // Supply model.range as ordered endpoint IDs { first, last } or null.
 // Supply model.focus as an inspected ID inside the range or null.
 // Set model.hasEarlier when the oldest visible bucket may be incomplete.
+// Commit dots include the entry label in accessible names and hover details.
+// Day and month cells expose period dates and counts.
 //
 // onSelect receives an inclusive range. onInspect receives an ID.
 // onVisible receives the IDs visible in the list's scroll area.

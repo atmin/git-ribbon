@@ -58,11 +58,19 @@ A range starting at a root commit compares against the empty tree.
 A range starting at a commit whose first parent is unavailable cannot be compared. Choose a later first commit.
 
 Drag or Shift-click to select an inclusive range. Switch among **Commits**, **Days** and **Months** without changing the selected endpoints.
-A day or month marked `4/6` has four of its six loaded commits selected. An asterisk marks a bucket that may be incomplete.
+In **Commits**, each dot is one commit. A blue line connects the selected commits, rings mark the ends, and a triangle marks the commit you are inspecting.
+In **Days** and **Months**, green cells show commit counts. A dashed cell marked `4/6` has four of its six loaded commits selected. An asterisk marks a bucket that may be incomplete.
+Use the arrows beside the visible period to page through the timeline. Choose the selected dates to bring the range back into view.
 The diff compares the first parent of the first selected commit with the last selected commit.
 The toolbar totals describe that net change. Individual totals load as rows come into view.
 Choose a row in **Commits** to inspect its own changes, even when the combined diff is empty.
 **All N commits** restores the combined diff, its file and your reading position.
+
+Open **Files** to use the same tree and continuous comparison as an ordinary review. The highlighted path follows your scroll. Pick a path to jump to its changes or summary.
+The tree stacks above the diff on narrow screens. On wider layouts, drag or use the keyboard to resize its divider.
+Close **Files** to read the current file at full width. Reopen **Files** to continue at the same line.
+On narrow screens, **Commits** opens over the diff. Select a commit or press Escape to close the overlay.
+The same controls work in the combined comparison and during inspection.
 
 The history browser is read-only. To leave comments and copy a Markdown review, open a regular HTML review using one of the commands above.
 
