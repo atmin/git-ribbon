@@ -73,6 +73,7 @@ type History struct {
 	pages    map[string]HistoryPage
 	next     string
 	order    map[string]int
+	loaded   []string
 	boundary string
 }
 
@@ -234,7 +235,9 @@ func (h *History) Page(ctx context.Context, cursor string) (HistoryPage, error) 
 		return clonePage(cached), nil
 	}
 	for i := len(page.Entries) - 1; i >= 0; i-- {
-		h.order[page.Entries[i].ID] = len(h.order)
+		id := page.Entries[i].ID
+		h.order[id] = len(h.loaded)
+		h.loaded = append(h.loaded, id)
 	}
 	h.pages[cursor] = page
 	h.next = page.Next
