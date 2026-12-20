@@ -85,9 +85,9 @@ test("the selected run connects endpoints and shows inspection separately", (t) 
   assert.equal(container.byTag("select")[0].value, "Days");
   const [first, last] = container.byClass("gr-timeline-bucket");
   assert.equal(first.getAttribute("aria-pressed"), "mixed");
-  assert.match(first.textContent, /2\/3/);
+  assert.equal(first.byClass("gr-timeline-count")[0].textContent, "3");
   assert.equal(last.getAttribute("aria-pressed"), "mixed");
-  assert.match(last.textContent, /1\/2/);
+  assert.equal(last.byClass("gr-timeline-count")[0].textContent, "2");
   assert.equal(container.byClass("gr-timeline-selected-dates")[0].textContent, "1–2 Feb 2026");
 });
 
@@ -267,22 +267,77 @@ test("zoom retains selected IDs through leap day, gaps and earlier entries", (t)
   const handle = mountTimeline(container, model, { onSelect: (range) => calls.push(range) });
   const buckets = () => container.byClass("gr-timeline-bucket");
   setZoom(container, "Days");
-  assert.match(buckets()[0].textContent, /29 Feb.*4/);
+  assert.equal(buckets()[0].byClass("gr-timeline-count")[0].textContent, "4");
   assert.match(buckets()[0].getAttribute("aria-label"), /incomplete/i);
   assert.equal(container.byClass("gr-timeline-break")[0].getAttribute("title"), "60 days");
   assert.equal(buckets().filter((node) => /2024-02-29/.test(node.getAttribute("aria-label"))).length, 2);
   const prepended = [entry("older", leap[0].day), entry("old", leap[0].day), ...model.entries];
   handle.update({ ...model, entries: prepended, hasEarlier: false });
-  assert.match(buckets()[0].textContent, /4\/6/);
+  assert.equal(buckets()[0].style["--timeline-fraction"], "0.6666666666666666turn");
   assert.doesNotMatch(buckets()[0].getAttribute("aria-label"), /incomplete/i);
   setZoom(container, "Months");
-  assert.match(buckets()[0].textContent, /Feb.*4\/6/);
+  assert.match(buckets()[0].textContent, /Feb.*6/);
   assert.equal(container.byClass("gr-timeline-empty")[0].getAttribute("title"), "2024-04");
   handle.update({ ...model, entries: prepended, hasEarlier: true });
   assert.match(buckets()[0].getAttribute("aria-label"), /incomplete/i);
   assert.deepEqual(calls, []);
   buckets()[0].click();
   assert.deepEqual(calls, [{ first: "older", last: "3" }]);
+});
+
+test("circles keep their totals while the arc tracks selection and preview", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const items = Array.from({ length: 13 }, (_, i) => ({
+    id: String(i), day: i < 12 ? "2026-02-01" : "2026-03-01", label: String(i),
+  }));
+  const model = { entries: items, range: null, hasEarlier: true };
+  const handle = mountTimeline(container, model);
+  setZoom(container, "Days");
+  const [first, last] = container.byClass("gr-timeline-bucket");
+  const total = first.byClass("gr-timeline-count")[0];
+  const viewport = container.byClass("gr-timeline-scroll")[0];
+  for (const n of [0, 1, 4, 11, 12]) {
+    const range = n ? { first: "0", last: String(n - 1) } : null;
+    handle.update({ ...model, range, focus: n ? "0" : undefined });
+    assert.equal(first.byClass("gr-timeline-count")[0], total);
+    assert.equal(total.textContent, "12");
+    assert.equal(first.style["--timeline-fraction"], n / 12 + "turn");
+    assert.equal(first.getAttribute("aria-pressed"), n === 12 ? "true" : n ? "mixed" : "false");
+    assert.equal(first.getAttribute("aria-current"), n ? "true" : null);
+    assert.equal(first.getAttribute("data-range"), n ? "single" : null);
+    assert.match(first.getAttribute("title"), new RegExp("12 commits, " + n + " selected"));
+    assert.match(first.getAttribute("aria-label"), /history may be incomplete/i);
+  }
+  assert.equal(last.byClass("gr-timeline-count")[0].textContent, "1");
+  first.fire("focus");
+  const readout = container.byClass("gr-timeline-focus-count")[0];
+  assert.equal(readout.hidden, false);
+  assert.equal(readout.textContent, "12 of 12 selected");
+  first.fire("blur");
+  assert.equal(readout.hidden, true);
+  env.doc.rectOf = (node) => node === first ? { left: 0, right: 100 } : node === last
+    ? { left: 100, right: 200 } : { left: 0, right: 200 };
+  viewport.fire("pointerdown", { pointerId: 7, target: last, clientX: 150 });
+  viewport.fire("pointermove", { pointerId: 7, target: first, clientX: 50 });
+  assert.equal(last.style["--timeline-fraction"], "1turn");
+  viewport.fire("pointercancel", { pointerId: 7 });
+  assert.equal(last.style["--timeline-fraction"], "0turn");
+  setZoom(container, "Months");
+  assert.equal(container.byClass("gr-timeline-bucket")[0].byClass("gr-timeline-count")[0].textContent, "12");
+});
+
+test("large groups abbreviate only the visual total", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const items = Array.from({ length: 1040 }, (_, i) => ({ id: String(i), day: "2026-02-01" }));
+  mountTimeline(container, { entries: items, range: null });
+  setZoom(container, "Months");
+  const [bucket] = container.byClass("gr-timeline-bucket");
+  assert.match(bucket.textContent, /1k/i);
+  assert.match(bucket.getAttribute("aria-label"), /1040 commits/);
 });
 
 test("prepending into the host array keeps mark IDs and viewport identity", (t) => {

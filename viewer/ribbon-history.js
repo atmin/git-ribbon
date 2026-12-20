@@ -81,10 +81,13 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   levels.setAttribute("aria-label", "Timeline scale controls");
   const viewport = element(doc, "div", "gr-timeline-scroll");
   const track = element(doc, "div", "gr-timeline-track");
+  const focusCount = element(doc, "span", "gr-timeline-focus-count");
+  focusCount.hidden = true;
+  focusCount.setAttribute("aria-hidden", "true");
   viewport.setAttribute("role", "group");
   viewport.setAttribute("aria-label", "Commit timeline. Drag or Shift-click to extend the selection.");
   viewport.append(track);
-  root.append(controls, viewport);
+  root.append(controls, viewport, focusCount);
   container.replaceChildren(root);
 
   let model = { entries: [], range: null };
@@ -106,6 +109,8 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   let wheelTime = -Infinity;
   let wheelRequested = false;
   let ignorePointerClick = false;
+  const scaleAnimations = new Set();
+  let focusedBucket;
 
   function control(group, label, description, fn) {
     const node = button(doc, "gr-timeline-control", label);
@@ -160,8 +165,24 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     const active = activeID();
     const zoomHadFocus = doc.activeElement === (level === scales[0] ? zoomOut
       : level === scales.at(-1) ? zoomIn : null);
+    const split = scales.indexOf(level) > scales.indexOf(scale);
     scale = level;
     render(position, active);
+    if (!win.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      const { left, right } = viewport.getBoundingClientRect();
+      for (let i = slotAtLeft(left); i < slots.length; i++) {
+        const { node, visual } = slots[i];
+        if (node.getBoundingClientRect().left >= right) break;
+        const animation = visual.animate?.(
+          [{ transform: split ? "scaleX(0.75)" : "scaleX(1.2)" }, { transform: "none" }],
+          { duration: 130, easing: "ease-out" },
+        );
+        if (!animation) continue;
+        scaleAnimations.add(animation);
+        const release = () => scaleAnimations.delete(animation);
+        animation.finished.then(release, release);
+      }
+    }
     if (zoomHadFocus) zoomMenu.focus({ preventScroll: true });
   }
 
@@ -277,20 +298,23 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
       }
       if (!mark.bucket) continue;
       const incomplete = mark.first === 0 && model.hasEarlier;
-      const quantity = count > 0 && count < total ? count + "/" + total : String(total);
-      mark.node.replaceChildren(
-        element(doc, "span", "gr-timeline-tick", tickLabel(mark.period, scale)),
-        element(doc, "span", "gr-timeline-count", quantity + (incomplete ? "*" : "")),
-      );
-      mark.node.setAttribute("aria-label", [
-        mark.period, total + " commits", count + " selected", ...(incomplete ? ["History may be incomplete"] : []),
-      ].join(", "));
-      mark.node.setAttribute("data-density", Math.min(4, Math.floor(Math.log2(total))));
+      mark.incomplete.hidden = !incomplete;
+      mark.selectionCount = count + " of " + total + " selected";
+      if (focusedBucket === mark) focusCount.replaceChildren(mark.selectionCount);
+      mark.node.style.setProperty("--timeline-fraction", count / total + "turn");
+      const description = mark.period + ", " + total + (total === 1 ? " commit" : " commits")
+        + ", " + count + " selected" + (incomplete ? ", History may be incomplete" : "");
+      mark.node.setAttribute("aria-label", description);
+      mark.node.setAttribute("title", description);
     }
     for (const gap of gaps) gap.node.classList.toggle("gr-timeline-crossed", first < gap.index && last >= gap.index);
   }
 
   function clearTrack() {
+    for (const animation of scaleAnimations) animation.cancel();
+    scaleAnimations.clear();
+    focusedBucket = undefined;
+    focusCount.hidden = true;
     for (const cleanup of cleanTrack) cleanup();
     cleanTrack = [];
     slots = [];
@@ -301,6 +325,17 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
 
   function bind(node, mark) {
     marks.push(mark);
+    if (mark.bucket) {
+      listen(cleanTrack, node, "focus", () => {
+        focusedBucket = mark;
+        focusCount.replaceChildren(mark.selectionCount);
+        focusCount.hidden = false;
+      });
+      listen(cleanTrack, node, "blur", () => {
+        focusedBucket = undefined;
+        focusCount.hidden = true;
+      });
+    }
     listen(cleanTrack, node, "click", (event) => {
       if (event.detail > 0 && ignorePointerClick) return;
       choose(startFor(mark, event.shiftKey), mark);
@@ -367,7 +402,14 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
       lastPeriod = run.period;
       if (scale !== "Commits") {
         const node = button(doc, "gr-timeline-bucket");
-        addSlot(track, node, { ...run, node, bucket: true });
+        const total = run.last - run.first + 1;
+        const countLabel = total < 1000 ? String(total) : Math.floor(total / 1000) + "k";
+        const visual = element(doc, "span", "gr-timeline-count", countLabel);
+        const incomplete = element(doc, "span", "gr-timeline-incomplete", "*");
+        incomplete.setAttribute("aria-hidden", "true");
+        node.setAttribute("data-density", Math.min(4, Math.floor(Math.log2(total))));
+        node.append(element(doc, "span", "gr-timeline-tick", tickLabel(run.period, scale)), visual, incomplete);
+        addSlot(track, node, { ...run, node, visual, incomplete, bucket: true });
         continue;
       }
       const group = element(doc, "div", "gr-timeline-group");
@@ -386,8 +428,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
         const description = [label, day, subject, ...(id === label ? [] : [id])].filter(Boolean).join(", ");
         node.setAttribute("title", description);
         node.setAttribute("aria-label", description);
-        node.append(element(doc, "span", "gr-timeline-dot"));
-        addSlot(group, node, { first: index, last: index, node });
+        const visual = element(doc, "span", "gr-timeline-dot");
+        node.append(visual);
+        addSlot(group, node, { first: index, last: index, node, visual });
       }
       track.append(group);
     }

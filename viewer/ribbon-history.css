@@ -1,4 +1,5 @@
 .gr-timeline {
+  position: relative;
   direction: ltr;
   color-scheme: light dark;
   --timeline-page: light-dark(#fff, #181a1b);
@@ -257,13 +258,34 @@
   align-self: end;
   display: grid;
   place-items: center;
-  min-width: 32px;
+  width: 32px;
   height: 32px;
   margin-block-end: 8px;
-  padding-inline: 3px;
-  border-radius: 8px;
+  border-radius: 50%;
   background: color-mix(in srgb, var(--timeline-green) var(--timeline-heat, 12%), var(--timeline-page));
   font: 600 12px ui-monospace, Menlo, monospace;
+}
+
+.gr-timeline .gr-timeline-bucket[aria-pressed]:not([aria-pressed="false"]) .gr-timeline-count::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(var(--timeline-blue) var(--timeline-fraction), transparent 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  pointer-events: none;
+}
+
+.gr-timeline [aria-pressed="mixed"] .gr-timeline-count {
+  outline: 1px dashed var(--timeline-blue);
+  outline-offset: 4px;
+}
+
+.gr-timeline .gr-timeline-incomplete {
+  position: absolute;
+  inset: 49px 5px auto auto;
+  color: var(--timeline-muted);
+  line-height: 1;
 }
 
 .gr-timeline .gr-timeline-bucket[data-density="1"] { --timeline-heat: 18%; }
@@ -271,8 +293,8 @@
 .gr-timeline .gr-timeline-bucket[data-density="3"] { --timeline-heat: 31%; }
 .gr-timeline .gr-timeline-bucket[data-density="4"] { --timeline-heat: 38%; }
 
-.gr-timeline [data-range]::before,
-.gr-timeline .gr-timeline-crossed::before {
+.gr-timeline .gr-timeline-mark[data-range]::before,
+.gr-timeline [data-scale="Commits"] .gr-timeline-crossed::before {
   content: "";
   position: absolute;
   inset: 67px 0 auto;
@@ -286,30 +308,43 @@
 .gr-timeline [data-range="end"]::before { right: 50%; }
 .gr-timeline [data-range="single"]::before { display: none; }
 
-.gr-timeline [aria-pressed="true"] .gr-timeline-dot,
-.gr-timeline [aria-pressed="true"] .gr-timeline-count {
+.gr-timeline [aria-pressed="true"] .gr-timeline-dot {
   color: var(--timeline-onblue);
   border-color: var(--timeline-blue);
   background: var(--timeline-blue);
 }
 
-.gr-timeline [data-range]:not([data-range="inside"])[aria-pressed="true"] .gr-timeline-dot,
-.gr-timeline [data-range]:not([data-range="inside"])[aria-pressed="true"] .gr-timeline-count {
+.gr-timeline [data-range]:not([data-range="inside"])[aria-pressed="true"] .gr-timeline-dot {
   box-shadow: 0 0 0 2px var(--timeline-page), 0 0 0 4px var(--timeline-blue);
 }
 
-.gr-timeline [aria-pressed="mixed"] .gr-timeline-count {
-  min-width: 40px;
-  color: var(--timeline-blue);
-  background: var(--timeline-soft);
-  outline: 1.5px dashed var(--timeline-blue);
-  outline-offset: 1px;
-}
-
-.gr-timeline button:hover .gr-timeline-dot,
-.gr-timeline button:hover .gr-timeline-count {
+.gr-timeline button:hover .gr-timeline-dot {
   outline: 2px solid var(--timeline-blue);
   outline-offset: 3px;
+}
+
+.gr-timeline .gr-timeline-bucket:hover .gr-timeline-tick {
+  color: var(--timeline-blue);
+  text-decoration: underline;
+}
+
+.gr-timeline .gr-timeline-focus-count {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  inset: auto auto 0 50%;
+  translate: -50% 0;
+  padding-inline: 5px;
+  border: 1px solid var(--timeline-edge);
+  border-radius: 4px;
+  color: var(--timeline-ink);
+  background: var(--timeline-page);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.gr-timeline:has(.gr-timeline-bucket:focus-visible) .gr-timeline-focus-count:not([hidden]) {
+  display: block;
 }
 
 .gr-timeline [aria-current="true"]::after {
@@ -369,6 +404,20 @@
   .gr-timeline .gr-timeline-control { min-width: 44px; min-height: 44px; }
   .gr-timeline .gr-timeline-scale { min-height: 44px; }
   .gr-timeline .gr-timeline-caption { inset-block-start: 0; height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .gr-timeline {
+    --timeline-blue: Highlight;
+    --timeline-page: Canvas;
+    --timeline-ink: CanvasText;
+  }
+  .gr-timeline .gr-timeline-count { border: 1px solid CanvasText; }
+  .gr-timeline .gr-timeline-count::before,
+  .gr-timeline .gr-timeline-mark[data-range]::before,
+  .gr-timeline [data-scale="Commits"] .gr-timeline-crossed::before,
+  .gr-timeline .gr-timeline-mark[aria-pressed="true"] .gr-timeline-dot,
+  .gr-timeline [aria-current="true"]::after { forced-color-adjust: none; }
 }
 
 .gr-commit-list {
