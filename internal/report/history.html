@@ -43,14 +43,24 @@
     </div>
     <div id="timeline"></div>
   </section>
-  <div class="history-toolbar">
-    <div class="history-controls" role="group" aria-label="Sidebar">
-      <button id="show-commits" type="button" class="history-button" aria-controls="commit-list">Commits</button>
-      <button id="show-files" type="button" class="history-button" aria-controls="diff">Files</button>
-    </div>
-  </div>
   <div class="history-layout" id="layout">
-    <aside id="sidebar" class="history-sidebar" aria-label="Commits">
+    <div class="history-nav">
+      <button id="toggle-sidebar" type="button" class="history-button" aria-label="Toggle sidebar" aria-controls="sidebar-tabs">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg>
+      </button>
+      <div id="sidebar-tabs" class="history-tabs" role="tablist" aria-label="History sidebar" hidden>
+        <button id="show-commits" type="button" class="history-button" role="tab" aria-controls="sidebar">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h5m6 0h5"/><circle cx="10" cy="10" r="3"/></svg>
+          <span class="history-tab-label">Commits</span><span id="commits-count" class="history-tab-count"></span>
+        </button>
+        <button id="show-files" type="button" class="history-button" role="tab" aria-controls="ribbon-tree">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 3h7l3 3v9h-3M5 6h7l3 3v8H5z"/></svg>
+          <span class="history-tab-label">Files</span><span id="files-count" class="history-tab-count"></span>
+        </button>
+      </div>
+    </div>
+    <nav id="ribbon-tree" class="ribbon-tree" role="tabpanel" aria-labelledby="show-files" hidden></nav>
+    <aside id="sidebar" class="history-sidebar" role="tabpanel" aria-labelledby="show-commits" hidden>
       <div id="commit-list"></div>
       <button id="retry-counts" type="button" class="history-button" hidden>Retry commit totals</button>
     </aside>

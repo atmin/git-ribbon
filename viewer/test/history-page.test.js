@@ -19,12 +19,14 @@ function setup(t, overrides = {}) {
   const env = fakeDom();
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
-    "history-app", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
+    "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "ribbon-tree", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
     "toggle-timeline", "previous-commit", "next-commit", "scope-position", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
     "details-copy", "details-copy-id", "details-locate", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
   ];
   const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
+  ui["ribbon-tree"].setAttribute("class", "ribbon-tree");
+  ui.layout.append(ui["ribbon-tree"]);
   Object.assign(ui["diff-scroll"], { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
   ui["diff-scroll"].append(ui.diff);
   ui["scope-details"].append(ui["details-text"], ui["details-status"], ui["details-close"]);
@@ -327,6 +329,7 @@ test("visible count requests settle even when a row has no totals", async (t) =>
   });
   await page.ready;
   select({ first: "c2", last: "c4" });
+  ui["show-commits"].click();
   visible(["c2", "c3"]);
   visible(["c2", "c3"]);
   assert.equal(calls.filter(({ route }) => route === "counts").length, 1);
@@ -350,14 +353,16 @@ test("compact selection keeps either bounded panel open and the diff interactive
   await page.ready;
   await until(() => ui.diff.textContent.includes("No changes"));
   assert.equal(ui.sidebar.hidden, true);
+  ui["toggle-sidebar"].click();
   ui["show-commits"].click();
   assert.equal(ui["history-app"].fire("keydown", { key: "Escape", target: ui["diff-scroll"] }).defaultPrevented, true);
   assert.equal(ui.sidebar.hidden, true, "Escape also closes the navigator when the reader is empty");
+  ui["toggle-sidebar"].click();
   ui["show-files"].click();
   assert.equal(ui.sidebar.hidden, true);
   assert.notEqual(ui.comparison.inert, true);
   select({ first: "c2", last: "c4" });
-  assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
+  assert.equal(ui["show-files"].getAttribute("aria-selected"), "true");
   assert.equal(ui.sidebar.hidden, true);
   ui["show-commits"].click();
   assert.equal(ui.sidebar.hidden, false);
@@ -367,8 +372,75 @@ test("compact selection keeps either bounded panel open and the diff interactive
   assert.equal(ui.sidebar.hidden, false);
   ui["history-app"].fire("keydown", { key: "Escape", target: ui["commit-list"].byTag("button")[0] });
   assert.equal(ui.sidebar.hidden, true);
-  assert.equal(ui["show-commits"].focused, 2);
+  assert.equal(ui["toggle-sidebar"].focused, 2);
   assert.equal(ui["commit-list"].byTag("button").length, 3);
+});
+
+test("desktop Files stays open on a second click and the toggle remembers the last tab", async (t) => {
+  const { page, ui, calls } = setup(t);
+  await page.ready;
+  await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
+  assert.equal(ui["show-files"].getAttribute("aria-selected"), "true");
+  assert.equal(ui["sidebar-tabs"].hidden, false);
+  assert.equal(ui["files-count"].textContent, "3");
+  assert.equal(ui.diff.byClass("ribbon-tree")[0], ui["ribbon-tree"]);
+  const section = ui.diff.byClass("ribbon-current")[0];
+  ui["show-files"].click();
+  assert.equal(ui.diff.byClass("ribbon-current")[0], section);
+  const event = ui["show-files"].fire("keydown", { key: "ArrowLeft" });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(ui["show-commits"].getAttribute("aria-selected"), "true");
+  assert.equal(ui["show-commits"].focused, 1);
+  assert.equal(ui.diff.byClass("ribbon-current")[0], section);
+  ui["toggle-sidebar"].click();
+  assert.equal(ui["sidebar-tabs"].hidden, true);
+  await until(() => !ui.diff.byClass("ribbon-current").length);
+  ui["toggle-sidebar"].click();
+  assert.equal(ui["sidebar-tabs"].hidden, false);
+  assert.equal(ui["show-commits"].getAttribute("aria-selected"), "true");
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+});
+
+test("closing and reopening the sidebar cancels pending records but keeps the active line and index", async (t) => {
+  const pending = [];
+  const anchor = { side: "new", line: 2, offset: 3 };
+  const restored = [];
+  const { page, ui, calls, env } = setup(t, {
+    file: ({ ordinal }) => {
+      if (ordinal !== 2) return packed.Records[ordinal];
+      const task = Promise.withResolvers();
+      pending.push(task);
+      return task.promise;
+    },
+    mount(container, record, options) {
+      const handle = mount(container, record, options);
+      handle.anchor = () => anchor;
+      handle.restore = (saved) => (restored.push(saved), true);
+      return handle;
+    },
+  });
+  env.doc.rectOf = (node) => {
+    const top = node.hasClass("ribbon-section") ? Number(node.getAttribute("data-index")) * 90 : 0;
+    return { top, bottom: top + 90, height: 90, width: 900 };
+  };
+  await page.ready;
+  await until(() => ui.diff.byClass("gr-viewer").length === 1);
+  env.flush();
+  await until(() => pending.length === 1);
+  const old = calls.find(({ route, args }) => route === "file" && args.ordinal === 2);
+  ui["toggle-sidebar"].click();
+  assert.equal(old.signal.aborted, true);
+  await until(() => ui.diff.byClass("gr-viewer").length === 1);
+  ui["toggle-sidebar"].click();
+  pending[0].resolve("invalid old record");
+  await until(() => ui.diff.byClass("ribbon-current").length === 1);
+  env.flush();
+  await until(() => pending.length === 2);
+  assert.equal(activePath(ui), "café.txt");
+  assert.deepEqual(restored.at(-1), anchor);
+  assert.doesNotMatch(ui.diff.textContent, /missing or damaged/);
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+  pending[1].resolve(packed.Records[2]);
 });
 
 test("both navigators retain the active viewer and a pending visible file", async (t) => {
@@ -389,12 +461,13 @@ test("both navigators retain the active viewer and a pending visible file", asyn
     return { top, bottom: top + 150, height: 150, width: 900 };
   };
   await page.ready;
+  ui["show-commits"].click();
   await until(() => ui.diff.byClass("ribbon-current")[0]?.byClass("gr-viewer").length === 1);
   const active = ui.diff.byClass("ribbon-current")[0].byClass("gr-viewer")[0];
   env.flush();
   await until(() => calls.some(({ route, args }) => route === "file" && args.ordinal === 2));
   const request = calls.find(({ route, args }) => route === "file" && args.ordinal === 2);
-  assert.equal(ui["show-commits"].getAttribute("aria-expanded"), "true");
+  assert.equal(ui["show-commits"].getAttribute("aria-selected"), "true");
   assert.equal(ui.diff.byClass("ribbon-tree")[0].hidden, true);
   ui["show-files"].click();
   reflowing = true;
@@ -410,10 +483,10 @@ test("both navigators retain the active viewer and a pending visible file", asyn
   await until(() => ui.diff.byClass("ribbon-section")[2]?.byClass("gr-viewer").length === 1);
   assert.equal(calls.filter(({ route, args }) => route === "file" && args.ordinal === 2).length, 1);
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
-  ui["show-commits"].click();
+  ui["toggle-sidebar"].click();
   await until(() => ui.diff.byClass("ribbon-section").length === 0 && ui.diff.byClass("gr-viewer").length === 1);
   assert.equal(activePath(ui), "café.txt");
-  ui["show-commits"].click();
+  ui["toggle-sidebar"].click();
   await until(() => ui.diff.byClass("ribbon-current")[0]?.byClass("gr-viewer").length === 1);
   assert.equal(activePath(ui), "café.txt");
 });
@@ -442,6 +515,7 @@ test("history Files uses the shared tree, reader and divider without reloading t
     return { top, bottom: top + height, width: 900, height };
   };
   ui.diff.clientWidth = 900;
+  env.resize(scroller, 900);
   ui["show-files"].click();
   const tree = ui.diff.byClass("ribbon-tree")[0];
   const leaves = tree.byClass("ribbon-leaf");
@@ -484,7 +558,7 @@ test("history Files uses the shared tree, reader and divider without reloading t
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
   select({ first: "c2", last: "c4" });
   await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
-  assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
+  assert.equal(ui["show-files"].getAttribute("aria-selected"), "true");
   ui.diff.byClass("ribbon-leaf")[2].click();
   await until(() => ui.diff.textContent.includes("edit 2"));
   ui["show-commits"].click();
@@ -498,7 +572,7 @@ test("history Files uses the shared tree, reader and divider without reloading t
   assert.equal(ui.diff.byClass("ribbon-divider")[0].hidden, true);
   ui["all-commits"].click();
   await until(() => ui.diff.byClass("ribbon-leaf")[2]?.getAttribute("aria-current") === "true");
-  assert.equal(ui["show-files"].getAttribute("aria-expanded"), "true");
+  assert.equal(ui["show-files"].getAttribute("aria-selected"), "true");
   assert.equal(ui.diff.byClass("ribbon-comments").length, 0);
   page.dispose();
   assert.equal(ui.diff.children.length, 0);
@@ -512,10 +586,11 @@ test("failed totals wait for explicit retry and closing the sidebar cancels pend
   });
   await page.ready;
   select({ first: "c2", last: "c4" });
+  ui["show-commits"].click();
   visible(["c2"]);
-  ui["show-commits"].click();
+  ui["toggle-sidebar"].click();
   assert.ok(finishes[0].signal.aborted);
-  ui["show-commits"].click();
+  ui["toggle-sidebar"].click();
   assert.equal(finishes.length, 2);
   finishes[0].resolve([{ id: "c2", additions: 70, removals: 0 }]);
   finishes[1].reject(new Error("Network failure"));

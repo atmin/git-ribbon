@@ -302,7 +302,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 // Internal shared file tree and comparison reader. The host supplies its file index and record source.
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, filesOpen = true, scroller = null, attachReview,
-  initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange,
+  initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange, onLayout, treePanel,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -399,12 +399,12 @@ export function mountFiles(root, {
   area.setAttribute("aria-label", "File comparison");
   area.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
   const workspace = element("div", "workspace");
-  const tree = element("nav", "tree");
+  const tree = treePanel ?? element("nav", "tree");
   tree.setAttribute("id", "ribbon-tree");
   tree.setAttribute("aria-label", "Changed files");
   tree.hidden = true;
   const paths = element("div", "paths");
-  tree.append(paths);
+  tree.replaceChildren(paths);
   const divider = element("div", "divider");
   divider.setAttribute("role", "separator");
   divider.setAttribute("tabindex", "0");
@@ -413,6 +413,7 @@ export function mountFiles(root, {
   divider.setAttribute("aria-label", "Files width");
   divider.setAttribute("title", "Drag to resize Files. Double-click or press Enter to fit or restore.");
   divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space");
+  if (treePanel) tree.remove();
   workspace.append(tree, divider);
   if (mergedHeader) workspace.append(header);
   workspace.append(area);
@@ -740,6 +741,7 @@ export function mountFiles(root, {
     if (mergedHeader) workspace.style.setProperty("--ribbon-tree-inset", treeInset + "px");
     inset = height + treeInset;
     workspace.style.setProperty("--ribbon-inset", inset + "px");
+    onLayout?.({ height, width: treeOpen && !stacked ? treeWidth : undefined, stacked: treeOpen && stacked });
   }
 
   function sectionTop(index) {
@@ -1380,6 +1382,7 @@ export function mountFiles(root, {
       for (const remove of listeners) remove();
       clearWindow();
       handle = null;
+      if (treePanel) tree.replaceChildren();
       if (scroller) {
         root.classList.remove("ribbon-bounded");
         root.style.setProperty("--ribbon-viewport-height", "");

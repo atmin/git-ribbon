@@ -21,6 +21,10 @@ export function mountHistoryPage(doc, {
   const commitList = get("commit-list");
   const commitsToggle = get("show-commits");
   const filesToggle = get("show-files");
+  const sidebarToggle = get("toggle-sidebar");
+  const sidebarTabs = get("sidebar-tabs");
+  const filesPanel = get("ribbon-tree");
+  const layout = get("layout");
   const all = get("all-commits");
   const retryHistory = get("retry-history");
   const feedback = get("history-feedback");
@@ -42,7 +46,8 @@ export function mountHistoryPage(doc, {
 
   const listeners = [];
   let model = { entries: [], range: null, focus: null, hasEarlier: false };
-  let sidebar = compact.matches ? null : "commits";
+  let sidebar = compact.matches ? null : "files";
+  let lastSidebar = "files";
   let tip;
   let repository;
   let detailState;
@@ -121,7 +126,12 @@ export function mountHistoryPage(doc, {
   });
   const loader = createHistoryLoader(get("diff"), {
     mount, scroller: get("diff-scroll"), request, onChange: showComparison,
-    onClosePanel: () => closeSidebar(sidebar === "files" ? filesToggle : commitsToggle),
+    onClosePanel: closeSidebar, treePanel: filesPanel,
+    onLayout({ height, width, stacked }) {
+      layout.style.setProperty("--history-nav-height", height ? height + "px" : "");
+      layout.style.setProperty("--history-files-width", width ? width + "px" : "");
+      layout.classList.toggle("history-files-stacked", !!stacked);
+    },
   });
 
   function showSidebar(nextSidebar) {
@@ -129,11 +139,18 @@ export function mountHistoryPage(doc, {
     const files = nextSidebar === "files";
     loader.showPanel(nextSidebar, () => {
       sidebar = nextSidebar;
+      if (sidebar) lastSidebar = sidebar;
       get("sidebar").hidden = !commits;
-      get("layout").setAttribute("data-sidebar", sidebar ?? "closed");
+      filesPanel.hidden = !files;
+      layout.setAttribute("data-sidebar", sidebar ?? "closed");
       commitList.hidden = !commits;
-      commitsToggle.setAttribute("aria-expanded", commits);
-      filesToggle.setAttribute("aria-expanded", files);
+      sidebarTabs.hidden = !sidebar;
+      sidebarToggle.setAttribute("aria-expanded", !!sidebar);
+      setControlName(sidebarToggle, sidebar ? "Hide sidebar" : "Show " + (lastSidebar === "files" ? "Files" : "Commits"));
+      for (const [tab, selected] of [[commitsToggle, commits], [filesToggle, files]]) {
+        tab.setAttribute("aria-selected", selected);
+        tab.setAttribute("tabindex", selected ? "0" : "-1");
+      }
     });
     if (!commits) {
       cancelCounts();
@@ -144,9 +161,19 @@ export function mountHistoryPage(doc, {
     showCountRetry();
   }
 
-  function closeSidebar(toggle) {
+  function closeSidebar() {
     showSidebar(null);
-    toggle.focus({ preventScroll: true });
+    sidebarToggle.focus({ preventScroll: true });
+  }
+
+  function setControlName(node, name) {
+    node.setAttribute("aria-label", name);
+    node.setAttribute("title", name);
+  }
+
+  function setTabCount(tab, countNode, name, count) {
+    get(countNode).replaceChildren(count > 999 ? "999+" : count ? String(count) : "");
+    setControlName(tab, count ? name + " " + count : name);
   }
 
   function updateList() {
@@ -162,7 +189,7 @@ export function mountHistoryPage(doc, {
     updateList();
     const { first, last, focus } = rangeIndices();
     const count = first < 0 || last < first ? 0 : last - first + 1;
-    commitsToggle.replaceChildren(count ? "Commits " + count : "Commits");
+    setTabCount(commitsToggle, "commits-count", "Commits", count);
     all.replaceChildren(count ? "All " + count + (count === 1 ? " commit" : " commits") : "All commits");
     all.hidden = model.focus === null;
     const active = model.entries[focus >= 0 ? focus : count === 1 ? first : -1];
@@ -303,7 +330,7 @@ export function mountHistoryPage(doc, {
   }
 
   function showComparison(state) {
-    filesToggle.replaceChildren(state.files.length ? "Files " + state.files.length : "Files");
+    setTabCount(filesToggle, "files-count", "Files", state.files.length);
     retryFile.hidden = state.phase !== "error" || !!state.file || state.code === "parent";
     const totals = get("net-counts");
     totals.replaceChildren();
@@ -432,8 +459,23 @@ export function mountHistoryPage(doc, {
     }
   }
 
-  listen(commitsToggle, "click", () => showSidebar(sidebar === "commits" ? null : "commits"));
-  listen(filesToggle, "click", () => showSidebar(sidebar === "files" ? null : "files"));
+  for (const [tab, name] of [[commitsToggle, "commits"], [filesToggle, "files"]]) {
+    listen(tab, "click", () => {
+      if (sidebar !== name) showSidebar(name);
+    });
+    listen(tab, "keydown", (event) => {
+      const neighbor = event.key === "Home" ? "commits" : event.key === "End" ? "files"
+        : ["ArrowLeft", "ArrowRight"].includes(event.key) ? (name === "files" ? "commits" : "files") : null;
+      if (!neighbor || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      event.preventDefault();
+      if (neighbor !== sidebar) showSidebar(neighbor);
+      (neighbor === "files" ? filesToggle : commitsToggle).focus({ preventScroll: true });
+    });
+  }
+  listen(sidebarToggle, "click", () => {
+    if (sidebar) closeSidebar();
+    else showSidebar(lastSidebar);
+  });
   listen(timelineToggle, "click", () => showTimeline(track.hidden === true));
   listen(previousCommit, "click", () => step(-1));
   listen(nextCommit, "click", () => step(1));
@@ -461,7 +503,7 @@ export function mountHistoryPage(doc, {
   listen(all, "click", () => {
     if (!model.focus) return;
     select(model.range);
-    (sidebar === "files" ? filesToggle : commitsToggle).focus({ preventScroll: true });
+    (sidebar === "files" ? filesToggle : sidebar === "commits" ? commitsToggle : sidebarToggle).focus({ preventScroll: true });
   });
   listen(retryHistory, "click", () => void loadPage(true));
   listen(retryFile, "click", () => void loader.retry());
@@ -484,11 +526,11 @@ export function mountHistoryPage(doc, {
   }, true);
   listen(get("history-app"), "keydown", (event) => {
     if (!sidebar || event.defaultPrevented || event.key !== "Escape") return;
-    const toggle = sidebar === "files" ? filesToggle : commitsToggle;
     const target = event.target;
-    if (target === toggle || sidebar === "commits" && (get("sidebar").contains(target) || commitList.contains(target)) ||
+    if (target === sidebarToggle || target === commitsToggle || target === filesToggle ||
+        sidebar === "commits" && (get("sidebar").contains(target) || commitList.contains(target)) ||
         get("diff-scroll").contains(target) && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
-      closeSidebar(toggle);
+      closeSidebar();
       event.preventDefault();
     }
   });
