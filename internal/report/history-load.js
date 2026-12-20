@@ -29,6 +29,10 @@ function comparisonIndex(data) {
   return { key: data.key, files: data.empty ? [] : decodeIndex(data.index).files, counts: data.counts };
 }
 
+function comparisonPath(file) {
+  return file.status === "D" ? file.oldName : file.newName;
+}
+
 // Each comparison owns its index and shares a refresh. Only the section that
 // requested a record owns that file request and its eventual viewer.
 export function createHistoryScope({ first, last }, request = readHistory) {
@@ -87,6 +91,7 @@ export function createHistoryLoader(container, {
   let index;
   let reader;
   let panel;
+  let activePath;
   let disposed = false;
 
   function notify(phase, file, error) {
@@ -102,7 +107,10 @@ export function createHistoryLoader(container, {
 
   function release() {
     if (reader) {
-      positions.set(scopeKey, reader.position());
+      const position = reader.position();
+      positions.set(scopeKey, position);
+      const file = index.files[position.ordinal];
+      activePath = file && comparisonPath(file);
       reader.dispose();
     }
     reader = undefined;
@@ -129,9 +137,11 @@ export function createHistoryLoader(container, {
         notify("empty");
         return;
       }
+      const matches = activePath === undefined ? [] : index.files.filter((file) => comparisonPath(file) === activePath);
+      const initialPosition = positions.get(scopeKey) ?? (matches.length === 1 ? { ordinal: matches[0].ordinal } : undefined);
       reader = mountFiles(container, {
         files: index.files, scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
-        initialPosition: positions.get(scopeKey),
+        initialPosition,
         mount: (node, record, options) => mount(node, record, {
           ...options, prism: reportPrism, formatter: reportMarkdown,
         }),

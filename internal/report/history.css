@@ -47,6 +47,14 @@
 .history-browser .history-title:disabled { cursor: default; }
 .history-browser .history-title:enabled::after { content: "⌄"; color: var(--muted); }
 .history-browser #scope-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-browser .history-steppers { display: flex; gap: 2px; }
+.history-browser .history-steppers .history-button {
+  min-width: 2rem;
+  padding-inline: 0.3rem;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+.history-browser .history-position { color: var(--muted); white-space: nowrap; font-size: 0.85rem; }
 .history-browser #all-commits,
 .history-browser #net-counts { white-space: nowrap; }
 
@@ -106,7 +114,8 @@
   cursor: pointer;
 }
 
-.history-browser .history-button:disabled { color: var(--muted); cursor: default; }
+.history-browser .history-button:disabled,
+.history-browser .history-button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .history-browser .history-button[aria-expanded="true"],
 .history-browser .history-button[aria-pressed="true"] { border-color: var(--focus); }
 .history-browser .history-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

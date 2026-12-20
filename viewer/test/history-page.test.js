@@ -20,7 +20,7 @@ function setup(t, overrides = {}) {
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
     "history-app", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
-    "toggle-timeline", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
+    "toggle-timeline", "previous-commit", "next-commit", "scope-position", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
     "details-copy", "details-copy-id", "details-locate", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
   ];
@@ -203,7 +203,11 @@ test("range and row selections restore the same file and line after successive i
   await until(() => ui.diff.textContent.includes("now"));
   ui["show-commits"].click();
   ui["commit-list"].byTag("button")[0].click();
+  await until(() => activePath(ui) === "long.txt");
+  ui["show-files"].click();
+  ui.diff.byClass("ribbon-leaf")[0].click();
   await until(() => ui.diff.textContent.includes("new 世界"));
+  ui["show-commits"].click();
   ui["commit-list"].byTag("button")[1].click();
   await until(() => ui.diff.textContent.includes("new 世界"));
   ui["all-commits"].click();
@@ -485,9 +489,9 @@ test("history Files uses the shared tree, reader and divider without reloading t
   await until(() => ui.diff.textContent.includes("edit 2"));
   ui["show-commits"].click();
   ui["commit-list"].byTag("button")[0].click();
-  await until(() => ui.diff.textContent.includes("edit 0"));
+  await until(() => ui.diff.textContent.includes("edit 2"));
   ui["show-files"].click();
-  assert.equal(ui.diff.byClass("ribbon-leaf")[0].getAttribute("aria-current"), "true");
+  assert.equal(ui.diff.byClass("ribbon-leaf")[2].getAttribute("aria-current"), "true");
   ui.diff.clientWidth = 390;
   env.resize(scroller, 390);
   env.flush();
@@ -528,50 +532,136 @@ test("failed totals wait for explicit retry and closing the sidebar cancels pend
   assert.doesNotMatch(ui["commit-list"].textContent, /\+70/);
 });
 
-test("inspecting a one-commit range keeps its combined file separate", async (t) => {
-  const anchor = { side: "new", line: 700, offset: 13 };
-  const restored = [];
-  const { page, ui, env } = setup(t, {
-    mount(container, record, options) {
-      const handle = mount(container, record, options);
-      if (record.newName === "long.txt") {
-        handle.anchor = () => anchor;
-        handle.restore = (saved) => (restored.push(saved), true);
-      }
-      return handle;
-    },
+test("the only row opens commit details while leaving the active file alone", async (t) => {
+  const { page, ui, calls } = setup(t, {
+    details: ({ id }) => ({ id, message: "Selected commit" }),
   });
   await page.ready;
-  await until(() => ui.diff.textContent.includes("new 世界"));
   ui["show-files"].click();
+  await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
   ui.diff.byClass("ribbon-leaf")[1].click();
   await until(() => activePath(ui) === "a.bin");
   ui["show-commits"].click();
   ui["commit-list"].byTag("button")[0].click();
-  await until(() => activePath(ui) === "café.txt");
-  ui["show-files"].click();
-  ui.diff.byClass("ribbon-leaf")[2].click();
-  await until(() => ui.diff.byClass("ribbon-current")[0]?.textContent.includes("now"));
-  const inspected = ui.diff.byClass("ribbon-current")[0];
-  const change = ui.diff.byClass("ribbon-counter")[0].textContent;
-  for (const navigate of ["show-commits", "show-files"]) {
-    ui[navigate].click();
-    env.flush();
-    env.flush();
-    assert.equal(ui.diff.byClass("ribbon-current")[0], inspected);
-    assert.deepEqual(restored.at(-1), anchor);
-    assert.equal(ui.diff.byClass("ribbon-counter")[0].textContent, change);
-  }
-  ui["show-files"].click();
-  await until(() => !ui.diff.byClass("ribbon-current").length && ui.diff.textContent.includes("now"));
-  assert.equal(activePath(ui), "long.txt");
-  ui["show-commits"].click();
-  await until(() => ui.diff.byClass("ribbon-current")[0]?.textContent.includes("now"));
-  assert.deepEqual(restored.at(-1), anchor);
-  assert.equal(ui.diff.byClass("ribbon-counter")[0].textContent, change);
-  ui["all-commits"].click();
-  await until(() => ui.diff.textContent.includes("binary content"));
+  await until(() => ui["details-text"].textContent.includes("Selected commit"));
   assert.equal(activePath(ui), "a.bin");
+  assert.equal(ui["all-commits"].hidden, true);
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+});
+
+test("folded Previous and Next walk a range in order and return to the combined comparison", async (t) => {
+  const { page, ui, calls, select } = setup(t, {
+    comparison: ({ first, last }) => first === "c2" && last === "c4" ?
+      { key: "empty", empty: true, counts: { additions: 0, removals: 0 } } :
+      { key: first, empty: false, index: packed.Index },
+  });
+  await page.ready;
+  select({ first: "c2", last: "c4" });
+  await until(() => ui.diff.textContent.includes("No changes"));
+  ui["toggle-timeline"].click();
+  const prev = ui["previous-commit"];
+  const next = ui["next-commit"];
+  prev.click();
+  assert.equal(ui["scope-position"].textContent, "3 of 3");
+  assert.equal(next.disabled, true);
+  prev.click();
+  assert.equal(ui["scope-position"].textContent, "2 of 3");
+  prev.click();
+  assert.equal(ui["scope-position"].textContent, "1 of 3");
+  assert.equal(prev.disabled, true);
+  next.click();
+  assert.equal(ui["scope-position"].textContent, "2 of 3");
+  ui["all-commits"].click();
+  next.click();
+  assert.equal(ui["scope-position"].textContent, "1 of 3");
+  ui["all-commits"].click();
+  assert.equal(ui.timeline.hidden, true);
+  assert.equal(ui["all-commits"].hidden, true);
+  assert.deepEqual(calls.filter(({ route }) => route === "comparison").map(({ args }) => [args.first, args.last]), [
+    ["c4", "c4"], ["c2", "c4"], ["c4", "c4"], ["c3", "c3"], ["c2", "c2"], ["c3", "c3"],
+    ["c2", "c4"], ["c2", "c2"], ["c2", "c4"],
+  ]);
+});
+
+test("a folded single selection crosses a page only for its still-current pending step", async (t) => {
+  const pending = Promise.withResolvers();
+  let attempts = 0;
+  const { page, ui, calls, select } = setup(t, {
+    commits: ({ cursor }) => !cursor ? initialPage : ++attempts === 1 ? pending.promise : backPage,
+  });
+  await page.ready;
+  const prev = ui["previous-commit"];
+  const next = ui["next-commit"];
+  assert.equal(next.disabled, true);
+  ui["toggle-timeline"].click();
+  prev.click();
+  prev.click();
+  prev.click();
+  assert.equal(calls.filter(({ route }) => route === "commits").length, 2);
+  assert.equal(prev.disabled, false);
+  assert.equal(prev.getAttribute("aria-disabled"), "true");
+  pending.reject(new Error("offline"));
+  await until(() => !ui["retry-history"].hidden);
+  assert.equal(ui["scope-title"].textContent, "<tag> version 2");
+  ui["retry-history"].click();
+  await until(() => ui["retry-history"].hidden);
+  assert.equal(ui["scope-title"].textContent, "<tag> version 2");
+  prev.click();
+  assert.equal(ui["scope-title"].textContent, "Boundary");
+  assert.equal(prev.disabled, true);
+  assert.equal(ui.timeline.hidden, true);
+  next.click();
+  assert.equal(ui["scope-title"].textContent, "<tag> version 2");
+  assert.deepEqual(calls.filter(({ route }) => route === "comparison").map(({ args }) => args.first), ["c4", "c3", "c2", "c1", "c2"]);
+  select({ first: "c2", last: "c2" });
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 5);
+});
+
+test("returning from an inspected-only path restores the combined summary", async (t) => {
+  const parsed = JSON.parse(Buffer.from(packed.Index, "base64"));
+  const entry = { ...parsed.files[1], ordinal: 0, oldName: "only-in-inspection.bin", newName: "only-in-inspection.bin" };
+  const inspectionIndex = Buffer.from(JSON.stringify({ ...parsed, files: [entry] })).toString("base64");
+  const { page, ui, select } = setup(t, {
+    comparison: ({ first, last }) => ({ key: first, empty: false, index: first === "c2" && last === "c2" ? inspectionIndex : packed.Index }),
+  });
+  await page.ready;
+  select({ first: "c2", last: "c4" });
+  ui["show-files"].click();
+  await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
+  ui.diff.byClass("ribbon-leaf")[1].click();
+  await until(() => activePath(ui) === "a.bin");
+  ui["next-commit"].click();
+  await until(() => activePath(ui) === "only-in-inspection.bin");
+  ui["all-commits"].click();
+  await until(() => activePath(ui) === "a.bin");
+});
+
+test("a pending Previous is discarded when the selected commit changes", async (t) => {
+  const pending = Promise.withResolvers();
+  const { page, ui, calls, select } = setup(t, { commits: ({ cursor }) => cursor ? pending.promise : initialPage });
+  await page.ready;
+  select({ first: "c2", last: "c2" });
+  ui["previous-commit"].click();
+  select({ first: "c3", last: "c3" });
+  pending.resolve(backPage);
+  await until(() => ui["history-notice"].textContent.includes("first parent"));
+  assert.equal(ui["scope-title"].textContent, "<tag> version 3");
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 3);
+});
+
+test("folded Previous joins an in-flight earlier page and steps once when it arrives", async (t) => {
+  const pending = Promise.withResolvers();
+  const { page, ui, calls, select } = setup(t, { commits: ({ cursor }) => cursor ? pending.promise : initialPage });
+  await page.ready;
+  select({ first: "c2", last: "c2" });
+  ui.timeline.byClass("gr-timeline-pager")[0].children[0].click();
+  ui["toggle-timeline"].click();
+  ui["previous-commit"].click();
+  assert.equal(calls.filter(({ route }) => route === "commits").length, 2);
+  pending.resolve(backPage);
+  await until(() => ui["scope-title"].textContent === "Boundary");
+  assert.equal(ui.timeline.hidden, true);
+  assert.deepEqual(calls.filter(({ route }) => route === "comparison").map(({ args }) => args.first), ["c4", "c2", "c1"]);
 });
 
 test("the read-only page can switch Markdown between rendered and source views", async (t) => {

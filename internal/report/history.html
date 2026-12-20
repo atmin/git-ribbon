@@ -14,9 +14,14 @@
 <main id="history-app" class="history-app">
   <header class="history-header">
     <button id="toggle-timeline" type="button" class="history-button" aria-expanded="true" aria-controls="timeline">Timeline</button>
+    <div class="history-steppers" role="group" aria-label="Commit navigation">
+      <button id="previous-commit" type="button" class="history-button" aria-label="Previous commit" title="Previous commit" disabled>‹</button>
+      <button id="next-commit" type="button" class="history-button" aria-label="Next commit" title="Next commit" disabled>›</button>
+    </div>
     <button id="scope-details-toggle" type="button" class="history-title" aria-haspopup="dialog" aria-controls="scope-details" aria-expanded="false" disabled>
-      <span id="scope-title">Loading history…</span>
+      <span id="scope-title" aria-live="polite">Loading history…</span>
     </button>
+    <span id="scope-position" class="history-position" hidden></span>
     <button id="all-commits" type="button" class="history-button" hidden>All commits</button>
     <span id="net-counts"></span>
     <button id="retry-file" type="button" class="history-button" hidden>Retry comparison</button>

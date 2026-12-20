@@ -28,6 +28,9 @@ export function mountHistoryPage(doc, {
   const retryCounts = get("retry-counts");
   const notice = get("history-notice");
   const timelineToggle = get("toggle-timeline");
+  const previousCommit = get("previous-commit");
+  const nextCommit = get("next-commit");
+  const inspectionPosition = get("scope-position");
   const title = get("scope-title");
   const titleButton = get("scope-details-toggle");
   const details = get("scope-details");
@@ -47,6 +50,7 @@ export function mountHistoryPage(doc, {
   let hoverRequested = false;
   let next;
   let pageTask;
+  let pendingStep;
   const loadedCursors = new Set();
   let countTask;
   let visibleIDs = [];
@@ -59,16 +63,50 @@ export function mountHistoryPage(doc, {
     listeners.push(() => node.removeEventListener(type, fn, capture));
   }
 
-  function select(range) {
+  function select(range, reveal = false) {
     if (model.range?.first === range.first && model.range.last === range.last && !model.focus) return;
+    pendingStep = undefined;
     model = { ...model, range, focus: null };
     compare();
+    if (reveal && !track.hidden) timeline.locate();
   }
 
   function inspect(focus) {
+    if (model.range?.first === model.range?.last) {
+      if (!detailState?.pinned) void showDetails(true);
+      return;
+    }
     if (model.focus === focus) return;
+    pendingStep = undefined;
     model = { ...model, focus };
     compare();
+  }
+
+  function rangeIndices() {
+    return {
+      first: model.entries.findIndex(({ id }) => id === model.range?.first),
+      last: model.entries.findIndex(({ id }) => id === model.range?.last),
+      focus: model.entries.findIndex(({ id }) => id === model.focus),
+    };
+  }
+
+  function step(direction) {
+    if (direction < 0 && pendingStep) return;
+    if ((direction < 0 ? previousCommit : nextCommit).disabled) return;
+    const { first, last, focus } = rangeIndices();
+    if (first < last) {
+      const target = focus < 0 ? (direction < 0 ? last : first) : focus + direction;
+      if (target >= first && target <= last) inspect(model.entries[target].id);
+      return;
+    }
+    const neighbor = model.entries[first + direction]?.id;
+    if (neighbor) {
+      select({ first: neighbor, last: neighbor }, true);
+    } else if (direction < 0 && model.canLoadEarlier) {
+      pendingStep = model.range.first;
+      updateSelection();
+      void loadPage();
+    }
   }
 
   const timeline = timelineMount(track, model, { onSelect: select, onEarlier: () => void loadPage() });
@@ -122,13 +160,24 @@ export function mountHistoryPage(doc, {
   function updateSelection() {
     timeline.update(model);
     updateList();
-    const first = model.entries.findIndex(({ id }) => id === model.range?.first);
-    const last = model.entries.findIndex(({ id }) => id === model.range?.last);
+    const { first, last, focus } = rangeIndices();
     const count = first < 0 || last < first ? 0 : last - first + 1;
     commitsToggle.replaceChildren(count ? "Commits " + count : "Commits");
     all.replaceChildren(count ? "All " + count + (count === 1 ? " commit" : " commits") : "All commits");
     all.hidden = model.focus === null;
-    const active = model.entries.find(({ id }) => id === model.focus) ?? (count === 1 ? model.entries[first] : undefined);
+    const active = model.entries[focus >= 0 ? focus : count === 1 ? first : -1];
+    const focusedStep = doc.activeElement;
+    previousCommit.disabled = !count || (count === 1 ? !first && !model.canLoadEarlier : focus === first);
+    if (pendingStep) previousCommit.setAttribute("aria-disabled", "true");
+    else previousCommit.removeAttribute("aria-disabled");
+    nextCommit.disabled = !count || (count === 1 ? last === model.entries.length - 1 : focus === last);
+    if (focusedStep === previousCommit && previousCommit.disabled) {
+      (nextCommit.disabled ? titleButton : nextCommit).focus({ preventScroll: true });
+    } else if (focusedStep === nextCommit && nextCommit.disabled) {
+      (previousCommit.disabled ? titleButton : previousCommit).focus({ preventScroll: true });
+    }
+    inspectionPosition.hidden = focus < 0;
+    inspectionPosition.replaceChildren(focus < 0 ? "" : focus - first + 1 + " of " + count);
     titleButton.disabled = !count;
     let nextTitle = "Repository history";
     if (active) {
@@ -360,12 +409,17 @@ export function mountHistoryPage(doc, {
         const newest = model.entries.at(-1).id;
         select({ first: newest, last: newest });
       } else {
-        updateSelection();
+        const source = pendingStep;
+        pendingStep = undefined;
+        const previous = source === model.range?.first && source === model.range?.last && entries.at(-1)?.id;
+        if (previous) select({ first: previous, last: previous }, true);
+        else updateSelection();
       }
     } catch {
       if (pageTask !== task) return;
+      pendingStep = undefined;
       model = { ...model, canLoadEarlier: false };
-      timeline.update(model);
+      updateSelection();
       notice.replaceChildren(tip ? "Could not load earlier commits." : "Could not load the repository history.");
       feedback.hidden = false;
       retryHistory.hidden = false;
@@ -381,6 +435,8 @@ export function mountHistoryPage(doc, {
   listen(commitsToggle, "click", () => showSidebar(sidebar === "commits" ? null : "commits"));
   listen(filesToggle, "click", () => showSidebar(sidebar === "files" ? null : "files"));
   listen(timelineToggle, "click", () => showTimeline(track.hidden === true));
+  listen(previousCommit, "click", () => step(-1));
+  listen(nextCommit, "click", () => step(1));
   listen(titleButton, "click", () => void showDetails(true));
   listen(titleButton, "pointermove", (event) => {
     if (event.pointerType === "touch" || detailState || hoverRequested) return;
@@ -447,6 +503,7 @@ export function mountHistoryPage(doc, {
       closeDetails();
       pageTask?.abort();
       pageTask = undefined;
+      pendingStep = undefined;
       cancelCounts();
       for (const remove of listeners) remove();
       loader.dispose();

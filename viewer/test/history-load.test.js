@@ -118,6 +118,30 @@ test("scope and file changes abort older work and prevent stale failures", async
   assert.equal(panel.byClass("ribbon-comparison")[0].textContent, "binary content");
 });
 
+test("a new scope prefers the current full path across file statuses", async (t) => {
+  const { loader, calls, states } = setup(t);
+  const added = loader.loadScope(scope("added"));
+  const parsed = decodeIndex(packed.Index);
+  parsed.files[1].status = "A";
+  calls[0].resolve({ ...index("added"), index: Buffer.from(JSON.stringify(parsed)).toString("base64") });
+  await turn();
+  calls[1].resolve(packed.Records[0]);
+  await added;
+  await loader.selectFile(1);
+  assert.equal(states.at(-1).file.ordinal, 1);
+  const failed = loader.loadScope(scope("failed"));
+  calls[2].reject(new Error("offline"));
+  await failed;
+  const modified = loader.loadScope(scope("modified"));
+  parsed.files[1].status = "M";
+  calls[3].resolve({ ...index("modified"), index: Buffer.from(JSON.stringify(parsed)).toString("base64") });
+  await turn();
+  if (calls[4]) calls[4].resolve(packed.Records[0]);
+  await modified;
+  assert.equal(states.at(-1).file.ordinal, 1);
+  assert.equal(states.at(-1).file.status, "M");
+});
+
 test("disposal aborts a pending inflation and discards its result", async (t) => {
   let pending;
   const { loader, calls, panel, env } = setup(t, {
