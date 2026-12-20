@@ -78,7 +78,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   const period = element(doc, "span", "gr-timeline-period");
   const levels = element(doc, "div", "gr-timeline-levels");
   levels.setAttribute("role", "group");
-  levels.setAttribute("aria-label", "Timeline zoom");
+  levels.setAttribute("aria-label", "Timeline scale controls");
   const viewport = element(doc, "div", "gr-timeline-scroll");
   const track = element(doc, "div", "gr-timeline-track");
   viewport.setAttribute("role", "group");
@@ -140,15 +140,30 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   locate.classList.add("gr-timeline-locate");
   locate.setAttribute("title", "Show selection");
   controls.append(pager, levels);
-  const zoom = scales.map((level) => control(levels, level, null, () => {
-    if (level === scale) return;
+  const zoomOut = control(levels, "−", "Zoom out", () => changeScale(scales[scales.indexOf(scale) - 1]));
+  const zoomMenu = element(doc, "select", "gr-timeline-scale");
+  zoomMenu.setAttribute("aria-label", "Timeline zoom");
+  for (const level of scales) {
+    const option = element(doc, "option", "", level);
+    option.value = level;
+    zoomMenu.append(option);
+  }
+  levels.append(zoomMenu);
+  listen(cleanMount, zoomMenu, "change", () => changeScale(zoomMenu.value));
+  const zoomIn = control(levels, "+", "Zoom in", () => changeScale(scales[scales.indexOf(scale) + 1]));
+
+  function changeScale(level) {
+    if (!scales.includes(level) || level === scale) return;
     cancelGesture();
     applyDeferred();
     const position = zoomPosition();
     const active = activeID();
+    const zoomHadFocus = doc.activeElement === (level === scales[0] ? zoomOut
+      : level === scales.at(-1) ? zoomIn : null);
     scale = level;
     render(position, active);
-  }));
+    if (zoomHadFocus) zoomMenu.focus({ preventScroll: true });
+  }
 
   function slotAtLeft(left) {
     let low = 0;
@@ -342,7 +357,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   function render(position, active) {
     clearTrack();
     track.setAttribute("data-scale", scale);
-    zoom.forEach((node, i) => node.setAttribute("aria-pressed", scales[i] === scale));
+    zoomMenu.value = scale;
+    zoomOut.disabled = scale === scales[0];
+    zoomIn.disabled = scale === scales.at(-1);
     let lastPeriod;
     let shaded = true;
     for (const run of timelineGroups(model.entries, scale)) {

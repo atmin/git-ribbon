@@ -8,6 +8,43 @@ const entries = [
   { id: "x:1", day: "2026-02-01", label: "second", subject: "Same date" },
 ];
 
+function setZoom(container, level) {
+  const menu = container.byTag("select")[0];
+  menu.value = level;
+  menu.fire("change");
+}
+
+test("the zoom controls change one scale at a time and work independently", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const a = env.container();
+  const b = env.container();
+  const calls = [];
+  mountTimeline(a, { entries, range: null }, { onSelect: (range) => calls.push(range) });
+  mountTimeline(b, { entries, range: null });
+  const button = (label) => a.byTag("button").find((node) => node.getAttribute("aria-label") === label);
+  const minus = button("Zoom out");
+  const plus = button("Zoom in");
+  const menu = a.byTag("select")[0];
+  assert.equal(plus.disabled, true);
+  assert.equal(minus.disabled, false);
+  assert.equal(menu.getAttribute("aria-label"), "Timeline zoom");
+  assert.deepEqual(menu.children.map((option) => option.textContent), ["Months", "Days", "Commits"]);
+  minus.click();
+  assert.equal(menu.value, "Days");
+  env.doc.activeElement = minus;
+  minus.click();
+  assert.equal(menu.focused, 1);
+  assert.equal(menu.value, "Months");
+  assert.equal(minus.disabled, true);
+  plus.fire("click", { detail: 0 });
+  assert.equal(menu.value, "Days");
+  setZoom(a, "Commits");
+  assert.equal(plus.disabled, true);
+  assert.equal(b.byTag("select")[0].value, "Commits");
+  assert.deepEqual(calls, []);
+});
+
 test("timeline keeps host order, treats labels as text and emits an opaque range", (t) => {
   const env = fakeDom();
   t.after(env.restore);
@@ -43,11 +80,9 @@ test("the selected run connects endpoints and shows inspection separately", (t) 
   const marks = container.byClass("gr-timeline-mark");
   assert.deepEqual(marks.map((mark) => mark.getAttribute("data-range")), [null, "start", "inside", "end", null]);
   assert.deepEqual(marks.map((mark) => mark.getAttribute("aria-current")), [null, null, "true", null, null]);
-  const control = (label) => container.byTag("button").find((node) => node.textContent === label);
-  assert.equal(control("Commits").getAttribute("aria-pressed"), "true");
-  control("Days").click();
-  assert.equal(control("Commits").getAttribute("aria-pressed"), "false");
-  assert.equal(control("Days").getAttribute("aria-pressed"), "true");
+  assert.equal(container.byTag("select")[0].value, "Commits");
+  setZoom(container, "Days");
+  assert.equal(container.byTag("select")[0].value, "Days");
   const [first, last] = container.byClass("gr-timeline-bucket");
   assert.equal(first.getAttribute("aria-pressed"), "mixed");
   assert.match(first.textContent, /2\/3/);
@@ -105,8 +140,41 @@ test("zoom anchors inspection and locating centers a range that fits", (t) => {
   };
   container.byClass("gr-timeline-locate")[0].click();
   assert.equal(viewport.scrollLeft, 125);
-  container.byTag("button").find((node) => node.textContent === "Days").click();
+  setZoom(container, "Days");
   assert.equal(viewport.scrollLeft, 575);
+});
+
+test("zoom cancels a preview and anchors a partly visible or offscreen selection", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), day: "2026-02-0" + (Math.floor(i / 2) + 1), label: String(i),
+  }));
+  for (const [range, expectedScroll] of [
+    [{ first: "1", last: "4" }, 75],
+    [{ first: "8", last: "9" }, 100],
+  ]) {
+    const container = env.container();
+    const calls = [];
+    mountTimeline(container, { entries: items, range }, { onSelect: (selection) => calls.push(selection) });
+    const viewport = container.byClass("gr-timeline-scroll")[0];
+    const dots = container.byClass("gr-timeline-mark");
+    viewport.scrollLeft = 100;
+    env.doc.rectOf = (node) => {
+      const bucket = container.byClass("gr-timeline-bucket").indexOf(node);
+      const dot = dots.indexOf(node);
+      const width = bucket < 0 ? 50 : 100;
+      const left = Math.max(dot, bucket) * width - viewport.scrollLeft;
+      return dot < 0 && bucket < 0 ? { left: 0, right: 80 } : { left, right: left + width };
+    };
+    viewport.fire("pointerdown", { pointerId: 7, pointerType: "touch", target: dots[3], clientX: 55 });
+    viewport.fire("pointermove", { pointerId: 7, pointerType: "touch", target: dots[2], clientX: 30 });
+    setZoom(container, "Days");
+    viewport.fire("pointerup", { pointerId: 7, pointerType: "touch", clientX: 30 });
+    assert.equal(viewport.scrollLeft, expectedScroll);
+    assert.deepEqual(calls, []);
+    assert.equal(env.frames.size, 0);
+  }
 });
 
 test("timeline instances update and dispose independently", (t) => {
@@ -197,9 +265,8 @@ test("zoom retains selected IDs through leap day, gaps and earlier entries", (t)
   const model = { entries: [...leap, ...later], range: { first: "0", last: "3" }, hasEarlier: true };
   const calls = [];
   const handle = mountTimeline(container, model, { onSelect: (range) => calls.push(range) });
-  const zoom = (label) => container.byTag("button").find((node) => node.textContent === label).click();
   const buckets = () => container.byClass("gr-timeline-bucket");
-  zoom("Days");
+  setZoom(container, "Days");
   assert.match(buckets()[0].textContent, /29 Feb.*4/);
   assert.match(buckets()[0].getAttribute("aria-label"), /incomplete/i);
   assert.equal(container.byClass("gr-timeline-break")[0].getAttribute("title"), "60 days");
@@ -208,7 +275,7 @@ test("zoom retains selected IDs through leap day, gaps and earlier entries", (t)
   handle.update({ ...model, entries: prepended, hasEarlier: false });
   assert.match(buckets()[0].textContent, /4\/6/);
   assert.doesNotMatch(buckets()[0].getAttribute("aria-label"), /incomplete/i);
-  zoom("Months");
+  setZoom(container, "Months");
   assert.match(buckets()[0].textContent, /Feb.*4\/6/);
   assert.equal(container.byClass("gr-timeline-empty")[0].getAttribute("title"), "2024-04");
   handle.update({ ...model, entries: prepended, hasEarlier: true });
@@ -253,9 +320,8 @@ test("zooming out and in preserves the visible slot inside a group", (t) => {
     const left = index * 100 - viewport.scrollLeft;
     return index < 0 ? { left: 0, right: 100 } : { left, right: left + 100 };
   };
-  const zoom = (label) => container.byTag("button").find((node) => node.textContent === label).click();
-  zoom("Days");
-  zoom("Commits");
+  setZoom(container, "Days");
+  setZoom(container, "Commits");
   assert.equal(viewport.scrollLeft, 115);
 });
 
