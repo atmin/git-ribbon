@@ -37,7 +37,8 @@ In a trusted repository, run `git ribbon` to review staged and unstaged changes 
 </details>
 
 Run `git ribbon --history` to browse first-parent history from `HEAD`. Give the command a commit or branch name to choose a different tip.
-Scroll left to load earlier commits. Select a range and open **Commits** or **Files** to scroll across its changed files.
+Scroll left to load earlier commits. Select a range, then use **Previous** and **Next** to read each commit.
+**Files** opens on desktop. Timeline marks show which selected commits changed the file you are reading.
 The history browser is read-only and runs on loopback until you press Ctrl+C. [Choose a history range](docs/guide.md#1-choose-what-to-compare).
 
 ## Compare images

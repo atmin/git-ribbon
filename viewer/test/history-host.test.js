@@ -7,7 +7,7 @@ import { mountExample } from "../testdata/host/example.js";
 
 function setup(t, omitted = []) {
   const env = fakeDom();
-  const ui = Object.fromEntries(["timeline", "commits", "panel", "diff", "files", "all", "pin", "rangeLabel"].map(
+  const ui = Object.fromEntries(["timeline", "commits", "panel", "diff", "files", "all", "pin", "rangeLabel", "marks"].map(
     (name) => [name, omitted.includes(name) ? null : env.container(600)],
   ));
   if (ui.panel) {
@@ -60,6 +60,27 @@ test("timeline selection changes the range and the host can pin a different base
   assert.match(patch(), /-Status: retained.*\+Status: published/s);
   ui.all.click();
   assert.match(patch(), /-Status: draft.*\+Status: published/s);
+});
+
+test("the host updates and clears optional highlights without changing the displayed comparison", (t) => {
+  const { ui } = setup(t);
+  const [dot] = ui.timeline.byClass("gr-timeline-mark").filter((node) => node.getAttribute("data-touched") !== null);
+  const retained = ui.timeline.byClass("gr-timeline-mark").find((node) => node.getAttribute("aria-label").startsWith("Retained,"));
+  assert.match(dot?.getAttribute("aria-label") ?? "", /Approved.*guide\.txt/);
+  assert.equal(retained.getAttribute("data-touched"), "");
+  assert.match(ui.commits.textContent, /Guide editors/);
+  ui.files.byTag("button").find((node) => node.textContent === "rules.txt").click();
+  assert.match(dot.getAttribute("aria-label"), /rules\.txt/);
+  assert.equal(retained.getAttribute("data-touched"), null);
+  const comparison = ui.diff.byClass("gr-diff")[0];
+  ui.marks.click();
+  assert.equal(ui.marks.getAttribute("aria-pressed"), "false");
+  assert.equal(dot.getAttribute("data-touched"), null);
+  assert.equal(ui.diff.byClass("gr-diff")[0], comparison);
+  ui.marks.click();
+  assert.equal(dot.getAttribute("data-touched"), "");
+  ui.files.byTag("button").find((node) => node.textContent === "guide.txt").click();
+  assert.equal(retained.getAttribute("data-touched"), "");
 });
 
 for (const [component, absent] of [

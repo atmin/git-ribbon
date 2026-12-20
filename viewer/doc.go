@@ -69,12 +69,19 @@
 //
 // Supply model.entries in display order, oldest first. Each entry has a unique
 // opaque string id, a civil day in YYYY-MM-DD form, a label and a subject.
-// Optionally supply additions and removals as nonnegative line counts.
+// Optionally supply committer as a display name and additions and removals as
+// nonnegative line counts.
 // Supply model.range as ordered endpoint IDs { first, last } or null.
 // Supply model.focus as an inspected ID inside the range or null.
 // Set model.hasEarlier when the oldest visible bucket may be incomplete.
 // Commit dots include the entry label in accessible names and hover details.
-// Day and month cells expose period dates and counts.
+// Day and month circles show loaded totals. The blue arc shows the selected
+// fraction. Hover or focus reveals exact counts.
+//
+// The optional model.highlights contains { ids, label }. Use entry IDs and a
+// plain-text label. The timeline marks matches within the selected range and
+// exposes the matching counts in group descriptions. Marks leave navigation
+// unchanged. Omit highlights or supply an empty ID array to clear the bars.
 //
 // Optionally pass onEarlier and set model.canLoadEarlier when an earlier page
 // is available. The timeline calls onEarlier when the reader approaches the
@@ -90,7 +97,8 @@
 // visible entry and keyboard focus when possible and emit no selection events.
 // Call dispose() before removing each mount. Repeated disposal is safe.
 //
-// The host resolves comparison endpoints and mounts the diff with mount.
+// A host can mount the timeline alone. The host resolves comparison endpoints
+// when it also mounts a diff with mount.
 // The example in testdata/host shows the three mounts using local fixtures.
 //
 // # Origin

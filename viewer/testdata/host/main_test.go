@@ -115,6 +115,7 @@ func TestHistoryPage(t *testing.T) {
 		`<link rel="stylesheet" href="/-/static/ribbon-history.css">`,
 		`<link rel="stylesheet" href="/-/static/example.css">`,
 		`<script type="module" src="/-/static/example-start.js"></script>`,
+		`<button id="marks" type="button" aria-pressed="true">Highlight file changes</button>`,
 	} {
 		if !bytes.Contains(page, []byte(tag)) {
 			t.Errorf("missing %s", tag)

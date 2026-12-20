@@ -58,20 +58,34 @@ Loading earlier commits keeps your selection and comparison. If a request fails,
 A range starting at a root commit compares against the empty tree.
 A range starting at a commit whose first parent is unavailable cannot be compared. Choose a later first commit.
 
-Drag or Shift-click to select an inclusive range. Switch among **Commits**, **Days** and **Months** without changing the selected endpoints.
-In **Commits**, each dot is one commit. A blue line connects the selected commits, rings mark the ends, and a triangle marks the commit you are inspecting.
-In **Days** and **Months**, green cells show commit counts. A dashed cell marked `4/6` has four of its six loaded commits selected. An asterisk marks a bucket that may be incomplete.
-Use the arrows beside the visible period to page through the timeline. Choose the selected dates to bring the range back into view.
-The diff compares the first parent of the first selected commit with the last selected commit.
-The toolbar totals describe that net change. Individual totals load as rows come into view.
-Choose a row in **Commits** to inspect its own changes, even when the combined diff is empty.
-**All N commits** restores the combined diff, its file and your reading position.
+Drag or Shift-click to select an inclusive range. Use minus, the scale menu and plus to switch among **Months**, **Days** and **Commits**.
+Zooming keeps the selected endpoints. In **Commits**, each dot is one commit. Blue connects the selected commits and rings mark the endpoints.
+In **Days** and **Months**, each green circle shows the loaded total. A one-third blue arc on **12** means four of twelve commits are selected.
+Hover or focus a circle for exact counts. An asterisk marks a group that may be incomplete.
+Use the arrows beside the track to move through history. Choose **Show selection** to find the selected range again.
 
-Open **Commits** or **Files** to scroll across the changed files in the range or the commit you are inspecting.
-Switch panels to keep reading the same file at the same line. The sticky file row shows the picker, file details and change controls.
-In **Files**, the highlighted path follows your scroll. Choose a path to jump to its changes or summary.
-On narrow screens the open panel stacks above the diff. On wider screens, use the divider to resize **Files**.
-Close the open panel to read just the current file. Reopen either panel to continue scrolling across files.
+The combined diff compares the first parent of the first selected commit with the last selected commit. The totals describe that net change.
+Choose a row in **Commits** to inspect its changes, even when the combined diff is empty. A triangle marks the inspected commit.
+From a combined range, **Previous** opens its last commit and **Next** opens its first. Keep stepping to visit each member in order.
+For a single selection, **Previous** and **Next** select adjacent commits. **Previous** can load an earlier page at the oldest loaded commit.
+**All N commits** restores the combined file and reading position. Fold **Timeline** to keep the title, totals and stepping controls above the diff.
+
+Choose the title to read and copy its details. A commit shows both identities, dates, the full ID and the message up to 64 KiB.
+A range shows both endpoints and their dates. The details include the repository and fixed tip.
+If copying fails, use the selected text and your browser’s copy command.
+
+**Files** opens on desktop. The sidebar toggle closes the navigator and reopens its last tab.
+With either tab open, scroll across changed files. **Files** follows your scroll, and choosing a path jumps to its changes or summary.
+Switch tabs to keep the same file and line. Close the sidebar to read one file.
+Both dividers support drag and the Left and Right keys. Double-click to fit **Files** or reset **Commits**.
+The page remembers each width. On narrow screens the open navigator stacks above the diff.
+
+File marks and their caption appear when a file is active in a multi-commit range.
+Small bars mark the selected commits that changed the active file. On a circle, a bar means at least one selected commit in that group changed the file.
+The caption gives the number of matches. Choose it to show the full path. Stepping visits every commit in order.
+Git Ribbon follows first-parent changes and detected renames. A copy or a new file at a reused path starts a separate history.
+A change and its revert can both leave marks. Zero matches is an available result. Missing metadata shows an unavailable message.
+If the raw change metadata exceeds 16 MiB or the estimated index exceeds 24 MiB, choose a smaller range. The diff remains available.
 
 The history browser is read-only. To leave comments and copy a Markdown review, open a regular HTML review using one of the commands above.
 

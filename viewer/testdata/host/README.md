@@ -37,7 +37,8 @@ For inspection, the comparison containers are `#review` and `#history`. The latt
 
 Open `/history` on the same origin. Select a range, then choose a row to compare it with its stored parent.
 Blue marks and rings show the selection. A separate marker shows which version you are inspecting.
-Switch to **Days** or **Months** to see counts and partial selections.
+Switch to **Days** or **Months** to see loaded totals and blue selection arcs.
+Choose a file to see matching versions. Toggle **Highlight file changes** to clear or restore the bars.
 Choose **Use Draft as baseline** while viewing the combined comparison.
 From an inspection, choose **All N versions** to return to the combined file and scroll offset.
 The Imported row demonstrates a version with an unavailable parent.
@@ -49,14 +50,14 @@ Serve the files you use from `viewer.Assets`. Use this model for either history 
 ```js
 const entries = [
   { id: "draft", day: "2025-03-03", label: "Draft", subject: "Start the guide" },
-  { id: "ready", day: "2025-03-04", label: "Ready", subject: "Approve the guide" },
+  { id: "ready", day: "2025-03-04", label: "Ready", subject: "Approve the guide", committer: "Guide editors" },
 ];
 const model = { entries, range: { first: "ready", last: "ready" }, focus: null };
 ```
 
 ### Timeline
 
-Link `ribbon-history.css` and give the timeline its own container.
+Link `ribbon-history.css` and give the timeline its own container. The timeline can run by itself.
 
 ```js
 import { mountTimeline } from "./ribbon-history.js";
@@ -68,11 +69,17 @@ const track = mountTimeline(document.querySelector("#timeline"), model, {
     track.update(model);
   },
 });
+
+track.update({ ...model, highlights: { ids: ["ready"], label: "guide.txt" } });
+track.update(model); // Clear the marks.
 ```
+
+Pass optional highlights as entry IDs and a plain-text label. Bars mark matching selected entries without changing navigation.
+Groups show their exact selected and matching counts in their accessible names and hover details.
 
 ### Commit list
 
-Link `ribbon-history.css` and give the commit list container a height.
+Link `ribbon-history.css` and give the commit list container a height. Each entry can include an optional committer name.
 
 ```js
 import { mountCommitList } from "./ribbon-history.js";
