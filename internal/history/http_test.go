@@ -3,12 +3,16 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atmin/git-ribbon/internal/gitdiff"
 )
@@ -169,6 +173,290 @@ func TestDetails(t *testing.T) {
 	}
 	get(details, testOrigin, false, http.StatusForbidden)
 	get(details, "http://other.example", true, http.StatusForbidden)
+}
+
+func TestTouches(t *testing.T) {
+	store, session, ids := touchFixture(t)
+	handler := Handler(testHost, testPrefix, session, store, nil)
+	send := func(ctx context.Context, route, origin string, header bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, testOrigin+testPrefix+route, nil)
+		req.Header.Set("Origin", origin)
+		if header {
+			req.Header.Set(dataHeader, "1")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	get := func(route string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := send(t.Context(), route, testOrigin, true)
+		if w.Code != status {
+			t.Fatalf("GET %s: %d want %d: %s", route, w.Code, status, w.Body)
+		}
+		return w
+	}
+	build := func(first, last string) string {
+		t.Helper()
+		var result ComparisonIndex
+		w := get("comparison?first="+first+"&last="+last, http.StatusOK)
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Key == "" {
+			t.Fatalf("comparison: %+v, %v", result, err)
+		}
+		return result.Key
+	}
+	query := func(key string, ordinal int, rangeFirst, rangeLast string) string {
+		return "touches?key=" + key + "&ordinal=" + strconv.Itoa(ordinal) + "&first=" + rangeFirst + "&last=" + rangeLast
+	}
+	checkMatches := func(route string, want ...string) {
+		t.Helper()
+		var got []string
+		w := get(route, http.StatusOK)
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("matches %v, %v; want %v", got, err, want)
+		}
+	}
+	walks := 0
+	store.walkTouches = func(ctx context.Context, h *gitdiff.History, selection commitRange) (*gitdiff.TouchIndex, error) {
+		walks++
+		return h.Touches(ctx, selection.first, selection.last)
+	}
+	key := build(ids[0], ids[3])
+	checkMatches(query(key, 0, ids[0], ids[3]), ids...)
+	checkMatches(query(key, 1, ids[0], ids[3]), ids[2], ids[3])
+	if walks != 1 {
+		t.Fatalf("two files used %d walks", walks)
+	}
+	inspection := build(ids[1], ids[1])
+	checkMatches(query(inspection, 1, ids[0], ids[3]), ids[0], ids[1])
+	if walks != 1 {
+		t.Fatalf("an inspection changed the cached range: %d walks", walks)
+	}
+	checkMatches(query(inspection, 1, ids[1], ids[3]), ids[1])
+	if walks != 2 {
+		t.Fatalf("outer range replacement: %d walks", walks)
+	}
+	get(query(key, 0, ids[0], ids[3]), http.StatusConflict)
+	get(query(inspection, 0, ids[2], ids[3]), http.StatusBadRequest)
+	get(query(inspection, 5, ids[0], ids[3]), http.StatusNotFound)
+	for _, suffix := range []string{"&path=private", "&ordinal=1", "&first=HEAD"} {
+		get(query(inspection, 0, ids[0], ids[3])+suffix, http.StatusBadRequest)
+	}
+	get(query(inspection, 0, "HEAD", ids[3]), http.StatusBadRequest)
+	get(query(inspection, 0, ids[3], ids[0]), http.StatusBadRequest)
+	get(strings.Replace(query(inspection, 1, ids[0], ids[3]), "ordinal=1", "ordinal=01", 1), http.StatusBadRequest)
+	valid := query(inspection, 0, ids[1], ids[3])
+	if w := send(t.Context(), valid, "http://other.example", true); w.Code != http.StatusForbidden {
+		t.Fatalf("foreign touches request: %d", w.Code)
+	}
+	if w := send(t.Context(), valid, testOrigin, false); w.Code != http.StatusForbidden {
+		t.Fatalf("touches request without header: %d", w.Code)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if w := send(canceled, valid, testOrigin, true); w.Code != http.StatusRequestTimeout {
+		t.Fatalf("canceled touches request: %d", w.Code)
+	}
+	store.walkTouches = func(context.Context, *gitdiff.History, commitRange) (*gitdiff.TouchIndex, error) {
+		return nil, gitdiff.ErrTouchLimit
+	}
+	if w := get(query(inspection, 0, ids[0], ids[3]), http.StatusUnprocessableEntity); !strings.Contains(w.Body.String(), "touch-limit") {
+		t.Fatalf("missing budget code: %s", w.Body)
+	}
+	get("file?key="+inspection+"&ordinal=0", http.StatusOK)
+
+	t.Run("replacement cancels metadata before another lookup", func(t *testing.T) {
+		store, session, ids := touchFixture(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		started := make(chan context.Context, 1)
+		store.walkTouches = func(ctx context.Context, _ *gitdiff.History, _ commitRange) (*gitdiff.TouchIndex, error) {
+			started <- ctx
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		build := func(selection commitRange) string {
+			t.Helper()
+			scope, err := session.Scope(ctx, selection.first, selection.last)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := store.Build(ctx, scope, selection.first, selection.last)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return report.Key
+		}
+		original := commitRange{ids[0], ids[3]}
+		key := build(original)
+		finished := make(chan error, 1)
+		go func() {
+			_, err := store.touches(ctx, session, key, 0, original)
+			finished <- err
+		}()
+		var walk context.Context
+		select {
+		case walk = <-started:
+		case <-ctx.Done():
+			t.Fatal("metadata walk did not start")
+		}
+		build(commitRange{ids[1], ids[3]})
+		if walk.Err() == nil {
+			t.Fatal("publishing another combined comparison left the old walk active")
+		}
+		store.mu.RLock()
+		task := store.touch
+		store.mu.RUnlock()
+		if task != nil {
+			t.Fatal("publishing another combined comparison retained its predecessor's cache")
+		}
+		select {
+		case err := <-finished:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("replaced lookup: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("replaced lookup did not stop")
+		}
+	})
+
+	t.Run("coalesced cancellation", func(t *testing.T) {
+		store, session, ids := touchFixture(t)
+		started := make(chan context.Context, 3)
+		finish := make(chan struct{}, 1)
+		store.walkTouches = func(ctx context.Context, h *gitdiff.History, selection commitRange) (*gitdiff.TouchIndex, error) {
+			started <- ctx
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-finish:
+				return h.Touches(ctx, selection.first, selection.last)
+			}
+		}
+		first, last := ids[0], ids[3]
+		outer := commitRange{first, last}
+		scope, err := session.Scope(t.Context(), first, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		comparison, err := store.Build(t.Context(), scope, first, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lookup := func(ctx context.Context) <-chan error {
+			answer := make(chan error, 1)
+			key, selection := comparison.Key, outer
+			go func() {
+				_, err := store.touches(ctx, session, key, 0, selection)
+				answer <- err
+			}()
+			return answer
+		}
+		waitForWalk := func() context.Context {
+			t.Helper()
+			select {
+			case ctx := <-started:
+				return ctx
+			case <-time.After(5 * time.Second):
+				t.Fatal("metadata walk did not start")
+				return nil
+			}
+		}
+		waitForAnswer := func(answer <-chan error) error {
+			t.Helper()
+			select {
+			case err := <-answer:
+				return err
+			case <-time.After(5 * time.Second):
+				t.Fatal("lookup did not finish")
+				return nil
+			}
+		}
+		waiters := func(want int) {
+			t.Helper()
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				store.mu.RLock()
+				task := store.touch
+				ready := task != nil && task.waiters == want
+				store.mu.RUnlock()
+				if ready {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatalf("did not find %d waiters", want)
+		}
+		one, cancelOne := context.WithCancel(t.Context())
+		defer cancelOne()
+		firstAnswer := lookup(one)
+		walk := waitForWalk()
+		two, cancelTwo := context.WithCancel(t.Context())
+		defer cancelTwo()
+		secondAnswer := lookup(two)
+		waiters(2)
+		cancelOne()
+		if err := waitForAnswer(firstAnswer); !errors.Is(err, context.Canceled) || walk.Err() != nil {
+			t.Fatalf("first waiter: %v, shared walk: %v", err, walk.Err())
+		}
+		finish <- struct{}{}
+		if err := waitForAnswer(secondAnswer); err != nil {
+			t.Fatalf("remaining waiter: %v", err)
+		}
+		select {
+		case <-started:
+			t.Fatal("the remaining waiter started a second walk")
+		default:
+		}
+		outer = commitRange{ids[1], last}
+		scope, err = session.Scope(t.Context(), outer.first, outer.last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		comparison, err = store.Build(t.Context(), scope, outer.first, outer.last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		single, cancelSingle := context.WithCancel(t.Context())
+		defer cancelSingle()
+		singleAnswer := lookup(single)
+		walk = waitForWalk()
+		cancelSingle()
+		if err := waitForAnswer(singleAnswer); !errors.Is(err, context.Canceled) {
+			t.Fatalf("last waiter: %v", err)
+		}
+		select {
+		case <-walk.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("abandoned walk remained active")
+		}
+		thirdAnswer := lookup(t.Context())
+		waitForWalk()
+		fourthAnswer := lookup(t.Context())
+		waiters(2)
+		// Normal comparison builds can evict an index while marks are still
+		// being computed. Both lookups must reject the old key on return.
+		comparison, err = store.Build(t.Context(), scope, outer.first, outer.last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finish <- struct{}{}
+		if err := waitForAnswer(thirdAnswer); !errors.Is(err, ErrComparisonStale) {
+			t.Fatalf("evicted first waiter: %v", err)
+		}
+		if err := waitForAnswer(fourthAnswer); !errors.Is(err, ErrComparisonStale) {
+			t.Fatalf("evicted second waiter: %v", err)
+		}
+		thirdAnswer = lookup(t.Context())
+		if err := waitForAnswer(thirdAnswer); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+			t.Fatal("concurrent lookups did not share the new walk")
+		default:
+		}
+	})
 }
 
 func TestAccess(t *testing.T) {

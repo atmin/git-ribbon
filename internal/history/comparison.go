@@ -34,10 +34,12 @@ type recordSpan struct {
 }
 
 type packedComparison struct {
-	key   string
-	path  string
-	file  *os.File
-	spans map[int]recordSpan
+	key       string
+	path      string
+	file      *os.File
+	spans     map[int]recordSpan
+	selection commitRange
+	targets   []touchTarget
 }
 
 func (p *packedComparison) remove() error {
@@ -69,16 +71,27 @@ type Comparisons struct {
 	active *packedComparison
 	serial uint64
 	closed bool
+
+	touch        *touchWalk
+	touchGate    chan struct{}
+	touchWorkers sync.WaitGroup
+	walkTouches  func(context.Context, *gitdiff.History, commitRange) (*gitdiff.TouchIndex, error)
 }
 
 func NewComparisons(dir string) *Comparisons {
-	return &Comparisons{dir: dir, building: make(chan struct{}, 1)}
+	return &Comparisons{dir: dir, building: make(chan struct{}, 1), touchGate: make(chan struct{}, 1)}
 }
 
 // Build reads, prepares and packs a validated Git comparison.
-func (c *Comparisons) Build(ctx context.Context, scope gitdiff.Scope) (ComparisonIndex, error) {
-	return c.build(ctx, scope, func(visit func(gitdiff.Prepared) error) error {
+func (c *Comparisons) Build(ctx context.Context, scope gitdiff.Scope, first, last string) (ComparisonIndex, error) {
+	pending := &packedComparison{selection: commitRange{first, last}}
+	return c.build(ctx, scope, pending, func(visit func(gitdiff.Prepared) error) error {
 		return gitdiff.Read(ctx, scope, func(file *gitdiff.File) error {
+			target := touchTarget{path: string(file.NewPath), commit: last}
+			if file.Status == 'D' {
+				target = touchTarget{path: string(file.OldPath), commit: first, before: true}
+			}
+			pending.targets = append(pending.targets, target)
 			prepared, err := gitdiff.Prepare(ctx, scope, file)
 			if err != nil {
 				return err
@@ -88,7 +101,7 @@ func (c *Comparisons) Build(ctx context.Context, scope gitdiff.Scope) (Compariso
 	})
 }
 
-func (c *Comparisons) build(ctx context.Context, scope gitdiff.Scope, files report.Files) (_ ComparisonIndex, buildErr error) {
+func (c *Comparisons) build(ctx context.Context, scope gitdiff.Scope, pending *packedComparison, files report.Files) (_ ComparisonIndex, buildErr error) {
 	select {
 	case <-ctx.Done():
 		return ComparisonIndex{}, ctx.Err()
@@ -105,7 +118,7 @@ func (c *Comparisons) build(ctx context.Context, scope gitdiff.Scope, files repo
 	if err != nil {
 		return ComparisonIndex{}, err
 	}
-	pending := &packedComparison{path: file.Name(), file: file, spans: make(map[int]recordSpan)}
+	pending.path, pending.file, pending.spans = file.Name(), file, make(map[int]recordSpan)
 	defer func() {
 		if err := c.retire(pending); err != nil {
 			buildErr = errors.Join(buildErr, err)
@@ -169,6 +182,12 @@ func (c *Comparisons) build(ctx context.Context, scope gitdiff.Scope, files repo
 	pending.key = strconv.FormatUint(c.serial, 10)
 	key := pending.key
 	previous := c.active
+	// A combined comparison establishes a new outer range. A single
+	// comparison can be an inspection within the current outer range.
+	if selection := pending.selection; c.touch != nil && selection.first != selection.last && selection != c.touch.selection {
+		c.touch.cancel()
+		c.touch = nil
+	}
 	c.active, pending = pending, nil
 	c.mu.Unlock()
 	if err := c.retire(previous); err != nil && previous.path == "" {
@@ -219,7 +238,12 @@ func (c *Comparisons) Close() error {
 	c.closed = true
 	last := c.active
 	c.active = nil
+	if c.touch != nil {
+		c.touch.cancel()
+		c.touch = nil
+	}
 	c.mu.Unlock()
+	c.touchWorkers.Wait()
 	retired, cleanup := c.retired, c.cleanup
 	c.retired, c.cleanup = nil, nil
 	cleanup = errors.Join(cleanup, c.retire(last))

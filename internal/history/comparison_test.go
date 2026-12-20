@@ -65,6 +65,80 @@ func decodePacked(t *testing.T, data string, compressed bool, value any) {
 	}
 }
 
+func TestTouchTarget(t *testing.T) {
+	store, session, ids := touchFixture(t)
+	ctx := t.Context()
+	first, last := ids[1], ids[3]
+	scope, err := session.Scope(ctx, first, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := store.Build(ctx, scope, first, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.touchTarget(comparison.Key, 1, commitRange{first, last})
+	if err != nil || target.path != "old\tname.bin" || target.commit != first || !target.before {
+		t.Fatalf("deletion target: %+v, %v", target, err)
+	}
+	if _, err := store.Record(ctx, comparison.Key, 1); !errors.Is(err, ErrRecordOrdinal) {
+		t.Fatalf("summary record: %v", err)
+	}
+	if _, err := store.touchTarget(comparison.Key, 20, commitRange{first, last}); !errors.Is(err, ErrRecordOrdinal) {
+		t.Fatalf("unknown ordinal: %v", err)
+	}
+	scope, err = session.Scope(ctx, first, ids[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	subrange, err := store.Build(ctx, scope, first, ids[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.touchTarget(subrange.Key, 1, commitRange{first, last}); !errors.Is(err, gitdiff.ErrHistorySelection) {
+		t.Fatalf("strict subrange: %v", err)
+	}
+	if _, err := store.touchTarget(comparison.Key, 1, commitRange{first, last}); !errors.Is(err, ErrComparisonStale) {
+		t.Fatalf("old key: %v", err)
+	}
+}
+
+func touchFixture(t *testing.T) (*Comparisons, *gitdiff.History, []string) {
+	t.Helper()
+	runner, git := historyRepo(t)
+	put := func(path, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(runner.Dir, path), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("keep.txt", "before\n")
+	put("old\tname.bin", "old\x00contents")
+	git("add", ".")
+	git("commit", "-qm", "root")
+	ids := []string{git("rev-parse", "HEAD")}
+	git("rm", "old\tname.bin")
+	for i, value := range []string{"delete", "edit", "again"} {
+		put("keep.txt", value+"\n")
+		if i >= 1 {
+			put("other.txt", value+"\n")
+		}
+		git("add", ".")
+		git("commit", "-qm", value)
+		ids = append(ids, git("rev-parse", "HEAD"))
+	}
+	session, err := gitdiff.OpenHistory(t.Context(), runner, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Page(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	store := NewComparisons(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	return store, session, ids
+}
+
 func TestComparison(t *testing.T) {
 	ctx := context.Background()
 	runner, git := historyRepo(t)
@@ -114,7 +188,7 @@ func TestComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	index, err := store.Build(ctx, scope)
+	index, err := store.Build(ctx, scope, edit, edit)
 	if err != nil || index.Empty || index.Key == "" || index.Counts != nil {
 		t.Fatalf("index = %+v, %v", index, err)
 	}
@@ -153,7 +227,7 @@ func TestComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := store.Build(ctx, scope)
+	next, err := store.Build(ctx, scope, empty, empty)
 	if err != nil || !next.Empty || next.Counts == nil || *next.Counts != (gitdiff.Counts{}) || next.Key == index.Key {
 		t.Fatalf("empty index = %+v, %v", next, err)
 	}
@@ -178,7 +252,7 @@ func TestComparisonLifetime(t *testing.T) {
 			Record: &gitdiff.Record{Original: value},
 		}
 	}
-	first, err := store.build(ctx, gitdiff.Scope{}, func(visit func(gitdiff.Prepared) error) error {
+	first, err := store.build(ctx, gitdiff.Scope{}, &packedComparison{}, func(visit func(gitdiff.Prepared) error) error {
 		return visit(file("one"))
 	})
 	if err != nil || first.Counts == nil || first.Counts.Additions != 1 {
@@ -197,7 +271,7 @@ func TestComparisonLifetime(t *testing.T) {
 	failed := errors.New("stop after emitting")
 	result := make(chan error, 1)
 	go func() {
-		_, err := store.build(ctx, gitdiff.Scope{}, func(visit func(gitdiff.Prepared) error) error {
+		_, err := store.build(ctx, gitdiff.Scope{}, &packedComparison{}, func(visit func(gitdiff.Prepared) error) error {
 			err := visit(file("discarded"))
 			close(blocked)
 			if err != nil {
@@ -213,7 +287,7 @@ func TestComparisonLifetime(t *testing.T) {
 	_, readErr := store.Record(ctx, first.Key, 0)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, waitingErr := store.Build(canceled, gitdiff.Scope{})
+	_, waitingErr := store.Build(canceled, gitdiff.Scope{}, "", "")
 	close(release)
 	if readErr != nil || !errors.Is(waitingErr, context.Canceled) {
 		t.Fatalf("read completed comparison or cancel queued build: %v, %v", readErr, waitingErr)
@@ -226,7 +300,7 @@ func TestComparisonLifetime(t *testing.T) {
 	}
 	during, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if _, err := store.build(during, gitdiff.Scope{}, func(visit func(gitdiff.Prepared) error) error {
+	if _, err := store.build(during, gitdiff.Scope{}, &packedComparison{}, func(visit func(gitdiff.Prepared) error) error {
 		err := visit(file("canceled after writing"))
 		cancel()
 		return err
@@ -244,7 +318,7 @@ func TestComparisonLifetime(t *testing.T) {
 	done := make(chan buildResult, 1)
 	store.mu.RLock()
 	go func() {
-		index, err := store.build(ctx, gitdiff.Scope{}, func(visit func(gitdiff.Prepared) error) error {
+		index, err := store.build(ctx, gitdiff.Scope{}, &packedComparison{}, func(visit func(gitdiff.Prepared) error) error {
 			defer close(ready)
 			return visit(file("two"))
 		})
@@ -314,7 +388,7 @@ exec sleep 30
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		_, err := store.Build(ctx, scope)
+		_, err := store.Build(ctx, scope, "", "")
 		finished <- err
 	}()
 	tick := time.NewTicker(5 * time.Millisecond)
@@ -342,7 +416,7 @@ func testComparisonCleanup(t *testing.T) {
 	dir := t.TempDir()
 	store := NewComparisons(dir)
 	t.Cleanup(func() { _ = store.Close() })
-	if _, err := store.build(ctx, gitdiff.Scope{}, func(visit func(gitdiff.Prepared) error) error {
+	if _, err := store.build(ctx, gitdiff.Scope{}, &packedComparison{}, func(visit func(gitdiff.Prepared) error) error {
 		return visit(gitdiff.Prepared{
 			Info: gitdiff.FileInfo{Kind: "full", Changes: 1}, Record: &gitdiff.Record{Original: "data"},
 		})
@@ -360,7 +434,7 @@ func testComparisonCleanup(t *testing.T) {
 	if err := os.WriteFile(child, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.build(ctx, gitdiff.Scope{}, func(func(gitdiff.Prepared) error) error { return nil }); err != nil {
+	if _, err := store.build(ctx, gitdiff.Scope{}, &packedComparison{}, func(func(gitdiff.Prepared) error) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err == nil {

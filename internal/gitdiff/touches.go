@@ -38,6 +38,23 @@ type TouchIndex struct {
 	outgoing  map[string][]touchEvent
 }
 
+// CheckTouchRange verifies a loaded outer range and a file boundary commit.
+// It uses only the pinned first-parent order and does not run Git.
+func (h *History) CheckTouchRange(first, last, boundary string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	start, hasStart := h.order[first]
+	end, hasEnd := h.order[last]
+	position, hasBoundary := h.order[boundary]
+	if !hasStart || !hasEnd || !hasBoundary || position > start || position < end {
+		return ErrHistorySelection
+	}
+	if first == h.boundary {
+		return ErrHistoryParent
+	}
+	return nil
+}
+
 // Touches reads one bounded metadata walk over the loaded range.
 func (h *History) Touches(ctx context.Context, first, last string) (*TouchIndex, error) {
 	scope, err := h.Scope(ctx, first, last)

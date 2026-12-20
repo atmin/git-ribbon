@@ -62,7 +62,7 @@ func Handler(host, prefix string, session *gitdiff.History, comparisons *Compari
 			return
 		}
 		switch route {
-		case "commits", "details", "counts", "comparison", "file":
+		case "commits", "details", "counts", "comparison", "file", "touches":
 		default:
 			http.NotFound(w, r)
 			return
@@ -84,6 +84,8 @@ func Handler(host, prefix string, session *gitdiff.History, comparisons *Compari
 			serveComparison(w, r, session, comparisons)
 		case "file":
 			serveRecord(w, r, comparisons)
+		case "touches":
+			serveTouches(w, r, session, comparisons)
 		}
 	})
 }
@@ -150,7 +152,7 @@ func serveComparison(w http.ResponseWriter, r *http.Request, session *gitdiff.Hi
 		historyFailure(w, err, "Could not resolve this comparison.")
 		return
 	}
-	index, err := comparisons.Build(r.Context(), scope)
+	index, err := comparisons.Build(r.Context(), scope, args[0], args[1])
 	if err != nil {
 		historyFailure(w, err, "Could not prepare this comparison.")
 		return
@@ -164,10 +166,8 @@ func serveRecord(w http.ResponseWriter, r *http.Request, comparisons *Comparison
 		badHistoryQuery(w)
 		return
 	}
-	key, keyErr := strconv.ParseUint(args[0], 10, 64)
-	ordinal, ordinalErr := strconv.Atoi(args[1])
-	if keyErr != nil || key == 0 || strconv.FormatUint(key, 10) != args[0] ||
-		ordinalErr != nil || ordinal < 0 || strconv.Itoa(ordinal) != args[1] {
+	ordinal, valid := historyOrdinal(args[0], args[1])
+	if !valid {
 		badHistoryQuery(w)
 		return
 	}
@@ -178,6 +178,32 @@ func serveRecord(w http.ResponseWriter, r *http.Request, comparisons *Comparison
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, record)
+}
+
+func serveTouches(w http.ResponseWriter, r *http.Request, session *gitdiff.History, comparisons *Comparisons) {
+	args, valid := historyQuery(r.URL, "key", "ordinal", "first", "last")
+	if !valid {
+		badHistoryQuery(w)
+		return
+	}
+	ordinal, valid := historyOrdinal(args[0], args[1])
+	if !valid {
+		badHistoryQuery(w)
+		return
+	}
+	ids, err := comparisons.touches(r.Context(), session, args[0], ordinal, commitRange{args[2], args[3]})
+	if err != nil {
+		historyFailure(w, err, "Could not find commits that changed this file.")
+		return
+	}
+	writeHistoryJSON(w, http.StatusOK, ids)
+}
+
+func historyOrdinal(keyText, ordinalText string) (int, bool) {
+	key, keyErr := strconv.ParseUint(keyText, 10, 64)
+	ordinal, ordinalErr := strconv.Atoi(ordinalText)
+	return ordinal, keyErr == nil && key > 0 && strconv.FormatUint(key, 10) == keyText &&
+		ordinalErr == nil && ordinal >= 0 && strconv.Itoa(ordinal) == ordinalText
 }
 
 func historyQuery(u *url.URL, names ...string) ([]string, bool) {
@@ -210,6 +236,8 @@ func historyFailure(w http.ResponseWriter, err error, message string) {
 		writeHistoryError(w, http.StatusBadRequest, "selection", "Select loaded commits in history order.")
 	case errors.Is(err, gitdiff.ErrHistoryParent):
 		writeHistoryError(w, http.StatusUnprocessableEntity, "parent", "The first parent is unavailable.")
+	case errors.Is(err, gitdiff.ErrTouchLimit):
+		writeHistoryError(w, http.StatusUnprocessableEntity, "touch-limit", "Too many changes to highlight. Select a smaller range.")
 	case errors.Is(err, ErrComparisonStale):
 		writeHistoryError(w, http.StatusConflict, "stale", "Reload this comparison to read the file.")
 	case errors.Is(err, ErrRecordOrdinal):
