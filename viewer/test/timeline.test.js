@@ -203,6 +203,21 @@ test("timeline instances update and dispose independently", (t) => {
   b.dispose();
 });
 
+test("disposal returns an optional host caption to its original container", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const home = env.container();
+  const caption = env.container();
+  Object.defineProperty(caption, "parentElement", { get: () => caption.parent });
+  home.append(caption);
+  const timeline = mountTimeline(container, { entries, range: null }, { caption });
+  assert.ok(container.contains(caption));
+  assert.equal(home.contains(caption), false);
+  timeline.dispose();
+  assert.ok(home.contains(caption));
+});
+
 test("day labels select only the contiguous run in host order", (t) => {
   const env = fakeDom();
   t.after(env.restore);

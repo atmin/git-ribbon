@@ -74,9 +74,11 @@ function copyHighlights(value) {
 }
 
 // The host supplies ordered entries and owns the selection.
-export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) {
+export function mountTimeline(container, initial, { onSelect, onEarlier, caption } = {}) {
   const doc = container.ownerDocument;
   const win = doc.defaultView || globalThis;
+  const captionHome = caption?.parentElement;
+  const captionNext = caption?.nextSibling;
   const root = element(doc, "div", "gr-timeline");
   const controls = element(doc, "div", "gr-timeline-controls");
   const pager = element(doc, "div", "gr-timeline-pager");
@@ -157,6 +159,12 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   locate.append(selectedDates, target);
   locate.classList.add("gr-timeline-locate");
   locate.setAttribute("title", "Show selection");
+  if (caption) {
+    const slot = element(doc, "div", "gr-timeline-host-caption");
+    caption.remove();
+    slot.append(caption);
+    calendar.append(slot);
+  }
   controls.append(levels, pager, calendar);
   const zoomOut = control(levels, "−", "Zoom out", () => changeScale(scales[scales.indexOf(scale) - 1]));
   const zoomMenu = element(doc, "select", "gr-timeline-scale");
@@ -716,6 +724,11 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
       resize?.disconnect();
       for (const cleanup of cleanMount) cleanup();
       root.remove();
+      if (captionHome) {
+        caption.remove();
+        if (captionNext?.parentElement === captionHome) captionHome.insertBefore(caption, captionNext);
+        else captionHome.append(caption);
+      }
     },
   };
 }

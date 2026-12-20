@@ -47,6 +47,9 @@ export function mountHistoryPage(doc, {
   const closeDetailsButton = get("details-close");
   const copyDetailsButton = get("details-copy");
   const copyIDButton = get("details-copy-id");
+  const caption = get("touch-caption");
+  const captionPath = get("touch-path");
+  const captionCount = get("touch-count");
 
   const listeners = [];
   let model = { entries: [], range: null, focus: null, hasEarlier: false };
@@ -126,7 +129,7 @@ export function mountHistoryPage(doc, {
     }
   }
 
-  const timeline = timelineMount(track, model, { onSelect: select, onEarlier: () => void loadPage() });
+  const timeline = timelineMount(track, model, { onSelect: select, onEarlier: () => void loadPage(), caption });
   const list = listMount(commitList, model, {
     onInspect: inspect,
     onVisible(ids) {
@@ -407,6 +410,7 @@ export function mountHistoryPage(doc, {
       if (disposed || touchFile !== file) return;
       touchResult = result;
       showHighlights(result.phase === "ready" ? { ids: result.ids, label } : null);
+      showTouchCaption();
     }, touchResult?.snapshot);
   }
 
@@ -415,13 +419,41 @@ export function mountHistoryPage(doc, {
     stopTouchLookup();
     touchFile = file;
     touchResult = undefined;
+    caption.setAttribute("aria-expanded", "false");
     showHighlights(null);
+    showTouchCaption();
     if (file && multipleCommits() && !track.hidden) queueTouches();
   }
 
   function queueTouches() {
     clearTimeout(touchTimer);
     touchTimer = setTimeout(beginTouches, touchDelay);
+  }
+
+  function showTouchCaption() {
+    caption.hidden = !touchFile || !multipleCommits();
+    if (caption.hidden) {
+      captionPath.replaceChildren();
+      captionCount.replaceChildren();
+      return;
+    }
+    const path = comparisonPath(touchFile);
+    const phase = touchResult?.phase ?? "pending";
+    let message;
+    if (phase === "ready") {
+      const { first, last } = rangeIndices();
+      const matches = new Set(touchResult.ids);
+      const count = model.entries.slice(first, last + 1).filter(({ id }) => matches.has(id)).length;
+      message = count + " of " + (last - first + 1) + " commits";
+    } else if (touchResult?.code === "touch-limit") {
+      message = "Too many changes to highlight. Select a smaller range.";
+    } else {
+      message = phase === "pending" ? "Checking file changes…" : "File highlights unavailable.";
+    }
+    captionPath.replaceChildren(path.slice(path.lastIndexOf("/") + 1));
+    captionCount.replaceChildren(message);
+    caption.setAttribute("data-phase", phase);
+    setControlName(caption, path + " · " + message);
   }
 
   function showComparison(state) {
@@ -603,6 +635,7 @@ export function mountHistoryPage(doc, {
   });
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(commitsDivider, type, endDividerDrag);
   listen(timelineToggle, "click", () => showTimeline(track.hidden === true));
+  listen(caption, "click", () => caption.setAttribute("aria-expanded", caption.getAttribute("aria-expanded") !== "true"));
   listen(scroller, "scroll", () => {
     if (touchTimer !== undefined) queueTouches();
   });
@@ -645,13 +678,16 @@ export function mountHistoryPage(doc, {
     void loadCounts();
   });
   listen(doc, "keydown", (event) => {
-    if (!detailState || event.key !== "Escape") return;
-    closeDetails(true);
+    if (event.key !== "Escape") return;
+    if (detailState) closeDetails(true);
+    else if (caption.getAttribute("aria-expanded") === "true") caption.setAttribute("aria-expanded", "false");
+    else return;
     event.preventDefault();
     event.stopPropagation?.();
   }, true);
   listen(doc, "pointerdown", (event) => {
     if (detailState && !details.contains(event.target) && !titleButton.contains(event.target)) closeDetails();
+    if (!caption.contains(event.target)) caption.setAttribute("aria-expanded", "false");
   }, true);
   listen(get("history-app"), "keydown", (event) => {
     if (!sidebar || event.defaultPrevented || event.key !== "Escape") return;

@@ -40,7 +40,7 @@
 
 .gr-timeline .gr-timeline-controls {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) max-content;
+  grid-template-columns: auto minmax(0, 1fr) clamp(10rem, 17cqi, 14rem);
   align-items: center;
   gap: 8px;
   min-height: 68px;
@@ -64,11 +64,18 @@
 
 .gr-timeline .gr-timeline-calendar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: end;
   align-content: center;
   justify-self: end;
-  inline-size: min(100%, 10rem);
+  inline-size: 100%;
+  max-inline-size: 14rem;
   min-width: 0;
+}
+
+.gr-timeline .gr-timeline-host-caption {
+  min-height: 16px;
+  inline-size: 100%;
 }
 
 .gr-timeline .gr-timeline-pager > button {
@@ -85,8 +92,15 @@
   align-items: center;
   gap: 6px;
   min-height: 29px;
+  max-inline-size: 100%;
   padding: 3px 6px;
   color: var(--timeline-muted);
+}
+.gr-timeline .gr-timeline-selected-dates {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .gr-timeline .gr-timeline-target { font-size: 19px; line-height: 1; }
 .gr-timeline .gr-timeline-locate:disabled { visibility: hidden; }
@@ -437,7 +451,13 @@
     padding-block-start: 3px;
   }
   .gr-timeline .gr-timeline-pager { grid-column: 1 / -1; grid-row: 2; }
+  .gr-timeline .gr-timeline-calendar { max-inline-size: 10rem; }
   .gr-timeline .gr-timeline-period { min-width: 0; }
+  .gr-timeline .gr-timeline-calendar:has(.gr-timeline-host-caption) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .gr-timeline .gr-timeline-calendar:has(.gr-timeline-host-caption) .gr-timeline-selected-dates { display: none; }
+  .gr-timeline .gr-timeline-host-caption { grid-column: 1 / -1; }
 }
 
 @media (pointer: coarse) {

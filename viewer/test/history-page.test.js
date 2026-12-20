@@ -21,7 +21,7 @@ function setup(t, overrides = {}) {
   const ids = [
     "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "ribbon-tree", "commits-divider", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
     "toggle-timeline", "previous-commit", "next-commit", "scope-position", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
-    "details-copy", "details-copy-id", "details-locate", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
+    "details-copy", "details-copy-id", "details-locate", "touch-caption", "touch-path", "touch-count", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
   ];
   const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
@@ -31,6 +31,8 @@ function setup(t, overrides = {}) {
   ui["diff-scroll"].append(ui.diff);
   ui["scope-details"].append(ui["details-text"], ui["details-status"], ui["details-close"]);
   ui["scope-details"].hidden = true;
+  ui["touch-caption"].append(ui["touch-path"], ui["touch-count"]);
+  ui["touch-caption"].hidden = true;
   env.doc.getElementById = (id) => ui[id];
   const calls = [];
   let selectRange, visible;
@@ -920,6 +922,78 @@ test("scroll, picker and keyboard marks, row inspection, and unavailable compari
   pending.resolve(["c4"]);
   await new Promise(setImmediate);
   assert.equal(ui.timeline.children.length, 0);
+});
+
+test("the caption keeps counts, full paths and failures in the existing timeline band", async (t) => {
+  const parsed = JSON.parse(Buffer.from(packed.Index, "base64"));
+  const path = "long/folder/<em> summary and more.bin";
+  parsed.files[1].oldName = parsed.files[1].newName = path;
+  const index = Buffer.from(JSON.stringify(parsed)).toString("base64");
+  const pending = [];
+  const { page, ui, calls, select, env } = setup(t, {
+    comparison: () => ({ key: "key", index, empty: false }),
+    touches(args) {
+      const task = Promise.withResolvers();
+      pending.push({ args, ...task });
+      return task.promise;
+    },
+  });
+  const caption = ui["touch-caption"];
+  const count = ui["touch-count"];
+  await page.ready;
+  assert.equal(caption.hidden, true);
+  select({ first: "c2", last: "c4" });
+  await until(() => pending.length === 1);
+  const scroller = ui["diff-scroll"];
+  scroller.scrollTop = 73;
+  env.doc.activeElement = ui["toggle-timeline"];
+  assert.equal(count.textContent, "Checking file changes…");
+  pending[0].resolve(["c3"]);
+  await until(() => count.textContent === "1 of 3 commits");
+  assert.equal(scroller.scrollTop, 73);
+  assert.equal(env.doc.activeElement, ui["toggle-timeline"]);
+  assert.ok(ui.timeline.contains(caption));
+  ui["toggle-timeline"].click();
+  ui.diff.byClass("ribbon-leaf")[1].click();
+  assert.equal(ui.timeline.hidden, true);
+  assert.equal(pending.length, 1);
+  ui["toggle-timeline"].click();
+  await until(() => pending.length === 2);
+  pending[1].resolve([]);
+  await until(() => count.textContent === "0 of 3 commits");
+  assert.equal(ui["touch-path"].textContent, "<em> summary and more.bin");
+  assert.match(caption.getAttribute("aria-label"), /^long\/folder\/<em> summary and more.bin/);
+  assert.equal(caption.byTag("em").length, 0);
+  caption.fire("click", { pointerType: "touch", detail: 1 });
+  assert.equal(caption.getAttribute("aria-expanded"), "true");
+  env.doc.fire("keydown", { key: "Escape", target: caption });
+  assert.equal(caption.getAttribute("aria-expanded"), "false");
+
+  ui.diff.byClass("ribbon-leaf")[2].click();
+  await until(() => pending.length === 3);
+  pending[2].reject(Object.assign(new Error("budget"), { code: "touch-limit" }));
+  await until(() => count.textContent === "Too many changes to highlight. Select a smaller range.");
+  assert.match(caption.getAttribute("title"), /Select a smaller range\./);
+  const requests = calls.filter(({ route }) => route === "touches").length;
+  ui["toggle-timeline"].click();
+  ui["toggle-timeline"].click();
+  assert.equal(calls.filter(({ route }) => route === "touches").length, requests);
+  ui.diff.byClass("ribbon-leaf")[0].click();
+  await until(() => pending.length === 4);
+  pending[3].reject(new Error("offline"));
+  await until(() => count.textContent === "File highlights unavailable.");
+  ui.diff.byClass("ribbon-leaf")[1].click();
+  await until(() => pending.length === 5);
+  ui.diff.byClass("ribbon-leaf")[2].click();
+  await until(() => pending.length === 6);
+  pending[5].resolve(["c2", "c4"]);
+  await until(() => count.textContent === "2 of 3 commits");
+  pending[4].resolve(["c3"]);
+  await new Promise(setImmediate);
+  assert.equal(count.textContent, "2 of 3 commits");
+  assert.equal(ui["touch-path"].textContent, "long.txt");
+  select({ first: "c4", last: "c4" });
+  assert.equal(caption.hidden, true);
 });
 
 test("folded Previous joins an in-flight earlier page and steps once when it arrives", async (t) => {
