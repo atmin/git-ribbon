@@ -41,6 +41,7 @@ function setup(t, overrides = {}) {
     if (route === "comparison") return { key: "key", index: packed.Index, empty: false, counts: { additions: 2, removals: 1 } };
     if (route === "file") return packed.Records[args.ordinal];
     if (route === "counts") return args.ids.split(",").map((id) => ({ id }));
+    if (route === "touches") return [];
     assert.fail("Unexpected request " + route);
   };
   const page = mountHistoryPage(env.doc, {
@@ -805,6 +806,120 @@ test("a pending Previous is discarded when the selected commit changes", async (
   await until(() => ui["history-notice"].textContent.includes("first parent"));
   assert.equal(ui["scope-title"].textContent, "<tag> version 3");
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 3);
+});
+
+test("active history files mark the outer range and stepping still visits unmarked commits", async (t) => {
+  const pending = [];
+  const { page, ui, calls, select } = setup(t, {
+    touches(args, signal) {
+      const request = Promise.withResolvers();
+      pending.push({ args, signal, ...request });
+      return request.promise;
+    },
+  });
+  const marked = () => ui.timeline.byClass("gr-timeline-mark").filter((dot) => dot.getAttribute("data-touched") !== null);
+  await page.ready;
+  assert.equal(pending.length, 0);
+  select({ first: "c2", last: "c4" });
+  await new Promise((done) => setTimeout(done, 75));
+  ui["diff-scroll"].fire("scroll");
+  await new Promise((done) => setTimeout(done, 75));
+  assert.equal(pending.length, 0, "scrolling within the active file delays the lookup");
+  await until(() => pending.length === 1);
+  assert.deepEqual(pending[0].args, { key: "key", ordinal: 0, first: "c2", last: "c4" });
+  pending[0].resolve(["c2", "c4"]);
+  await until(() => marked().length === 2);
+  ui.diff.byClass("ribbon-leaf")[1].click();
+  assert.equal(marked().length, 0);
+  await until(() => pending.length === 2);
+  assert.equal(pending[1].args.ordinal, 1);
+  pending[1].resolve(["c2", "c4"]);
+  await until(() => marked().length === 2);
+  ui["show-commits"].click();
+  ui["toggle-sidebar"].click();
+  ui["toggle-sidebar"].click();
+  assert.equal(pending.length, 2);
+  ui["toggle-timeline"].click();
+  ui["previous-commit"].click();
+  ui["previous-commit"].click();
+  assert.equal(ui["scope-title"].textContent, "<tag> version 3");
+  assert.equal(ui.timeline.hidden, true);
+  await until(() => activePath(ui) === "a.bin");
+  await new Promise((done) => setTimeout(done, 160));
+  assert.equal(pending.length, 2);
+  ui["toggle-timeline"].click();
+  await until(() => pending.length === 3);
+  assert.deepEqual(pending[2].args, { key: "key", ordinal: 1, first: "c2", last: "c4" });
+  ui["all-commits"].click();
+  assert.equal(pending[2].signal.aborted, true);
+  await until(() => pending.length === 4);
+  pending[3].resolve([]);
+  pending[2].resolve(["c3"]);
+  await new Promise(setImmediate);
+  assert.equal(marked().length, 0);
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 5);
+});
+
+test("scroll, picker and keyboard marks, row inspection, and unavailable comparisons share the same reader", async (t) => {
+  const pending = Promise.withResolvers();
+  const { page, ui, calls, env, select } = setup(t, {
+    comparison: ({ first, last }) => first === "c3" && last === "c3" ? { key: "c3", empty: true } :
+      { key: first, index: packed.Index, empty: false },
+    touches({ key, ordinal }) {
+      if (key === "c4") return pending.promise;
+      if (key === "c2" && inspected) throw new Error("metadata offline");
+      return [["c2"], ["c3"], ["c4"]][ordinal];
+    },
+  });
+  let inspected = false;
+  const scroller = ui["diff-scroll"];
+  ui.diff.clientWidth = 1000;
+  Object.assign(scroller, { clientHeight: 300, scrollHeight: 1100 });
+  env.doc.rectOf = (node) => {
+    const section = node.getAttribute("data-index");
+    const top = section === null ? 90 : 130 + Number(section) * 220 - scroller.scrollTop;
+    const height = node === scroller ? 300 : node.hasClass("ribbon-header") ? 40 : section === null ? 0 : 220;
+    return { top, bottom: top + height, width: 900, height };
+  };
+  const marked = (label) => ui.timeline.byClass("gr-timeline-mark").some((node) =>
+    node.getAttribute("data-touched") !== null && node.getAttribute("aria-label").startsWith(label + ","));
+  const lookups = () => calls.filter(({ route }) => route === "touches");
+  await page.ready;
+  select({ first: "c2", last: "c4" });
+  await until(() => marked("c2"));
+  scroller.scrollTop = 448;
+  scroller.fire("scroll");
+  env.flush();
+  await until(() => marked("c4"));
+  const [picker] = ui.diff.byClass("ribbon-picker");
+  picker.value = "1";
+  picker.fire("change");
+  await until(() => marked("c3"));
+  assert.equal(scroller.fire("keydown", { key: "ArrowLeft" }).defaultPrevented, true);
+  await until(() => marked("c2"));
+  assert.deepEqual(lookups().map(({ args }) => args.ordinal), [0, 2, 1, 0]);
+
+  ui["show-commits"].click();
+  const rows = ui["commit-list"].byTag("button");
+  rows[1].click();
+  inspected = true;
+  await until(() => ui.diff.textContent.includes("No changes"));
+  await new Promise((done) => setTimeout(done, 140));
+  assert.equal(lookups().length, 4);
+  assert.equal(marked("c2"), false);
+  rows[0].click();
+  await until(() => lookups().length === 5);
+  assert.equal(marked("c2"), false);
+  assert.equal(activePath(ui), "café.txt");
+  rows[2].click();
+  await until(() => lookups().length === 6);
+  const last = lookups().at(-1);
+  assert.equal(last.args.key, "c4");
+  page.dispose();
+  assert.equal(last.signal.aborted, true);
+  pending.resolve(["c4"]);
+  await new Promise(setImmediate);
+  assert.equal(ui.timeline.children.length, 0);
 });
 
 test("folded Previous joins an in-flight earlier page and steps once when it arrives", async (t) => {

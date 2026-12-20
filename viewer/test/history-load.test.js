@@ -94,6 +94,113 @@ test("a comparison shares eviction recovery while neighboring requests settle in
   await assert.rejects(pending, { name: "AbortError" });
 });
 
+test("touch lookups wait for the reader and retry once on a neighbor's refreshed index", async () => {
+  for (const staleFirst of [true, false]) {
+    const calls = [];
+    const comparison = createHistoryScope(scope("inspect"), (route, args, signal) =>
+      new Promise((resolve, reject) => calls.push({ route, args, signal, resolve, reject })));
+    const outer = { first: "older", last: "newer" };
+    const info = decodeIndex(packed.Index);
+    const states = [];
+    const stopMissing = comparison.watchTouches(info.files[0], outer, (state) => states.push(state));
+    assert.equal(calls.length, 0, "a marks lookup cannot initialize a comparison");
+    stopMissing();
+    const initial = comparison.index();
+    const stop = comparison.watchTouches(info.files[0], outer, (state) => states.push(state));
+    assert.equal(calls.length, 1, "just the reader's initial comparison");
+    calls[0].resolve(index("old"));
+    const loaded = await initial;
+    await turn();
+    const old = calls[1];
+    assert.deepEqual(old.args, { key: "old", ordinal: 0, ...outer });
+    if (staleFirst) {
+      old.reject(failure("stale"));
+      await turn();
+      assert.equal(calls.length, 2, "stale marks cannot refresh the comparison");
+    }
+    const neighbor = comparison.record(loaded.files[2]);
+    await turn();
+    assert.equal(calls[2].route, "file");
+    calls[2].reject(failure("stale"));
+    await turn();
+    assert.equal(calls[3].route, "comparison");
+    const files = [info.files[2], info.files[1], info.files[0]].map((file, ordinal) => ({ ...file, ordinal }));
+    calls[3].resolve({ ...index("new"), index: Buffer.from(JSON.stringify({ ...info, files })).toString("base64") });
+    await turn();
+    const retry = calls.find(({ route, args }) => route === "touches" && args.key === "new");
+    assert.deepEqual(retry.args, { key: "new", ordinal: 2, ...outer });
+    const file = calls.find(({ route, args }) => route === "file" && args.key === "new");
+    file.resolve("neighbor");
+    await neighbor;
+    retry.resolve(["newer"]);
+    await turn();
+    if (!staleFirst) {
+      assert.equal(old.signal.aborted, true);
+      old.reject(failure("stale"));
+      await turn();
+    }
+    assert.deepEqual(states.filter(({ phase }) => phase === "ready").map(({ ids }) => ids), [["newer"]]);
+    assert.equal(calls.filter(({ route }) => route === "touches").length, 2);
+    stop();
+    comparison.dispose();
+  }
+});
+
+test("touch-limit results are never retried by a reader refresh", async () => {
+  const calls = [];
+  const comparison = createHistoryScope(scope("inspect"), (route, args, signal) =>
+    new Promise((resolve, reject) => calls.push({ route, args, signal, resolve, reject })));
+  const initial = comparison.index();
+  calls[0].resolve(index("old"));
+  const { files } = await initial;
+  const states = [];
+  comparison.watchTouches(files[1], { first: "older", last: "newer" }, (state) => states.push(state));
+  calls[1].reject(failure("touch-limit"));
+  await turn();
+  assert.equal(states.at(-1).code, "touch-limit");
+  const neighbor = comparison.record(files[0]);
+  await turn();
+  calls[2].reject(failure("stale"));
+  await turn();
+  calls[3].resolve(index("new"));
+  await turn();
+  assert.deepEqual(calls.map(({ route }) => route), ["comparison", "touches", "file", "comparison", "file"]);
+  calls[4].resolve("neighbor");
+  await neighbor;
+  comparison.dispose();
+});
+
+test("reader invalidation cancels marks immediately and a failed refresh reports unavailable", async () => {
+  const calls = [];
+  const comparison = createHistoryScope(scope("inspect"), (route, args, signal) =>
+    new Promise((resolve, reject) => calls.push({ route, args, signal, resolve, reject })));
+  const initial = comparison.index();
+  calls[0].resolve(index("old"));
+  const snapshot = await initial;
+  const states = [];
+  const outer = { first: "older", last: "newer" };
+  const stop = comparison.watchTouches(snapshot.files[1], outer, (state) => states.push(state));
+  const touch = calls[1];
+  const neighbor = comparison.record(snapshot.files[0]);
+  void neighbor.catch(() => {});
+  await turn();
+  calls[2].reject(failure("stale"));
+  await turn();
+  assert.equal(touch.signal.aborted, true);
+  assert.equal(states.at(-1).phase, "pending");
+  touch.resolve(["newer"]);
+  stop();
+  comparison.watchTouches(snapshot.files[1], outer, (state) => states.push(state), snapshot);
+  assert.equal(states.at(-1).phase, "pending");
+  calls[3].reject(new Error("offline"));
+  await assert.rejects(neighbor);
+  await turn();
+  assert.equal(states.at(-1).phase, "unavailable");
+  assert.equal(states.some(({ phase }) => phase === "ready"), false);
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 2);
+  comparison.dispose();
+});
+
 test("scope and file changes abort older work and prevent stale failures", async (t) => {
   const { loader, calls, panel, states } = setup(t);
   const a = loader.loadScope(scope("A"));

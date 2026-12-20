@@ -29,7 +29,7 @@ function comparisonIndex(data) {
   return { key: data.key, files: data.empty ? [] : decodeIndex(data.index).files, counts: data.counts };
 }
 
-function comparisonPath(file) {
+export function comparisonPath(file) {
   return file.status === "D" ? file.oldName : file.newName;
 }
 
@@ -37,16 +37,35 @@ function comparisonPath(file) {
 // requested a record owns that file request and its eventual viewer.
 export function createHistoryScope({ first, last }, request = readHistory) {
   const controller = new AbortController();
+  const indexListeners = new Set();
   let current;
   let pending;
+
+  function publish(snapshot, error) {
+    queueMicrotask(() => {
+      if (current !== snapshot || controller.signal.aborted) return;
+      for (const listener of indexListeners) listener(snapshot, error);
+    });
+  }
+
+  function invalidate(snapshot) {
+    if (current !== snapshot) return;
+    current = undefined;
+    publish(undefined);
+  }
 
   function index() {
     if (controller.signal.aborted) return Promise.reject(controller.signal.reason);
     if (current) return Promise.resolve(current);
     pending ??= request("comparison", { first, last }, controller.signal).then((data) => {
       controller.signal.throwIfAborted();
-      current = comparisonIndex(data);
-      return current;
+      const snapshot = comparisonIndex(data);
+      current = snapshot;
+      publish(snapshot);
+      return snapshot;
+    }).catch((error) => {
+      publish(undefined, error);
+      throw error;
     }).finally(() => { pending = undefined; });
     return pending;
   }
@@ -59,7 +78,7 @@ export function createHistoryScope({ first, last }, request = readHistory) {
       signal.throwIfAborted();
       const info = snapshot.files.find((candidate) => fileIdentity(candidate) === identity);
       if (!info || info.kind !== file.kind || info.changes !== file.changes) {
-        if (current === snapshot) current = undefined;
+        invalidate(snapshot);
         throw Object.assign(new Error("The file is unavailable in the refreshed comparison."), { code: "file-unavailable" });
       }
       if (info.kind === "summary") return { info, encoded: undefined };
@@ -70,14 +89,73 @@ export function createHistoryScope({ first, last }, request = readHistory) {
       } catch (error) {
         signal.throwIfAborted();
         if (error?.code !== "stale") throw error;
-        if (current === snapshot) current = undefined;
+        invalidate(snapshot);
         if (attempt) throw error;
         snapshot = await index();
       }
     }
   }
 
-  return { index, record, dispose: () => controller.abort() };
+  function watchTouches(file, range, notify, cachedSnapshot) {
+    const identity = fileIdentity(file);
+    const lifetime = new AbortController();
+    const sessionSignal = AbortSignal.any([controller.signal, lifetime.signal]);
+    let seen = cachedSnapshot;
+    let active;
+    let limited = false;
+
+    async function lookup(snapshot) {
+      if (sessionSignal.aborted || snapshot === seen || limited) return;
+      seen = snapshot;
+      active?.abort();
+      active = new AbortController();
+      const signal = AbortSignal.any([sessionSignal, active.signal]);
+      const target = snapshot.files.find((candidate) => fileIdentity(candidate) === identity);
+      if (!target) {
+        notify({ phase: "unavailable", code: "file-unavailable" });
+        return;
+      }
+      notify({ phase: "pending" });
+      try {
+        const ids = await request("touches", { key: snapshot.key, ordinal: target.ordinal, ...range }, signal);
+        if (signal.aborted || current !== snapshot) return;
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
+          throw new Error("Missing file highlights.");
+        }
+        notify({ phase: "ready", ids, snapshot });
+      } catch (error) {
+        if (signal.aborted || current !== snapshot) return;
+        limited = error?.code === "touch-limit";
+        notify({ phase: "unavailable", code: error?.code });
+      }
+    }
+
+    const update = (snapshot, error) => {
+      if (sessionSignal.aborted || limited) return;
+      if (snapshot) {
+        void lookup(snapshot);
+      } else {
+        active?.abort();
+        notify(pending && !error ? { phase: "pending" } : { phase: "unavailable", code: error?.code });
+      }
+    };
+    if (!sessionSignal.aborted) {
+      indexListeners.add(update);
+      update(current);
+    }
+    return () => {
+      indexListeners.delete(update);
+      lifetime.abort();
+    };
+  }
+
+  return {
+    index, record, watchTouches,
+    dispose() {
+      indexListeners.clear();
+      controller.abort();
+    },
+  };
 }
 
 // The history host owns comparison scopes and the saved position for each.
@@ -170,6 +248,9 @@ export function createHistoryLoader(container, {
 
   return {
     loadScope,
+    watchTouches(file, range, notify, snapshot) {
+      return comparison?.watchTouches(file, range, notify, snapshot);
+    },
     selectFile(ordinal) { return reader?.select(ordinal); },
     showPanel(next, applyLayout) {
       panel = next;

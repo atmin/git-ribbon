@@ -1,9 +1,10 @@
 import { mount as mountViewer } from "../../viewer/viewer.js";
 import { mountTimeline, mountCommitList } from "../../viewer/ribbon-history.js";
-import { createHistoryLoader, readHistory } from "./history-load.js";
-import { resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "./page.js";
+import { comparisonPath, createHistoryLoader, readHistory } from "./history-load.js";
+import { fileIdentity, resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "./page.js";
 
 const countBatchSize = 32;
+const touchDelay = 110;
 const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 function localDay(unix) {
@@ -26,6 +27,7 @@ export function mountHistoryPage(doc, {
   const sidebarTabs = get("sidebar-tabs");
   const filesPanel = get("ribbon-tree");
   const layout = get("layout");
+  const scroller = get("diff-scroll");
   const commitsDivider = get("commits-divider");
   const all = get("all-commits");
   const retryHistory = get("retry-history");
@@ -67,6 +69,10 @@ export function mountHistoryPage(doc, {
   let visibleIDs = [];
   const countState = new Map();
   const countRetries = new Set();
+  let touchFile;
+  let touchResult;
+  let touchTimer;
+  let stopTouches;
   let disposed = false;
 
   function listen(node, type, fn, capture = false) {
@@ -131,7 +137,7 @@ export function mountHistoryPage(doc, {
     },
   });
   const loader = createHistoryLoader(get("diff"), {
-    mount, scroller: get("diff-scroll"), request, onChange: showComparison,
+    mount, scroller, request, onChange: showComparison,
     onClosePanel: closeSidebar, treePanel: filesPanel,
     onHideDivider: () => (sidebar === "files" ? filesToggle : sidebar === "commits" ? commitsToggle : sidebarToggle)
       .focus({ preventScroll: true }),
@@ -273,6 +279,8 @@ export function mountHistoryPage(doc, {
   function showTimeline(visible) {
     loader.showPanel(sidebar, () => {
       if (!visible && track.contains(doc.activeElement)) timelineToggle.focus({ preventScroll: true });
+      if (visible) beginTouches();
+      else stopTouchLookup();
       timeline.setVisible(visible);
       timelineToggle.setAttribute("aria-expanded", String(visible));
     });
@@ -373,7 +381,51 @@ export function mountHistoryPage(doc, {
     }
   }
 
+  function showHighlights(highlights) {
+    if (!highlights && !model.highlights) return;
+    model = { ...model, highlights };
+    timeline.update(model);
+  }
+
+  function stopTouchLookup() {
+    clearTimeout(touchTimer);
+    touchTimer = undefined;
+    stopTouches?.();
+    stopTouches = undefined;
+  }
+
+  function multipleCommits() {
+    return model.range && model.range.first !== model.range.last;
+  }
+
+  function beginTouches() {
+    stopTouchLookup();
+    const file = touchFile;
+    if (!file || !multipleCommits() || touchResult?.code === "touch-limit") return;
+    const label = comparisonPath(file);
+    stopTouches = loader.watchTouches(file, model.range, (result) => {
+      if (disposed || touchFile !== file) return;
+      touchResult = result;
+      showHighlights(result.phase === "ready" ? { ids: result.ids, label } : null);
+    }, touchResult?.snapshot);
+  }
+
+  function followTouchFile(file) {
+    if (touchFile ? file && fileIdentity(touchFile) === fileIdentity(file) : !file) return;
+    stopTouchLookup();
+    touchFile = file;
+    touchResult = undefined;
+    showHighlights(null);
+    if (file && multipleCommits() && !track.hidden) queueTouches();
+  }
+
+  function queueTouches() {
+    clearTimeout(touchTimer);
+    touchTimer = setTimeout(beginTouches, touchDelay);
+  }
+
   function showComparison(state) {
+    followTouchFile(state.file);
     setTabCount(filesToggle, "files-count", "Files", state.files.length);
     retryFile.hidden = state.phase !== "error" || !!state.file || state.code === "parent";
     const totals = get("net-counts");
@@ -551,6 +603,9 @@ export function mountHistoryPage(doc, {
   });
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(commitsDivider, type, endDividerDrag);
   listen(timelineToggle, "click", () => showTimeline(track.hidden === true));
+  listen(scroller, "scroll", () => {
+    if (touchTimer !== undefined) queueTouches();
+  });
   listen(previousCommit, "click", () => step(-1));
   listen(nextCommit, "click", () => step(1));
   listen(titleButton, "click", () => void showDetails(true));
@@ -616,6 +671,7 @@ export function mountHistoryPage(doc, {
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopTouchLookup();
       endDividerDrag();
       dividerObserver?.disconnect();
       closeDetails();
