@@ -163,6 +163,27 @@ test("manual progress through consecutive cursors stops on a stalled cursor and 
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
 });
 
+test("two pages in one month update the cluster without following the pager", async (t) => {
+  const { ui, page, calls } = setup(t, {
+    commits: (args) => args?.cursor ? { ...backPage, boundary: undefined, hasEarlier: false } : initialPage,
+  });
+  await page.ready;
+  const [trackViewport] = ui.timeline.byClass("gr-timeline-scroll");
+  Object.assign(trackViewport, { scrollWidth: 100, clientWidth: 100, scrollLeft: 0 });
+  const [zoom] = ui.timeline.byTag("select");
+  zoom.value = "Months";
+  zoom.fire("change");
+  const cluster = () => ui.timeline.byClass("gr-timeline-bucket")[0];
+  const [earlier, viewport, later] = ui.timeline.byClass("gr-timeline-pager")[0].children;
+  assert.equal(viewport, ui.timeline.byClass("gr-timeline-scroll")[0]);
+  assert.equal(later.disabled, true);
+  assert.match(cluster().getAttribute("aria-label"), /3 commits, 1 selected.*incomplete/i);
+  earlier.click();
+  await until(() => earlier.disabled);
+  await until(() => /4 commits, 1 selected$/.test(cluster().getAttribute("aria-label")));
+  assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+});
+
 test("disposing during an earlier request cancels it and ignores its page", async (t) => {
   const pending = Promise.withResolvers();
   const { ui, page, calls } = setup(t, {

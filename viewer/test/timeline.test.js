@@ -111,7 +111,9 @@ test("paging shows the month of the visible marks between its arrows", (t) => {
     return index < 0 ? { left: 0, right: 100 } : { left, right: left + 100 };
   };
   viewport.fire("scroll");
-  const [previous, period, next] = pager.children;
+  const [previous, trackViewport, next] = pager.children;
+  const [period] = container.byClass("gr-timeline-period");
+  assert.equal(trackViewport, viewport);
   assert.equal(period.textContent, "Jan 2026");
   assert.equal(previous.disabled, true);
   assert.equal(next.disabled, false);
@@ -458,6 +460,33 @@ test("earlier history responds to leftward scrolling, touch and keyboard on a fi
   assert.equal(requests, 5, "inertia on a fitting bucket requests only one page");
   timeline.update({ ...model, canLoadEarlier: false });
   assert.equal(earlier.disabled, true, "an unavailable parent does not provide a page");
+});
+
+test("paging stays available at every scale without requests on reflow", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  let requests = 0;
+  const calls = [];
+  const model = { entries, range: { first: "x:1", last: "x:1" }, hasEarlier: true, canLoadEarlier: true };
+  const handle = mountTimeline(container, model, { onEarlier: () => requests++, onSelect: (range) => calls.push(range) });
+  const [viewport] = container.byClass("gr-timeline-scroll");
+  const [pageLeft, , pageRight] = container.byClass("gr-timeline-pager")[0].children;
+  for (const [i, level] of ["Commits", "Days", "Months"].entries()) {
+    Object.assign(viewport, { clientWidth: 100, scrollWidth: 300, scrollLeft: 100 });
+    setZoom(container, level);
+    viewport.scrollLeft = 100;
+    viewport.fire("scroll");
+    assert.equal(pageRight.disabled, false);
+    assert.equal(requests, i);
+    Object.assign(viewport, { clientWidth: 300, scrollLeft: 0 });
+    viewport.fire("scroll");
+    assert.equal(pageRight.disabled, true);
+    assert.equal(requests, i);
+    pageLeft.click();
+    assert.equal(requests, i + 1);
+  }
+  assert.deepEqual(calls, []);
 });
 
 test("a prepend waits for a drag to finish and retains the selected marks", (t) => {

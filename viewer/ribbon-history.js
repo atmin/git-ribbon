@@ -75,6 +75,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   const root = element(doc, "div", "gr-timeline");
   const controls = element(doc, "div", "gr-timeline-controls");
   const pager = element(doc, "div", "gr-timeline-pager");
+  const calendar = element(doc, "div", "gr-timeline-calendar");
   const period = element(doc, "span", "gr-timeline-period");
   const levels = element(doc, "div", "gr-timeline-levels");
   levels.setAttribute("role", "group");
@@ -87,7 +88,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   viewport.setAttribute("role", "group");
   viewport.setAttribute("aria-label", "Commit timeline. Drag or Shift-click to extend the selection.");
   viewport.append(track);
-  root.append(controls, viewport, focusCount);
+  root.append(controls, focusCount);
   container.replaceChildren(root);
 
   let model = { entries: [], range: null };
@@ -106,6 +107,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   let deferred;
   let frame;
   let observedScroll = 0;
+  let observedWidth = viewport.clientWidth;
   let wheelTime = -Infinity;
   let wheelRequested = false;
   let ignorePointerClick = false;
@@ -135,16 +137,17 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     if (direction < 0) approachEarlier();
   }
   const previous = control(pager, "‹", "Scroll to earlier history", () => page(-1));
-  pager.append(period);
+  pager.append(viewport);
   const next = control(pager, "›", "Scroll to later history", () => page(1));
-  const locate = control(controls, "", "Show selection", revealSelection);
+  calendar.append(period);
+  const locate = control(calendar, "", "Show selection", revealSelection);
   const selectedDates = element(doc, "span", "gr-timeline-selected-dates");
   const target = element(doc, "span", "gr-timeline-target", "◎");
   target.setAttribute("aria-hidden", "true");
   locate.append(selectedDates, target);
   locate.classList.add("gr-timeline-locate");
   locate.setAttribute("title", "Show selection");
-  controls.append(pager, levels);
+  controls.append(levels, pager, calendar);
   const zoomOut = control(levels, "−", "Zoom out", () => changeScale(scales[scales.indexOf(scale) - 1]));
   const zoomMenu = element(doc, "select", "gr-timeline-scale");
   zoomMenu.setAttribute("aria-label", "Timeline zoom");
@@ -199,6 +202,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
 
   function updatePager() {
     observedScroll = viewport.scrollLeft;
+    observedWidth = viewport.clientWidth;
     previous.disabled = !viewport.scrollLeft && !(onEarlier && model.canLoadEarlier);
     next.disabled = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft < 1;
     const { left, right } = viewport.getBoundingClientRect();
@@ -226,7 +230,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   }
 
   listen(cleanMount, viewport, "scroll", () => {
-    const earlier = viewport.scrollLeft < observedScroll;
+    const earlier = viewport.clientWidth === observedWidth && viewport.scrollLeft < observedScroll;
     updatePager();
     if (earlier) approachEarlier(true);
   });

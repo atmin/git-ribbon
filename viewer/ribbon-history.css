@@ -37,25 +37,40 @@
   outline-offset: -2px;
 }
 
-.gr-timeline .gr-timeline-controls,
-.gr-timeline .gr-timeline-pager,
-.gr-timeline .gr-timeline-levels {
-  display: flex;
-  align-items: center;
-}
-
 .gr-timeline .gr-timeline-controls {
-  position: relative;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) max-content;
+  align-items: center;
   gap: 8px;
-  padding: 10px 12px 0;
+  min-height: 68px;
+  padding-inline: 8px;
   font-size: 12px;
 }
 
-.gr-timeline .gr-timeline-pager { gap: 4px; }
+.gr-timeline .gr-timeline-pager {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
 
-.gr-timeline .gr-timeline-pager button {
+.gr-timeline .gr-timeline-levels {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+}
+
+.gr-timeline .gr-timeline-calendar {
+  display: grid;
+  justify-items: end;
+  align-content: center;
+  justify-self: end;
+  inline-size: min(100%, 10rem);
+  min-width: 0;
+}
+
+.gr-timeline .gr-timeline-pager > button {
   width: 29px;
   height: 29px;
   padding: 0;
@@ -65,7 +80,6 @@
 }
 
 .gr-timeline .gr-timeline-locate {
-  order: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -76,7 +90,7 @@
 .gr-timeline .gr-timeline-target { font-size: 19px; line-height: 1; }
 .gr-timeline .gr-timeline-locate:disabled { visibility: hidden; }
 
-.gr-timeline .gr-timeline-pager button:disabled {
+.gr-timeline .gr-timeline-pager > button:disabled {
   opacity: 0.4;
   cursor: default;
 }
@@ -89,7 +103,6 @@
 }
 
 .gr-timeline .gr-timeline-levels {
-  margin-inline-start: auto;
   padding: 3px;
   gap: 1px;
   border-radius: 7px;
@@ -124,7 +137,7 @@
   cursor: pointer;
 }
 
-.gr-timeline .gr-timeline-pager button:enabled:hover,
+.gr-timeline .gr-timeline-pager > button:enabled:hover,
 .gr-timeline .gr-timeline-levels button:enabled:hover,
 .gr-timeline .gr-timeline-locate:hover {
   color: var(--timeline-blue);
@@ -137,7 +150,7 @@
   scrollbar-color: var(--timeline-line) transparent;
   overscroll-behavior-x: contain;
   touch-action: pan-y;
-  padding-block-end: 8px;
+  padding-block-end: 3px;
   user-select: none;
   cursor: grab;
 }
@@ -147,7 +160,7 @@
   display: flex;
   isolation: isolate;
   width: max-content;
-  min-height: 110px;
+  min-height: 60px;
   margin-inline: auto;
   padding-inline: 8px;
 }
@@ -156,7 +169,7 @@
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 67px 27px auto;
+  inset: 37px 27px auto;
   height: 2px;
   background: var(--timeline-line);
 }
@@ -178,7 +191,7 @@
   content: "";
   position: absolute;
   z-index: -2;
-  inset: 7px 0 9px;
+  inset: 2px 0 3px;
   border-inline-start: 1px solid var(--timeline-edge);
   pointer-events: none;
 }
@@ -193,11 +206,11 @@
 .gr-timeline .gr-timeline-empty,
 .gr-timeline .gr-timeline-break {
   position: absolute;
-  inset: 11px 0 auto;
-  height: 29px;
+  inset: 1px 0 auto;
+  height: 20px;
   align-content: center;
   color: var(--timeline-muted);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   text-align: center;
   white-space: pre-line;
@@ -233,11 +246,11 @@
 }
 
 .gr-timeline .gr-timeline-mark {
-  height: 48px;
-  margin-block-start: 44px;
+  height: 32px;
+  margin-block-start: 22px;
 }
 
-.gr-timeline .gr-timeline-bucket { height: 92px; }
+.gr-timeline .gr-timeline-bucket { height: 60px; }
 
 .gr-timeline .gr-timeline-dot,
 .gr-timeline .gr-timeline-count {
@@ -260,7 +273,7 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  margin-block-end: 8px;
+  margin-block-end: 6px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--timeline-green) var(--timeline-heat, 12%), var(--timeline-page));
   font: 600 12px ui-monospace, Menlo, monospace;
@@ -283,7 +296,7 @@
 
 .gr-timeline .gr-timeline-incomplete {
   position: absolute;
-  inset: 49px 5px auto auto;
+  inset: 25px 3px auto auto;
   color: var(--timeline-muted);
   line-height: 1;
 }
@@ -297,13 +310,13 @@
 .gr-timeline [data-scale="Commits"] .gr-timeline-crossed::before {
   content: "";
   position: absolute;
-  inset: 67px 0 auto;
+  inset: 37px 0 auto;
   height: 3px;
   background: var(--timeline-blue);
   pointer-events: none;
 }
 
-.gr-timeline .gr-timeline-mark[data-range]::before { top: 23px; }
+.gr-timeline .gr-timeline-mark[data-range]::before { top: 15px; }
 .gr-timeline [data-range="start"]::before { left: 50%; }
 .gr-timeline [data-range="end"]::before { right: 50%; }
 .gr-timeline [data-range="single"]::before { display: none; }
@@ -350,7 +363,7 @@
 .gr-timeline [aria-current="true"]::after {
   content: "";
   position: absolute;
-  inset-block-end: -6px;
+  inset-block-end: 0;
   width: 10px;
   height: 6px;
   background: var(--timeline-ink);
@@ -363,7 +376,7 @@
   inset: auto;
   height: auto;
   align-content: normal;
-  padding-block-start: 20px;
+  padding-block-start: 7px;
 }
 
 .gr-timeline .gr-timeline-empty { width: var(--timeline-step); }
@@ -378,7 +391,7 @@
 
 .gr-timeline .gr-timeline-empty::after {
   content: "";
-  top: 65px;
+  top: 35px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -387,23 +400,26 @@
 
 .gr-timeline .gr-timeline-break::after {
   content: "···";
-  top: 57px;
+  top: 27px;
   color: var(--timeline-muted);
   background: var(--timeline-page);
   font: 16px/22px ui-monospace, monospace;
 }
 
-@container (max-width: 575px) {
-  .gr-timeline .gr-timeline-controls { justify-content: center; }
-  .gr-timeline .gr-timeline-levels { margin-inline-start: 0; }
-  .gr-timeline .gr-timeline-locate { order: 0; }
+@container (max-width: 560px) {
+  .gr-timeline .gr-timeline-controls {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 8px;
+    padding-block-start: 3px;
+  }
+  .gr-timeline .gr-timeline-pager { grid-column: 1 / -1; grid-row: 2; }
+  .gr-timeline .gr-timeline-period { min-width: 0; }
 }
 
 @media (pointer: coarse) {
   .gr-timeline { --timeline-step: 44px; }
   .gr-timeline .gr-timeline-control { min-width: 44px; min-height: 44px; }
   .gr-timeline .gr-timeline-scale { min-height: 44px; }
-  .gr-timeline .gr-timeline-caption { inset-block-start: 0; height: 44px; }
 }
 
 @media (forced-colors: active) {
