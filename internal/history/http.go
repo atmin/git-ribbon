@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -61,7 +62,7 @@ func Handler(host, prefix string, session *gitdiff.History, comparisons *Compari
 			return
 		}
 		switch route {
-		case "commits", "counts", "comparison", "file":
+		case "commits", "details", "counts", "comparison", "file":
 		default:
 			http.NotFound(w, r)
 			return
@@ -75,6 +76,8 @@ func Handler(host, prefix string, session *gitdiff.History, comparisons *Compari
 		switch route {
 		case "commits":
 			serveCommits(w, r, session)
+		case "details":
+			serveDetails(w, r, session)
 		case "counts":
 			serveCounts(w, r, session)
 		case "comparison":
@@ -101,9 +104,24 @@ func serveCommits(w http.ResponseWriter, r *http.Request, session *gitdiff.Histo
 		return
 	}
 	writeHistoryJSON(w, http.StatusOK, struct {
-		Tip string `json:"tip"`
+		Tip        string `json:"tip"`
+		Repository string `json:"repository"`
 		gitdiff.HistoryPage
-	}{session.Tip(), page})
+	}{session.Tip(), filepath.Base(session.Root()), page})
+}
+
+func serveDetails(w http.ResponseWriter, r *http.Request, session *gitdiff.History) {
+	args, valid := historyQuery(r.URL, "id")
+	if !valid {
+		badHistoryQuery(w)
+		return
+	}
+	details, err := session.Details(r.Context(), args[0])
+	if err != nil {
+		historyFailure(w, err, "Could not load commit details.")
+		return
+	}
+	writeHistoryJSON(w, http.StatusOK, details)
 }
 
 func serveCounts(w http.ResponseWriter, r *http.Request, session *gitdiff.History) {

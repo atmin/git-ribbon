@@ -243,7 +243,8 @@ func (s *Scope) readCommit(ctx context.Context) error {
 }
 
 type commitObject struct {
-	parent, subject string
+	parent, subject                           string
+	authorNegativeZero, committerNegativeZero bool
 }
 
 func readCommitObject(ctx context.Context, runner Runner, id string) (commitObject, error) {
@@ -272,18 +273,18 @@ func readCommitObject(ctx context.Context, runner Runner, id string) (commitObje
 	return object, parseErr
 }
 
-// scanCommit retains the literal first parent and the first line of the message.
+// scanCommit retains the first parent, subject and sign of any zero offset.
 func scanCommit(r *bufio.Reader) (commitObject, error) {
 	var object commitObject
 	for {
-		line, err := readBounded(r)
+		line, suffix, err := readBounded(r)
 		switch {
 		case err == io.EOF:
 			return object, nil
 		case err != nil:
 			return commitObject{}, err
 		case line == "":
-			subject, err := readBounded(r)
+			subject, _, err := readBounded(r)
 			object.subject = strings.TrimSuffix(subject, "\r")
 			if err == io.EOF {
 				err = nil
@@ -291,24 +292,34 @@ func scanCommit(r *bufio.Reader) (commitObject, error) {
 			return object, err
 		case object.parent == "" && strings.HasPrefix(line, "parent "):
 			object.parent = strings.TrimSpace(line[len("parent "):])
+		case strings.HasPrefix(line, "author "):
+			object.authorNegativeZero = string(suffix[:]) == " -0000"
+		case strings.HasPrefix(line, "committer "):
+			object.committerNegativeZero = string(suffix[:]) == " -0000"
 		}
 	}
 }
 
-// readBounded returns one line without its newline. It keeps at most
-// maxHeaderLine bytes and discards the rest of a longer line.
-func readBounded(r *bufio.Reader) (string, error) {
+// readBounded returns the first maxHeaderLine bytes and last six bytes of a line.
+func readBounded(r *bufio.Reader) (string, [6]byte, error) {
 	var kept []byte
+	var suffix [6]byte
 	for {
 		chunk, isPrefix, err := r.ReadLine()
 		if err != nil {
-			return "", err
+			return "", suffix, err
 		}
 		if room := maxHeaderLine - len(kept); room > 0 {
 			kept = append(kept, chunk[:min(room, len(chunk))]...)
 		}
+		if len(chunk) >= len(suffix) {
+			copy(suffix[:], chunk[len(chunk)-len(suffix):])
+		} else {
+			copy(suffix[:], suffix[len(chunk):])
+			copy(suffix[len(suffix)-len(chunk):], chunk)
+		}
 		if !isPrefix {
-			return string(kept), nil
+			return string(kept), suffix, nil
 		}
 	}
 }

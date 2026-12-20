@@ -42,6 +42,87 @@ func TestHistoryTip(t *testing.T) {
 	}
 }
 
+func TestHistoryDetails(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	t.Setenv("GIT_AUTHOR_NAME", "Author 🐙")
+	t.Setenv("GIT_AUTHOR_EMAIL", "author@example.invalid")
+	t.Setenv("GIT_AUTHOR_DATE", "2024-02-28T01:02:03+05:30")
+	t.Setenv("GIT_COMMITTER_NAME", "Committer")
+	t.Setenv("GIT_COMMITTER_EMAIL", "committer@example.invalid")
+	t.Setenv("GIT_COMMITTER_DATE", "2024-02-28T04:05:06-03:30")
+	root := r.commit("root", map[string]string{"a": "root\n"})
+	tree := r.git("rev-parse", root+"^{tree}")
+	commit := func(parent, message string) string {
+		t.Helper()
+		out, stderr, err := r.gitRaw(r.Dir, []byte(message), "commit-tree", tree, "-p", parent)
+		if err != nil {
+			t.Fatalf("commit-tree: %v: %s", err, stderr)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	missingObject := "tree " + tree + "\nparent " + root +
+		"\ncommitter Committer <committer@example.invalid> 1700000000 +0230\n\nMissing author\n"
+	out, stderr, err := r.gitRaw(r.Dir, []byte(missingObject), "hash-object", "--literally", "-w", "-t", "commit", "--stdin")
+	if err != nil {
+		t.Fatalf("hash-object: %v: %s", err, stderr)
+	}
+	missing := strings.TrimSpace(string(out))
+	message := "Subject <script>\n\nFirst line\n  Second line\n"
+	id := commit(missing, message)
+	invalidObject := "tree " + tree + "\nparent " + id +
+		"\nauthor Author <author@example.invalid> 1700000000 -0000" +
+		"\ncommitter Invalid\xff <committer@example.invalid> 1700000000 +0000\n\nInvalid\xff\n"
+	out, stderr, err = r.gitRaw(r.Dir, []byte(invalidObject), "hash-object", "--literally", "-w", "-t", "commit", "--stdin")
+	if err != nil {
+		t.Fatalf("hash-object: %v: %s", err, stderr)
+	}
+	invalid := strings.TrimSpace(string(out))
+	long := commit(invalid, strings.Repeat("x", 70<<10)+"\n")
+	t.Setenv("GIT_AUTHOR_NAME", strings.Repeat("a", maxHeaderLine+100))
+	longIdentity := commit(long, "An ordinary message\n")
+	h, err := OpenHistory(ctx, r.runner(), longIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Details(ctx, id); !errors.Is(err, ErrHistorySelection) {
+		t.Fatalf("unloaded commit details: %v", err)
+	}
+	page, err := h.Page(ctx, "")
+	if err != nil || len(page.Entries) != 6 || page.Entries[2].Committer != "Committer" ||
+		page.Entries[3].Committer != "Invalid�" {
+		t.Fatalf("page: %+v, %v", page, err)
+	}
+	got, err := h.Details(ctx, id)
+	if err != nil || got.ID != id || got.Message != message || got.MessageTruncated ||
+		got.Author.Name != "Author 🐙" || got.Author.Email != "author@example.invalid" || got.Author.Date != "2024-02-28T01:02:03+05:30" ||
+		got.Committer.Name != "Committer" || got.Committer.Email != "committer@example.invalid" || got.Committer.Date != "2024-02-28T04:05:06-03:30" {
+		t.Fatalf("details: %+v, %v", got, err)
+	}
+	got, err = h.Details(ctx, long)
+	if err != nil || !got.MessageTruncated || len(got.Message) != 64<<10 || got.Author.Name != "Author 🐙" {
+		t.Fatalf("long details: %d bytes, truncated %t: %v", len(got.Message), got.MessageTruncated, err)
+	}
+	got, err = h.Details(ctx, missing)
+	if err != nil || got.Author != (HistoryIdentity{}) || got.Committer.Date != "2023-11-15T00:43:20+02:30" {
+		t.Fatalf("missing author: %+v, %v", got, err)
+	}
+	got, err = h.Details(ctx, invalid)
+	if err != nil || got.Message != "Invalid�\n" || got.Committer.Name != "Invalid�" ||
+		got.Author.Date != "2023-11-14T22:13:20-00:00" || got.Committer.Date != "2023-11-14T22:13:20+00:00" {
+		t.Fatalf("invalid text: %+v, %v", got, err)
+	}
+	got, err = h.Details(ctx, longIdentity)
+	if err != nil || len(got.Author.Name) != maxHeaderLine || got.Message != "An ordinary message\n" {
+		t.Fatalf("long identity: %d bytes, message %q: %v", len(got.Author.Name), got.Message, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := h.Details(canceled, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled details: %v", err)
+	}
+}
+
 func TestHistoryPages(t *testing.T) {
 	ctx := context.Background()
 	r := newRepo(t)
@@ -78,7 +159,7 @@ func TestHistoryPages(t *testing.T) {
 		t.Fatalf("first page: %+v", page)
 	}
 	last := page.Entries[99]
-	if last.ID != pinned || last.Subject != subject || last.Unix >= page.Entries[98].Unix {
+	if last.ID != pinned || last.Subject != subject || last.Committer == "" || last.Unix >= page.Entries[98].Unix {
 		t.Fatalf("last entry: %+v", last)
 	}
 	if page.Entries[1].Unix != page.Entries[0].Unix {
@@ -153,8 +234,12 @@ func TestHistoryBoundary(t *testing.T) {
 				t.Fatalf("boundary page: %+v, %v", page, err)
 			}
 			if page.Entries[0].ID != b || page.Entries[1].ID != c ||
-				page.Entries[0].Subject != "boundary line one line two" {
+				page.Entries[0].Subject != "boundary line one line two" || page.Entries[0].Committer != "Test Committer" {
 				t.Fatalf("readable history: %+v", page.Entries)
+			}
+			details, err := history.Details(ctx, b)
+			if err != nil || details.Committer.Name != "Test Committer" || details.Message != "boundary line one\nline two\n" {
+				t.Fatalf("boundary details: %+v, %v", details, err)
 			}
 
 			atBoundary, err := OpenHistory(ctx, r.runner(), b)

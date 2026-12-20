@@ -133,6 +133,44 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+func TestDetails(t *testing.T) {
+	handler, root, tip := testHandler(t, 100)
+	get := func(route, origin string, header bool, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, testOrigin+testPrefix+route, nil)
+		req.Header.Set("Origin", origin)
+		if header {
+			req.Header.Set(dataHeader, "1")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s: %d, want %d: %s", route, w.Code, status, w.Body)
+		}
+		return w
+	}
+	details := "details?id=" + tip
+	get(details, testOrigin, true, http.StatusBadRequest)
+	page := get("commits", testOrigin, true, http.StatusOK)
+	var meta struct{ Tip, Repository string }
+	if err := json.Unmarshal(page.Body.Bytes(), &meta); err != nil || meta.Tip != tip || meta.Repository == "" ||
+		filepath.Base(meta.Repository) != meta.Repository {
+		t.Fatalf("history metadata: %+v, %v", meta, err)
+	}
+	var record gitdiff.HistoryDetails
+	w := get(details, testOrigin, true, http.StatusOK)
+	if err := json.Unmarshal(w.Body.Bytes(), &record); err != nil || record.ID != tip || record.Message != "after\n" ||
+		record.Committer.Name != "History Test" {
+		t.Fatalf("details: %+v, %v", record, err)
+	}
+	for _, query := range []string{"", "?id=", "?id=HEAD", "?id=" + root, "?id=" + tip + "^",
+		"?id=" + tip[:7], "?id=" + tip + "&id=" + tip, "?id=" + tip + "&path=private"} {
+		get("details"+query, testOrigin, true, http.StatusBadRequest)
+	}
+	get(details, testOrigin, false, http.StatusForbidden)
+	get(details, "http://other.example", true, http.StatusForbidden)
+}
+
 func TestAccess(t *testing.T) {
 	handler, _, _ := testHandler(t, 0)
 	for _, tc := range []struct {

@@ -29,10 +29,31 @@ const MaxHistoryCountBatch = 32
 
 // HistoryEntry holds the display metadata for one commit.
 type HistoryEntry struct {
-	ID      string `json:"id"`
-	Unix    int64  `json:"unix"`
-	Subject string `json:"subject"`
+	ID        string `json:"id"`
+	Unix      int64  `json:"unix"`
+	Subject   string `json:"subject"`
+	Committer string `json:"committer"`
 }
+
+// HistoryIdentity retains the original author or committer identity and offset.
+type HistoryIdentity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Date  string `json:"date"`
+}
+
+// HistoryDetails contains the display metadata for one loaded commit.
+// The message includes up to 64 KiB, and each identity field up to 4 KiB
+// before UTF-8 normalization.
+type HistoryDetails struct {
+	ID               string          `json:"id"`
+	Author           HistoryIdentity `json:"author"`
+	Committer        HistoryIdentity `json:"committer"`
+	Message          string          `json:"message"`
+	MessageTruncated bool            `json:"messageTruncated"`
+}
+
+const historyMessageLimit = 64 << 10
 
 // HistoryPage holds one oldest-first slice. Boundary is the oldest readable
 // commit when its first parent is unavailable. Next names an earlier page.
@@ -85,6 +106,100 @@ func (h *History) Tip() string { return h.tip }
 
 // Root returns the absolute top of the selected working tree.
 func (h *History) Root() string { return h.base.Root }
+
+// Details reads the full ID, identities and bounded message of one loaded commit.
+func (h *History) Details(ctx context.Context, id string) (HistoryDetails, error) {
+	if err := ctx.Err(); err != nil {
+		return HistoryDetails{}, err
+	}
+	h.mu.Lock()
+	_, loaded := h.order[id]
+	h.mu.Unlock()
+	if !loaded {
+		return HistoryDetails{}, ErrHistorySelection
+	}
+
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := h.base.Runner.Command(run, "--no-pager", "log", "--no-walk=unsorted", "--no-notes",
+		"--no-decorate", "--no-show-signature", "--encoding=UTF-8",
+		"--format=format:%H%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", id, "--")
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return HistoryDetails{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return HistoryDetails{}, err
+	}
+	details, parseErr := scanHistoryDetails(bufio.NewReaderSize(pipe, maxHeaderLine), id)
+	if parseErr != nil || details.MessageTruncated {
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		return HistoryDetails{}, err
+	}
+	if parseErr != nil {
+		return HistoryDetails{}, parseErr
+	}
+	if waitErr != nil && !details.MessageTruncated {
+		return HistoryDetails{}, waitErr
+	}
+	if strings.HasSuffix(details.Author.Date, "Z") || strings.HasSuffix(details.Committer.Date, "Z") {
+		object, err := readCommitObject(ctx, h.base.Runner, id)
+		if err != nil {
+			return HistoryDetails{}, err
+		}
+		details.Author.Date = restoreZeroOffset(details.Author.Date, object.authorNegativeZero)
+		details.Committer.Date = restoreZeroOffset(details.Committer.Date, object.committerNegativeZero)
+	}
+	return details, nil
+}
+
+// Pretty dates render both signs of a zero offset as Z.
+func restoreZeroOffset(date string, negative bool) string {
+	prefix, zero := strings.CutSuffix(date, "Z")
+	if !zero {
+		return date
+	}
+	if negative {
+		return prefix + "-00:00"
+	}
+	return prefix + "+00:00"
+}
+
+func scanHistoryDetails(r *bufio.Reader, id string) (HistoryDetails, error) {
+	var fields [7]string
+	for i := range fields {
+		field, err := readHistoryField(r)
+		if err != nil {
+			return HistoryDetails{}, fmt.Errorf("%w: commit details field: %v", ErrTruncated, err)
+		}
+		fields[i] = strings.ToValidUTF8(field, "�")
+	}
+	if fields[0] != id {
+		return HistoryDetails{}, fmt.Errorf("%w: unexpected commit details ID", ErrMismatch)
+	}
+	// Git leaves the date placeholder intact if its identity header is absent.
+	if fields[3] == "%aI" {
+		fields[3] = ""
+	}
+	if fields[6] == "%cI" {
+		fields[6] = ""
+	}
+	message, err := io.ReadAll(io.LimitReader(r, historyMessageLimit+1))
+	if err != nil {
+		return HistoryDetails{}, err
+	}
+	truncated := len(message) > historyMessageLimit
+	return HistoryDetails{
+		ID:               id,
+		Author:           HistoryIdentity{fields[1], fields[2], fields[3]},
+		Committer:        HistoryIdentity{fields[4], fields[5], fields[6]},
+		Message:          strings.ToValidUTF8(string(message[:min(len(message), historyMessageLimit)]), "�"),
+		MessageTruncated: truncated,
+	}, nil
+}
 
 // Page accepts the empty cursor for the initial page or a cursor it issued.
 func (h *History) Page(ctx context.Context, cursor string) (HistoryPage, error) {
@@ -173,7 +288,7 @@ func makeHistoryPage(entries []HistoryEntry, boundary string) HistoryPage {
 func readHistoryLog(ctx context.Context, runner Runner, walk string, ids ...string) ([]HistoryEntry, error) {
 	// Read commit objects instead of trusting a graph that can outlive a missing object.
 	args := []string{"--no-pager", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false",
-		"log", walk, "--no-notes", "--no-decorate", "--no-show-signature", "--encoding=UTF-8", "-z", "--format=%H%x00%ct%x00%s"}
+		"log", walk, "--no-notes", "--no-decorate", "--no-show-signature", "--encoding=UTF-8", "-z", "--format=%H%x00%ct%x00%s%x00%cn"}
 	if walk == "--first-parent" {
 		args = append(args, "--max-count="+strconv.Itoa(historyPageSize+1))
 	}
@@ -225,11 +340,16 @@ func scanHistory(r *bufio.Reader) ([]HistoryEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: history subject: %v", ErrTruncated, err)
 		}
+		committer, err := readHistoryField(r)
+		if err != nil {
+			return nil, fmt.Errorf("%w: history committer: %v", ErrTruncated, err)
+		}
 		unix, err := strconv.ParseInt(date, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid committer timestamp", ErrMismatch)
 		}
-		entries = append(entries, HistoryEntry{ID: id, Unix: unix, Subject: strings.ToValidUTF8(subject, "�")})
+		entries = append(entries, HistoryEntry{ID: id, Unix: unix, Subject: strings.ToValidUTF8(subject, "�"),
+			Committer: strings.ToValidUTF8(committer, "�")})
 	}
 }
 
