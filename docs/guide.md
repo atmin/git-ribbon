@@ -46,52 +46,9 @@ Run one of these commands from any directory in a trusted working tree.
 
 Git Ribbon prints the path to a temporary HTML file and opens it in your browser. The command leaves the working tree, index and refs unchanged.
 
-<details>
-<summary>Browse commit history</summary>
-
-Run `git ribbon --history` from the repository. Add a commit ID, tag or branch name to choose a tip other than `HEAD`.
-Git Ribbon resolves the tip once, prints a private loopback URL and opens it in your browser. Press Ctrl+C to stop the session.
-
-The timeline walks the tip’s first parents. A merge occupies one slot and includes its changes against its first parent.
-The browser starts with up to 100 commits. Scroll left or use the earlier arrow to load more history.
-Loading earlier commits keeps your selection and comparison. If a request fails, choose **Retry earlier commits**.
-A range starting at a root commit compares against the empty tree.
-A range starting at a commit whose first parent is unavailable cannot be compared. Choose a later first commit.
-
-Drag or Shift-click to select an inclusive range. Use minus, the scale menu and plus to switch among **Months**, **Days** and **Commits**.
-Zooming keeps the selected endpoints. In **Commits**, each dot is one commit. Blue connects the selected commits and rings mark the endpoints.
-In **Days** and **Months**, each green circle shows the loaded total. A one-third blue arc on **12** means four of twelve commits are selected.
-Hover or focus a circle for exact counts. An asterisk marks a group that may be incomplete.
-Use the arrows beside the track to move through history. Choose **Show selection** to find the selected range again.
-
-The combined diff compares the first parent of the first selected commit with the last selected commit. The totals describe that net change.
-Choose a row in **Commits** to inspect its changes, even when the combined diff is empty. A triangle marks the inspected commit.
-From a combined range, **Previous** opens its last commit and **Next** opens its first. Keep stepping to visit each member in order.
-For a single selection, **Previous** and **Next** select adjacent commits. **Previous** can load an earlier page at the oldest loaded commit.
-**All N commits** restores the combined file and reading position. Fold **Timeline** to keep the title, totals and stepping controls above the diff.
-
-Choose the title to read and copy its details. A commit shows both identities, dates, the full ID and the message up to 64 KiB.
-A range shows both endpoints and their dates. The details include the repository and fixed tip.
-If copying fails, use the selected text and your browser’s copy command.
-
-**Files** opens on desktop. The sidebar toggle closes the navigator and reopens its last tab.
-With either tab open, scroll across changed files. **Files** follows your scroll, and choosing a path jumps to its changes or summary.
-Switch tabs to keep the same file and line. Close the sidebar to read one file.
-Both dividers support drag and the Left and Right keys. Double-click to fit **Files** or reset **Commits**.
-The page remembers each width. On narrow screens the open navigator stacks above the diff.
-
-File marks and their caption appear when a file is active in a multi-commit range.
-Small bars mark the selected commits that changed the active file. On a circle, a bar means at least one selected commit in that group changed the file.
-The caption gives the number of matches. Choose it to show the full path. Stepping visits every commit in order.
-Git Ribbon follows first-parent changes and detected renames. A copy or a new file at a reused path starts a separate history.
-A change and its revert can both leave marks. Zero matches is an available result. Missing metadata shows an unavailable message.
-If the raw change metadata exceeds 16 MiB or the estimated index exceeds 24 MiB, choose a smaller range. The diff remains available.
-
-The history browser is read-only. To leave comments and copy a Markdown review, open a regular HTML review using one of the commands above.
-
-Keep the private URL to yourself. It can appear in terminal output, browser history and the browser opener’s process arguments.
-
-</details>
+For past changes, run `git ribbon --history` to open a read-only browser at `HEAD`. Add a branch, tag or commit ID to set the starting point.
+Select a range to compare its combined changes, then use **Previous** and **Next** to step through individual commits.
+Press Ctrl+C to stop the session. [Browse Git history](history.md).
 
 <details>
 <summary>Why is a change missing?</summary>

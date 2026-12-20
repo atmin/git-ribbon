@@ -73,4 +73,4 @@ Look for the two lines of code under `src/client.js`. The chart comment includes
 
 Ready to try this in your repository? [Review your own changes with Git Ribbon](guide.md).
 
-Run `git ribbon --history` to browse past commits in a read-only session. Select a range and use **Previous** and **Next** to read each commit. [Browse repository history](guide.md#1-choose-what-to-compare).
+Run `git ribbon --history` to browse past commits in a read-only session. Select a range and use **Previous** and **Next** to read each commit. [Browse Git history](history.md).
