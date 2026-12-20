@@ -219,6 +219,27 @@ export function fileIdentity(file) {
   return JSON.stringify([file.oldName, file.newName, file.status]);
 }
 
+export const sidebarMinimum = 164;
+const sidebarMaximum = 520;
+
+export function sidebarWidthLimit(available) {
+  return Math.max(sidebarMinimum, Math.min(sidebarMaximum, Math.floor(available * 0.46)));
+}
+
+export function resizeSidebarKey(event, width, setWidth, reset) {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+  const step = event.shiftKey ? 32 : 8;
+  switch (event.key) {
+    case "ArrowLeft": setWidth(width - step); break;
+    case "ArrowRight": setWidth(width + step); break;
+    case "Home": setWidth(sidebarMinimum); break;
+    case "End": setWidth(sidebarMaximum); break;
+    case "Enter": case " ": if (!event.repeat) reset(); break;
+    default: return;
+  }
+  event.preventDefault();
+}
+
 // Only fixed SVG paths reach the icon. A test directory can also contain documentation and fixtures.
 function fileIcon(path) {
   // DisplayPath quotes paths with tabs, quotes or other escaped characters.
@@ -303,6 +324,7 @@ export function startReport(doc, mount, review = createReview(), images = null, 
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, filesOpen = true, scroller = null, attachReview,
   initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange, onLayout, treePanel,
+  treePreference = { width: 225, fitting: false }, onHideDivider,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -485,7 +507,7 @@ export function mountFiles(root, {
           const changed = group.hidden === open;
           group.hidden = !open;
           folder.setAttribute("aria-expanded", String(open));
-          if (changed && fitting) sizeTree();
+          if (changed && treePreference.fitting) sizeTree();
         }
         expand(true);
         listen(folder, "click", () => expand(group.hidden));
@@ -496,14 +518,11 @@ export function mountFiles(root, {
     branch(paths, entries, []);
   }
 
-  const minimum = 164;
-  let manualWidth = 225;
   let treeWidth;
   let workspaceWidth;
-  let fitting = false;
   let drag;
   let reflow;
-  divider.setAttribute("aria-valuemin", String(minimum));
+  divider.setAttribute("aria-valuemin", String(sidebarMinimum));
 
   function fitWidth() {
     // Measure the whole visible tree once, including indentation, icons and status.
@@ -560,18 +579,20 @@ export function mountFiles(root, {
     }
     workspaceWidth = available;
     workspace.classList.toggle("ribbon-stacked", treeOpen && stacked);
-    divider.hidden = !treeOpen || stacked;
+    const hideDivider = !treeOpen || stacked;
+    if (hideDivider && !divider.hidden && doc.activeElement === divider) onHideDivider?.();
+    divider.hidden = hideDivider;
     if (divider.hidden) {
       endDrag();
       return;
     }
-    const maximum = Math.max(minimum, Math.min(520, Math.floor(available * .46)));
-    const clamp = (n) => Math.max(minimum, Math.min(maximum, Math.round(n)));
+    const maximum = sidebarWidthLimit(available);
+    const clamp = (n) => Math.max(sidebarMinimum, Math.min(maximum, Math.round(n)));
     if (width !== undefined) {
-      manualWidth = clamp(width);
-      fitting = false;
+      treePreference.width = clamp(width);
+      treePreference.fitting = false;
     }
-    const next = clamp(fitting ? fitWidth() : manualWidth);
+    const next = clamp(treePreference.fitting ? fitWidth() : treePreference.width);
     divider.setAttribute("aria-valuemax", String(maximum));
     if (next === treeWidth) return;
     if (handle && !destination && live.get(selected)?.text === handle) waitForLayout();
@@ -579,26 +600,17 @@ export function mountFiles(root, {
     workspace.style.setProperty("--ribbon-tree-width", next + "px");
     divider.setAttribute("aria-valuenow", String(next));
     divider.setAttribute("aria-valuetext", next + " pixels");
+    if (onLayout) measureHeader();
   }
 
   function toggleFit() {
     if (divider.hidden || locked()) return;
-    fitting = !fitting;
+    treePreference.fitting = !treePreference.fitting;
     sizeTree();
   }
 
   function adjustTree(event) {
-    if (divider.hidden || locked() || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-    const step = event.shiftKey ? 32 : 8;
-    switch (event.key) {
-      case "ArrowLeft": sizeTree(treeWidth - step); break;
-      case "ArrowRight": sizeTree(treeWidth + step); break;
-      case "Home": sizeTree(minimum); break;
-      case "End": sizeTree(520); break;
-      case "Enter": case " ": if (!event.repeat) toggleFit(); break;
-      default: return;
-    }
-    event.preventDefault();
+    if (!divider.hidden && !locked()) resizeSidebarKey(event, treeWidth, sizeTree, toggleFit);
   }
 
   function endDrag(event) {

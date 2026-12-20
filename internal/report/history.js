@@ -1,6 +1,7 @@
 import { mount as mountViewer } from "../../viewer/viewer.js";
 import { mountTimeline, mountCommitList } from "../../viewer/ribbon-history.js";
 import { createHistoryLoader, readHistory } from "./history-load.js";
+import { resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "./page.js";
 
 const countBatchSize = 32;
 const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -25,6 +26,7 @@ export function mountHistoryPage(doc, {
   const sidebarTabs = get("sidebar-tabs");
   const filesPanel = get("ribbon-tree");
   const layout = get("layout");
+  const commitsDivider = get("commits-divider");
   const all = get("all-commits");
   const retryHistory = get("retry-history");
   const feedback = get("history-feedback");
@@ -48,6 +50,10 @@ export function mountHistoryPage(doc, {
   let model = { entries: [], range: null, focus: null, hasEarlier: false };
   let sidebar = compact.matches ? null : "files";
   let lastSidebar = "files";
+  const defaultCommitsWidth = 270;
+  let preferredCommitsWidth = defaultCommitsWidth;
+  let commitsWidth = defaultCommitsWidth;
+  let dividerDrag;
   let tip;
   let repository;
   let detailState;
@@ -127,12 +133,49 @@ export function mountHistoryPage(doc, {
   const loader = createHistoryLoader(get("diff"), {
     mount, scroller: get("diff-scroll"), request, onChange: showComparison,
     onClosePanel: closeSidebar, treePanel: filesPanel,
+    onHideDivider: () => (sidebar === "files" ? filesToggle : sidebar === "commits" ? commitsToggle : sidebarToggle)
+      .focus({ preventScroll: true }),
     onLayout({ height, width, stacked }) {
       layout.style.setProperty("--history-nav-height", height ? height + "px" : "");
-      layout.style.setProperty("--history-files-width", width ? width + "px" : "");
+      if (width) layout.style.setProperty("--history-files-width", width + "px");
       layout.classList.toggle("history-files-stacked", !!stacked);
     },
   });
+
+  function endDividerDrag(event) {
+    if (!dividerDrag || event && event.pointerId !== dividerDrag.id) return;
+    const { id } = dividerDrag;
+    dividerDrag = undefined;
+    commitsDivider.classList.remove("ribbon-dragging");
+    if (commitsDivider.hasPointerCapture?.(id)) commitsDivider.releasePointerCapture(id);
+  }
+
+  function sizeCommits(width) {
+    const available = layout.clientWidth || win.innerWidth;
+    const hidden = sidebar !== "commits" || available <= 700;
+    if (hidden) {
+      if (!commitsDivider.hidden && doc.activeElement === commitsDivider) {
+        (sidebar === "commits" ? commitsToggle : sidebar === "files" ? filesToggle : sidebarToggle)
+          .focus({ preventScroll: true });
+      }
+      commitsDivider.hidden = true;
+      endDividerDrag();
+      return;
+    }
+    commitsDivider.hidden = false;
+    const maximum = sidebarWidthLimit(available);
+    const clamp = (value) => Math.max(sidebarMinimum, Math.min(maximum, Math.round(value)));
+    if (width !== undefined) preferredCommitsWidth = clamp(width);
+    commitsWidth = clamp(preferredCommitsWidth);
+    layout.style.setProperty("--history-commits-width", commitsWidth + "px");
+    commitsDivider.setAttribute("aria-valuemax", maximum);
+    commitsDivider.setAttribute("aria-valuenow", commitsWidth);
+    commitsDivider.setAttribute("aria-valuetext", commitsWidth + " pixels");
+  }
+
+  function resizeCommits(width) {
+    loader.showPanel(sidebar, () => sizeCommits(width));
+  }
 
   function showSidebar(nextSidebar) {
     const commits = nextSidebar === "commits";
@@ -143,6 +186,7 @@ export function mountHistoryPage(doc, {
       get("sidebar").hidden = !commits;
       filesPanel.hidden = !files;
       layout.setAttribute("data-sidebar", sidebar ?? "closed");
+      sizeCommits();
       commitList.hidden = !commits;
       sidebarTabs.hidden = !sidebar;
       sidebarToggle.setAttribute("aria-expanded", !!sidebar);
@@ -476,6 +520,36 @@ export function mountHistoryPage(doc, {
     if (sidebar) closeSidebar();
     else showSidebar(lastSidebar);
   });
+  commitsDivider.setAttribute("aria-valuemin", sidebarMinimum);
+  const Observer = win.ResizeObserver ?? globalThis.ResizeObserver;
+  let observedLayoutWidth = layout.clientWidth;
+  const dividerObserver = Observer && new Observer(() => {
+    const width = layout.clientWidth;
+    if (width === observedLayoutWidth) return;
+    observedLayoutWidth = width;
+    if (sidebar === "commits") resizeCommits();
+  });
+  dividerObserver?.observe(layout);
+  listen(commitsDivider, "keydown", (event) => {
+    if (!commitsDivider.hidden) resizeSidebarKey(event, commitsWidth, resizeCommits, () => resizeCommits(defaultCommitsWidth));
+  });
+  listen(commitsDivider, "dblclick", () => {
+    if (!commitsDivider.hidden) resizeCommits(defaultCommitsWidth);
+  });
+  listen(commitsDivider, "pointerdown", (event) => {
+    if (commitsDivider.hidden || dividerDrag || event.button !== 0 || event.isPrimary === false) return;
+    dividerDrag = { id: event.pointerId, x: event.clientX, width: commitsWidth };
+    commitsDivider.setPointerCapture?.(event.pointerId);
+    commitsDivider.classList.add("ribbon-dragging");
+  });
+  listen(commitsDivider, "pointermove", (event) => {
+    if (dividerDrag?.id !== event.pointerId) return;
+    const delta = event.clientX - dividerDrag.x;
+    if (!dividerDrag.moved && Math.abs(delta) < 3) return;
+    dividerDrag.moved = true;
+    resizeCommits(dividerDrag.width + delta);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(commitsDivider, type, endDividerDrag);
   listen(timelineToggle, "click", () => showTimeline(track.hidden === true));
   listen(previousCommit, "click", () => step(-1));
   listen(nextCommit, "click", () => step(1));
@@ -542,6 +616,8 @@ export function mountHistoryPage(doc, {
     dispose() {
       if (disposed) return;
       disposed = true;
+      endDividerDrag();
+      dividerObserver?.disconnect();
       closeDetails();
       pageTask?.abort();
       pageTask = undefined;

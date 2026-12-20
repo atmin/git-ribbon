@@ -115,8 +115,8 @@
 .history-browser #net-counts span { margin-inline-end: 0.45rem; }
 
 .history-browser .history-layout {
-  --history-commits-width: max(13rem, 27%);
-  --history-side-size: var(--history-files-width, 225px);
+  --history-commits-width: 270px;
+  --history-side-size: clamp(164px, var(--history-files-width, 225px), min(520px, 46%));
   --history-nav-size: max(38px, var(--history-nav-height, 38px));
   position: relative;
   display: grid;
@@ -204,6 +204,15 @@
 }
 
 .history-browser #commit-list { min-block-size: 0; }
+.history-browser .history-divider {
+  position: absolute;
+  z-index: 4;
+  inset: 0 auto 0 var(--history-commits-width);
+  translate: -50% 0;
+  margin: 0;
+  height: auto;
+}
+.history-browser .history-divider:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .history-browser #retry-counts { margin: 0.4rem; }
 
 .history-browser .history-comparison { min-width: 0; min-height: 0; }

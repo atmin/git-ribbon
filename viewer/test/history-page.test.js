@@ -19,7 +19,7 @@ function setup(t, overrides = {}) {
   const env = fakeDom();
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
-    "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "ribbon-tree", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
+    "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "ribbon-tree", "commits-divider", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
     "toggle-timeline", "previous-commit", "next-commit", "scope-position", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
     "details-copy", "details-copy-id", "details-locate", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
@@ -399,6 +399,89 @@ test("desktop Files stays open on a second click and the toggle remembers the la
   assert.equal(ui["sidebar-tabs"].hidden, false);
   assert.equal(ui["show-commits"].getAttribute("aria-selected"), "true");
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 1);
+});
+
+test("the two sidebar widths survive comparison changes, closure and stacking", async (t) => {
+  const { page, ui, env, select } = setup(t);
+  ui.diff.clientWidth = 1000;
+  ui.layout.clientWidth = 1000;
+  await page.ready;
+  await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
+  const width = (divider) => Number(divider.getAttribute("aria-valuenow"));
+  const filesDivider = () => ui.diff.byClass("ribbon-divider")[0];
+  const commitsDivider = ui["commits-divider"];
+  assert.equal(commitsDivider.hidden, true);
+  filesDivider().fire("keydown", { key: "ArrowRight", shiftKey: true });
+  assert.equal(width(filesDivider()), 257);
+  ui["show-commits"].click();
+  assert.equal(commitsDivider.hidden, false);
+  let captured;
+  commitsDivider.setPointerCapture = (id) => captured = id;
+  commitsDivider.hasPointerCapture = (id) => captured === id;
+  commitsDivider.releasePointerCapture = () => captured = undefined;
+  commitsDivider.fire("pointerdown", { pointerId: 7, clientX: 270 });
+  commitsDivider.fire("pointermove", { pointerId: 7, clientX: 353 });
+  commitsDivider.fire("pointerup", { pointerId: 7, clientX: 353 });
+  assert.equal(captured, undefined);
+  assert.equal(width(commitsDivider), 353);
+  commitsDivider.fire("keydown", { key: "End" });
+  assert.equal(width(commitsDivider), 460);
+  commitsDivider.fire("dblclick");
+  assert.equal(width(commitsDivider), 270);
+  commitsDivider.fire("keydown", { key: "ArrowRight", shiftKey: true });
+  assert.equal(width(commitsDivider), 302);
+  select({ first: "c2", last: "c4" });
+  ui["toggle-sidebar"].click();
+  assert.equal(commitsDivider.hidden, true);
+  ui["toggle-sidebar"].click();
+  assert.equal(width(commitsDivider), 302);
+  env.doc.activeElement = commitsDivider;
+  env.resize(ui.layout, 650);
+  assert.equal(commitsDivider.hidden, true);
+  assert.equal(ui["show-commits"].focused, 1);
+  env.doc.activeElement = ui["show-commits"];
+  env.resize(ui.layout, 1000);
+  assert.equal(commitsDivider.hidden, false);
+  assert.equal(width(commitsDivider), 302);
+  ui["show-files"].click();
+  await until(() => ui.diff.byClass("ribbon-leaf").length === 3);
+  assert.equal(width(filesDivider()), 257);
+  assert.equal(ui.layout.style["--history-files-width"], "257px");
+  env.doc.activeElement = filesDivider();
+  ui.diff.clientWidth = 650;
+  env.resize(ui["diff-scroll"], 650);
+  assert.equal(filesDivider().hidden, true);
+  assert.equal(ui["show-files"].focused, 1);
+});
+
+test("the Files width stays during a delayed index and a height-only Commits resize does not anchor", async (t) => {
+  const pending = Promise.withResolvers();
+  let captures = 0;
+  const { page, ui, env, select } = setup(t, {
+    comparison: ({ first, last }) => first !== last ? pending.promise : { key: first, index: packed.Index, empty: false },
+    mount(container, record, options) {
+      const handle = mount(container, record, options);
+      handle.anchor = () => (++captures, { side: "new", line: 1, offset: 0 });
+      return handle;
+    },
+  });
+  ui.diff.clientWidth = 1000;
+  env.resize(ui.layout, 1000);
+  await page.ready;
+  await until(() => ui.diff.byClass("gr-viewer").length === 1);
+  ui.diff.byClass("ribbon-divider")[0].fire("keydown", { key: "ArrowRight", shiftKey: true });
+  assert.equal(ui.layout.style["--history-files-width"], "257px");
+  select({ first: "c2", last: "c4" });
+  assert.match(ui.diff.textContent, /Loading comparison/);
+  assert.equal(ui.layout.style["--history-files-width"], "257px");
+  ui["show-commits"].click();
+  pending.resolve({ key: "combined", index: packed.Index, empty: false });
+  await until(() => ui.diff.byClass("gr-viewer").length === 1);
+  env.flush();
+  env.flush();
+  const before = captures;
+  env.resize(ui.layout, 1000);
+  assert.equal(captures, before);
 });
 
 test("closing and reopening the sidebar cancels pending records but keeps the active line and index", async (t) => {

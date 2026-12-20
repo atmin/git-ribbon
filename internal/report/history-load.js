@@ -82,9 +82,10 @@ export function createHistoryScope({ first, last }, request = readHistory) {
 
 // The history host owns comparison scopes and the saved position for each.
 export function createHistoryLoader(container, {
-  mount, scroller, request = readHistory, onChange, inflate, images = reportImages, onClosePanel, onLayout, treePanel,
+  mount, scroller, request = readHistory, onChange, inflate, images = reportImages, onClosePanel, onLayout, treePanel, onHideDivider,
 }) {
   const positions = new Map();
+  const treePreference = { width: 225, fitting: false };
   let scope;
   let scopeKey;
   let comparison;
@@ -148,7 +149,7 @@ export function createHistoryLoader(container, {
       const initialPosition = positions.get(scopeKey) ?? (matches.length === 1 ? { ordinal: matches[0].ordinal } : undefined);
       reader = mountFiles(container, {
         files: index.files, scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
-        onLayout, treePanel,
+        onLayout, treePanel, treePreference, onHideDivider,
         initialPosition,
         mount: (node, record, options) => mount(node, record, {
           ...options, prism: reportPrism, formatter: reportMarkdown,
