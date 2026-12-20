@@ -9,10 +9,10 @@ import { fakeDom } from "./fake-dom.js";
 
 const packed = JSON.parse(readFileSync(new URL("./packed.json", import.meta.url), "utf8"));
 const initial = ["2", "3", "4"].map((id) => ({
-  id: "c" + id, unix: Date.UTC(2025, 2, Number(id), 12) / 1000, subject: "<tag> version " + id,
+  id: "c" + id, committer: "<i> Committer " + id, unix: Date.UTC(2025, 2, Number(id), 12) / 1000, subject: "<tag> version " + id,
 }));
-const initialPage = { tip: "c4", entries: initial, next: "earlier", hasEarlier: true };
-const backPage = { tip: "c4", entries: [{ id: "c1", unix: initial[0].unix - 86400, subject: "Boundary" }],
+const initialPage = { tip: "c4", repository: "fixture <repo>", entries: initial, next: "earlier", hasEarlier: true };
+const backPage = { tip: "c4", entries: [{ id: "c1", unix: initial[0].unix - 86400, subject: "Boundary", committer: "Older committer" }],
   boundary: "c1", hasEarlier: true };
 
 function setup(t, overrides = {}) {
@@ -20,12 +20,15 @@ function setup(t, overrides = {}) {
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
     "history-app", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
-    "pinned-tip", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
+    "toggle-timeline", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
+    "details-copy", "details-copy-id", "details-locate", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
   ];
   const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
   Object.assign(ui["diff-scroll"], { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
   ui["diff-scroll"].append(ui.diff);
+  ui["scope-details"].append(ui["details-text"], ui["details-status"], ui["details-close"]);
+  ui["scope-details"].hidden = true;
   env.doc.getElementById = (id) => ui[id];
   const calls = [];
   let selectRange, visible;
@@ -65,13 +68,126 @@ async function until(condition) {
   assert.ok(condition(), "The expected history state did not appear");
 }
 
+test("the title and selectable details remain available with the timeline folded", async (t) => {
+  const request = Promise.withResolvers();
+  const { ui, env, page, calls, select } = setup(t, { details: () => request.promise });
+  await page.ready;
+  assert.equal(env.doc.title, "fixture <repo> · Git Ribbon");
+  assert.equal(ui["scope-title"].textContent, "<tag> version 4");
+  assert.equal(ui["scope-title"].byTag("tag").length, 0);
+  assert.match(ui["commit-list"].textContent, /<i> Committer 4/);
+  assert.equal(calls.some(({ route }) => route === "details"), false);
+  const toggle = ui["toggle-timeline"];
+  Object.assign(ui.timeline.byClass("gr-timeline-scroll")[0], { scrollLeft: 21, clientWidth: 100, scrollWidth: 300 });
+  toggle.click();
+  assert.equal(ui.timeline.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(ui["scope-title"].textContent, "<tag> version 4");
+  assert.equal(ui["all-commits"].hidden, true);
+  ui["scope-details-toggle"].fire("click", { detail: 0 });
+  assert.equal(ui["scope-details"].hidden, false);
+  assert.equal(ui["details-close"].focused, 1);
+  request.resolve({ id: "c4", message: "literal <em>\n\nBody\n", author: { name: "Author", email: "author@example.invalid",
+    date: "2025-03-04T09:00:00+02:00" }, committer: { name: "Committer" } });
+  await until(() => ui["details-text"].textContent.includes("literal <em>\n\nBody"));
+  assert.match(ui["details-text"].textContent, /fixture <repo>.*Pinned tip c4/s);
+  assert.match(ui["details-text"].textContent, /author@example.invalid.*09:00:00\+02:00/s);
+  assert.equal(ui["details-text"].byTag("em").length, 0);
+  let copied;
+  env.win.navigator = { clipboard: { writeText: async (value) => { copied = value; } } };
+  ui["details-copy-id"].click();
+  await until(() => copied === "c4");
+  const selection = { range: null, removeAllRanges() {}, addRange(range) { this.range = range; } };
+  env.doc.getSelection = () => selection;
+  env.doc.createRange = () => ({ selectNodeContents(node) { this.node = node; } });
+  env.win.navigator.clipboard.writeText = async () => { throw new Error("blocked"); };
+  ui["details-copy-id"].click();
+  await until(() => selection.range?.node.textContent === "c4");
+  ui["details-copy"].click();
+  await until(() => selection.range?.node === ui["details-text"]);
+  const escape = env.doc.fire("keydown", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(ui["scope-details"].hidden, true);
+  assert.equal(ui["scope-details-toggle"].focused, 1);
+  assert.equal(ui.timeline.hidden, true);
+  toggle.click();
+  assert.equal(ui.timeline.byClass("gr-timeline-scroll")[0].scrollLeft, 21);
+
+  select({ first: "c2", last: "c4" });
+  assert.match(ui["scope-title"].textContent, /^3 commits/);
+  ui["scope-details-toggle"].fire("click", { pointerType: "touch", detail: 1 });
+  assert.match(ui["details-text"].textContent, /c2.*c4.*first parent/s);
+  assert.equal(calls.filter(({ route }) => route === "details").length, 1);
+});
+
+test("folding while a page arrives preserves scope and a late detail stays closed", async (t) => {
+  const details = Promise.withResolvers();
+  const earlier = Promise.withResolvers();
+  const { page, ui, calls, select } = setup(t, {
+    details: () => details.promise,
+    commits: ({ cursor }) => cursor ? earlier.promise : initialPage,
+  });
+  await page.ready;
+  ui["scope-details-toggle"].click();
+  const pending = calls.find(({ route }) => route === "details");
+  ui.timeline.byClass("gr-timeline-pager")[0].children[0].click();
+  ui["toggle-timeline"].click();
+  earlier.resolve(backPage);
+  await until(() => ui["history-notice"].textContent.includes("first parent"));
+  select({ first: "c1", last: "c2" });
+  assert.equal(pending.signal.aborted, true);
+  details.resolve({ id: "c4", message: "Stale detail" });
+  await new Promise(setImmediate);
+  assert.equal(ui["scope-details"].hidden, true);
+  assert.doesNotMatch(ui["details-text"].textContent, /Stale detail/);
+  assert.match(ui["scope-title"].textContent, /^2 commits/);
+  ui["toggle-timeline"].click();
+  assert.equal(ui.timeline.byClass("gr-timeline-mark").length, 4);
+  assert.match(ui["commit-list"].textContent, /Older committer/);
+});
+
+test("details handle hover, failed requests, empty messages and disposal", async (t) => {
+  const pending = Promise.withResolvers();
+  let response = () => Promise.reject(new Error("offline"));
+  const { page, ui, env, calls } = setup(t, { details: () => response() });
+  await page.ready;
+  const title = ui["scope-details-toggle"];
+  const details = ui["scope-details"];
+  title.fire("pointerenter", { pointerType: "mouse" });
+  await new Promise((resolve) => setTimeout(resolve, 270));
+  assert.equal(details.hidden, true, "layout can move the title under a stationary pointer");
+  title.fire("pointermove", { pointerType: "mouse" });
+  await new Promise((resolve) => setTimeout(resolve, 270));
+  assert.equal(details.hidden, false);
+  assert.match(ui["details-text"].textContent, /<tag> version 4.*Could not load/s);
+  title.fire("pointerleave", { relatedTarget: details });
+  details.fire("pointerenter");
+  assert.equal(details.hidden, false);
+  env.doc.fire("pointerdown", { target: ui["diff-scroll"] });
+  assert.equal(details.hidden, true);
+
+  response = () => ({ id: "c4", message: "\n" });
+  title.click();
+  await until(() => ui["details-text"].textContent.includes("No commit message."));
+  ui["details-close"].click();
+  response = () => pending.promise;
+  title.click();
+  const request = calls.findLast(({ route }) => route === "details");
+  page.dispose();
+  assert.equal(request.signal.aborted, true);
+  pending.resolve({ id: "c4", message: "Too late" });
+  await new Promise(setImmediate);
+  assert.doesNotMatch(ui["details-text"].textContent, /Too late/);
+  assert.equal(details.hidden, true);
+});
+
 test("range and row selections restore the same file and line after successive inspections", async (t) => {
   const anchor = { side: "new", line: 700, offset: 19 };
   const restores = [];
   const { ui, calls, page, select } = setup(t, {
     mount(container, record, options) {
       const handle = mount(container, record, options);
-      handle.anchor = () => ({ ...anchor, offset: ui["scope-title"].textContent ? 40 : anchor.offset });
+      handle.anchor = () => ({ ...anchor, offset: ui["scope-title"].textContent.startsWith("<tag>") ? 40 : anchor.offset });
       handle.restore = (anchor) => (restores.push(anchor), true);
       return handle;
     },

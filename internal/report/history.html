@@ -13,8 +13,23 @@
 <body class="history-browser">
 <main id="history-app" class="history-app">
   <header class="history-header">
-    <h1>Repository history</h1>
-    <div>Tip <code id="pinned-tip"></code></div>
+    <button id="toggle-timeline" type="button" class="history-button" aria-expanded="true" aria-controls="timeline">Timeline</button>
+    <button id="scope-details-toggle" type="button" class="history-title" aria-haspopup="dialog" aria-controls="scope-details" aria-expanded="false" disabled>
+      <span id="scope-title">Loading history…</span>
+    </button>
+    <button id="all-commits" type="button" class="history-button" hidden>All commits</button>
+    <span id="net-counts"></span>
+    <button id="retry-file" type="button" class="history-button" hidden>Retry comparison</button>
+    <section id="scope-details" class="history-details" role="dialog" aria-label="Comparison details" hidden>
+      <button id="details-close" type="button" class="history-button" aria-label="Close comparison details">×</button>
+      <pre id="details-text"></pre>
+      <div class="history-controls">
+        <button id="details-copy-id" type="button" class="history-button" hidden>Copy ID</button>
+        <button id="details-copy" type="button" class="history-button" hidden>Copy details</button>
+        <button id="details-locate" type="button" class="history-button">Show selection</button>
+        <span id="details-status" role="status"></span>
+      </div>
+    </section>
   </header>
   <section class="history-track" aria-label="Select commits">
     <div id="history-feedback" class="history-feedback" hidden>
@@ -27,12 +42,6 @@
     <div class="history-controls" role="group" aria-label="Sidebar">
       <button id="show-commits" type="button" class="history-button" aria-controls="commit-list">Commits</button>
       <button id="show-files" type="button" class="history-button" aria-controls="diff">Files</button>
-    </div>
-    <div class="history-controls" aria-label="Comparison">
-      <button id="all-commits" type="button" class="history-button" disabled>All commits</button>
-      <span id="scope-title" role="status"></span>
-      <span id="net-counts"></span>
-      <button id="retry-file" type="button" class="history-button" hidden>Retry comparison</button>
     </div>
   </div>
   <div class="history-layout" id="layout">

@@ -27,11 +27,24 @@ export function mountHistoryPage(doc, {
   const retryFile = get("retry-file");
   const retryCounts = get("retry-counts");
   const notice = get("history-notice");
+  const timelineToggle = get("toggle-timeline");
+  const title = get("scope-title");
+  const titleButton = get("scope-details-toggle");
+  const details = get("scope-details");
+  const detailsText = get("details-text");
+  const detailsStatus = get("details-status");
+  const closeDetailsButton = get("details-close");
+  const copyDetailsButton = get("details-copy");
+  const copyIDButton = get("details-copy-id");
 
   const listeners = [];
   let model = { entries: [], range: null, focus: null, hasEarlier: false };
   let sidebar = compact.matches ? null : "commits";
   let tip;
+  let repository;
+  let detailState;
+  let detailTimer;
+  let hoverRequested = false;
   let next;
   let pageTask;
   const loadedCursors = new Set();
@@ -41,9 +54,9 @@ export function mountHistoryPage(doc, {
   const countRetries = new Set();
   let disposed = false;
 
-  function listen(node, type, fn) {
-    node.addEventListener(type, fn);
-    listeners.push(() => node.removeEventListener(type, fn));
+  function listen(node, type, fn, capture = false) {
+    node.addEventListener(type, fn, capture);
+    listeners.push(() => node.removeEventListener(type, fn, capture));
   }
 
   function select(range) {
@@ -114,17 +127,130 @@ export function mountHistoryPage(doc, {
     const count = first < 0 || last < first ? 0 : last - first + 1;
     commitsToggle.replaceChildren(count ? "Commits " + count : "Commits");
     all.replaceChildren(count ? "All " + count + (count === 1 ? " commit" : " commits") : "All commits");
-    all.disabled = model.focus === null;
-    const inspected = model.entries.find(({ id }) => id === model.focus);
-    get("scope-title").replaceChildren(inspected ? "Inspecting " + inspected.label : "");
+    all.hidden = model.focus === null;
+    const active = model.entries.find(({ id }) => id === model.focus) ?? (count === 1 ? model.entries[first] : undefined);
+    titleButton.disabled = !count;
+    let nextTitle = "Repository history";
+    if (active) {
+      nextTitle = active.subject?.trim() || "Commit " + active.label;
+    } else if (count) {
+      const start = model.entries[first].day;
+      const end = model.entries[last].day;
+      nextTitle = count + " commits · " + (start === end ? start : start + " – " + end);
+    }
+    if (title.textContent !== nextTitle) title.replaceChildren(nextTitle);
   }
 
   function compare() {
+    closeDetails(details.contains(doc.activeElement));
     // Capture the current reading position before changing the toolbar height.
     void loader.loadScope(model.focus
       ? { first: model.focus, last: model.focus, inspection: true }
       : model.range);
     updateSelection();
+  }
+
+  function showTimeline(visible) {
+    loader.showPanel(sidebar, () => {
+      if (!visible && track.contains(doc.activeElement)) timelineToggle.focus({ preventScroll: true });
+      timeline.setVisible(visible);
+      timelineToggle.setAttribute("aria-expanded", String(visible));
+    });
+  }
+
+  function closeDetails(returnFocus = false) {
+    clearTimeout(detailTimer);
+    hoverRequested = false;
+    detailState?.controller.abort();
+    detailState = undefined;
+    details.hidden = true;
+    titleButton.setAttribute("aria-expanded", "false");
+    if (returnFocus) titleButton.focus({ preventScroll: true });
+  }
+
+  function identityText(identity) {
+    const parts = [identity?.name, identity?.email && "<" + identity.email + ">", identity?.date];
+    return parts.filter(Boolean).join(" ") || "Unavailable";
+  }
+
+  async function showDetails(pinned) {
+    clearTimeout(detailTimer);
+    if (!model.range) return;
+    if (detailState) {
+      if (pinned && detailState.pinned) closeDetails(true);
+      else if (pinned) {
+        detailState.pinned = true;
+        closeDetailsButton.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const { first, last } = model.range;
+    const id = model.focus ?? (first === last ? first : null);
+    const state = { pinned, id, controller: new AbortController() };
+    detailState = state;
+    details.hidden = false;
+    titleButton.setAttribute("aria-expanded", "true");
+    detailsStatus.replaceChildren();
+    copyDetailsButton.hidden = true;
+    copyIDButton.hidden = !id;
+    if (pinned) closeDetailsButton.focus({ preventScroll: true });
+    const heading = (repository || "Repository history") + "\nPinned tip " + tip + "\n\n";
+    if (!id) {
+      const start = model.entries.find((entry) => entry.id === first);
+      const end = model.entries.find((entry) => entry.id === last);
+      detailsText.replaceChildren(heading + "First commit " + first + " · " + start.day +
+        "\nLast commit " + last + " · " + end.day +
+        "\n\nNet changes from the first parent of the first commit through the last commit.");
+      copyDetailsButton.hidden = false;
+      return;
+    }
+    const idNode = doc.createElement("code");
+    idNode.append(id);
+    state.idNode = idNode;
+    const subject = model.entries.find((entry) => entry.id === id)?.subject?.trim() || "";
+    function renderCommit(body) {
+      detailsText.replaceChildren(heading, "Commit ", idNode, body);
+    }
+    renderCommit("\n\n" + (subject ? subject + "\n\n" : "") + "Loading details…");
+    try {
+      const record = await request("details", { id }, state.controller.signal);
+      if (detailState !== state) return;
+      if (record?.id !== id) throw new Error("Missing commit details.");
+      const message = record.message?.trim() ? record.message : "No commit message.";
+      renderCommit("\nAuthor " + identityText(record.author) +
+        "\nCommitter " + identityText(record.committer) + "\n\n" + message +
+        (record.messageTruncated ? "\n\nMessage truncated at 64 KiB." : ""));
+      copyDetailsButton.hidden = false;
+    } catch {
+      if (detailState !== state) return;
+      renderCommit("\n\n" + (subject ? subject + "\n\n" : "") + "Could not load commit details.");
+    }
+  }
+
+  function leaveDetails(event) {
+    clearTimeout(detailTimer);
+    if (detailState?.pinned || details.contains(event.relatedTarget) || titleButton.contains(event.relatedTarget)) return;
+    detailTimer = setTimeout(() => {
+      if (doc.getSelection()?.isCollapsed !== false && !details.contains(doc.activeElement)) closeDetails();
+    }, 220);
+  }
+
+  async function copyDetails(idOnly) {
+    const state = detailState;
+    if (!state) return;
+    try {
+      await win.navigator.clipboard.writeText(idOnly ? state.id : detailsText.textContent);
+      if (detailState === state) detailsStatus.replaceChildren("Copied.");
+    } catch {
+      if (detailState !== state) return;
+      const range = doc.createRange();
+      range.selectNodeContents(idOnly ? state.idNode : detailsText);
+      const selection = doc.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      detailsStatus.replaceChildren("Copy the selected text.");
+    }
   }
 
   function showComparison(state) {
@@ -213,17 +339,20 @@ export function mountHistoryPage(doc, {
           page.next && (typeof page.next !== "string" || loadedCursors.has(page.next) || page.next === cursor)) {
         throw new Error("Missing or stale history.");
       }
-      const entries = page.entries.map(({ id, unix, subject }) => {
+      const entries = page.entries.map(({ id, unix, subject, committer }) => {
         if (typeof id !== "string" || !id || knownIDs.has(id)) throw new Error("Duplicate history entry.");
         knownIDs.add(id);
-        return { id, day: localDay(unix), label: id.slice(0, 7), subject };
+        return { id, day: localDay(unix), label: id.slice(0, 7), subject, committer };
       });
       const initial = !tip;
       tip = page.tip;
       next = page.next;
       if (cursor) loadedCursors.add(cursor);
       model = { ...model, entries: [...entries, ...model.entries], hasEarlier: !!page.hasEarlier, canLoadEarlier: !!next };
-      get("pinned-tip").replaceChildren(tip);
+      if (initial && typeof page.repository === "string" && page.repository) {
+        repository = page.repository;
+        doc.title = repository + " · Git Ribbon";
+      }
       notice.replaceChildren(page.boundary ? "Earlier commits are unavailable. The oldest commit has an unavailable first parent." : "");
       feedback.hidden = !page.boundary;
       retryHistory.hidden = true;
@@ -251,6 +380,28 @@ export function mountHistoryPage(doc, {
 
   listen(commitsToggle, "click", () => showSidebar(sidebar === "commits" ? null : "commits"));
   listen(filesToggle, "click", () => showSidebar(sidebar === "files" ? null : "files"));
+  listen(timelineToggle, "click", () => showTimeline(track.hidden === true));
+  listen(titleButton, "click", () => void showDetails(true));
+  listen(titleButton, "pointermove", (event) => {
+    if (event.pointerType === "touch" || detailState || hoverRequested) return;
+    hoverRequested = true;
+    clearTimeout(detailTimer);
+    detailTimer = setTimeout(() => void showDetails(false), 250);
+  });
+  listen(titleButton, "pointerleave", (event) => {
+    hoverRequested = false;
+    leaveDetails(event);
+  });
+  listen(details, "pointerenter", () => clearTimeout(detailTimer));
+  listen(details, "pointerleave", leaveDetails);
+  listen(closeDetailsButton, "click", () => closeDetails(true));
+  listen(copyDetailsButton, "click", () => void copyDetails(false));
+  listen(copyIDButton, "click", () => void copyDetails(true));
+  listen(get("details-locate"), "click", () => {
+    if (track.hidden) showTimeline(true);
+    timeline.locate();
+    closeDetails(true);
+  });
   listen(all, "click", () => {
     if (!model.focus) return;
     select(model.range);
@@ -266,6 +417,15 @@ export function mountHistoryPage(doc, {
     showCountRetry();
     void loadCounts();
   });
+  listen(doc, "keydown", (event) => {
+    if (!detailState || event.key !== "Escape") return;
+    closeDetails(true);
+    event.preventDefault();
+    event.stopPropagation?.();
+  }, true);
+  listen(doc, "pointerdown", (event) => {
+    if (detailState && !details.contains(event.target) && !titleButton.contains(event.target)) closeDetails();
+  }, true);
   listen(get("history-app"), "keydown", (event) => {
     if (!sidebar || event.defaultPrevented || event.key !== "Escape") return;
     const toggle = sidebar === "files" ? filesToggle : commitsToggle;
@@ -284,6 +444,7 @@ export function mountHistoryPage(doc, {
     dispose() {
       if (disposed) return;
       disposed = true;
+      closeDetails();
       pageTask?.abort();
       pageTask = undefined;
       cancelCounts();

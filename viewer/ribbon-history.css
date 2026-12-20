@@ -501,6 +501,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.gr-commit-list .gr-commit-committer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .gr-commit-list .gr-commit-additions {
   color: light-dark(#226b49, #8cd8af);
 }

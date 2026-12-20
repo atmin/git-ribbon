@@ -5,6 +5,7 @@ import { mountCommitList } from "../ribbon-history.js";
 
 const entries = Array.from({ length: 64 }, (_, i) => ({
   id: "version/" + i, label: "v" + i, day: "2025-02-01",
+  committer: i === 2 ? "<b> Commiter" : undefined,
   subject: i === 2 ? "<img src=outside>" : "Change " + i,
   ...(i === 3 ? { additions: 0, removals: 5 } : {}),
 }));
@@ -23,7 +24,7 @@ test("the list renders the selected slice with only known counts", (t) => {
   const rows = () => container.byTag("button");
   const row = rows()[0];
   assert.equal(rows().length, 60);
-  assert.match(row.textContent, /v2.*2025-02-01.*<img src=outside>/);
+  assert.match(row.textContent, /v2.*2025-02-01.*<b> Commiter.*<img src=outside>/);
   assert.equal(row.byTag("img").length, 0);
   assert.equal(row.byClass("gr-commit-totals").length, 0);
   assert.match(rows()[1].textContent, /\+0.*−5/);

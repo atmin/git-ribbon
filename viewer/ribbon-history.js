@@ -105,6 +105,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   let savedPosition;
   let gesture;
   let deferred;
+  let suspended = false;
+  let foldedModel;
+  let foldedScroll;
   let frame;
   let observedScroll = 0;
   let observedWidth = viewport.clientWidth;
@@ -123,6 +126,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   }
 
   function approachEarlier(wheel = false) {
+    if (suspended) return;
     const activeWheel = wheel && Date.now() - wheelTime < 160;
     if (activeWheel && wheelRequested) return;
     if (!deferred && model.canLoadEarlier && viewport.scrollLeft <= Math.min(96, viewport.clientWidth / 4)) {
@@ -132,6 +136,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   }
 
   function page(direction) {
+    if (suspended) return;
     viewport.scrollLeft = Math.max(0, viewport.scrollLeft + direction * viewport.clientWidth * 0.8);
     updatePager();
     if (direction < 0) approachEarlier();
@@ -201,6 +206,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   }
 
   function updatePager() {
+    if (suspended) return;
     observedScroll = viewport.scrollLeft;
     observedWidth = viewport.clientWidth;
     previous.disabled = !viewport.scrollLeft && !(onEarlier && model.canLoadEarlier);
@@ -613,6 +619,10 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
 
   function update(next) {
     if (disposed) return;
+    if (suspended) {
+      foldedModel = next;
+      return;
+    }
     const rebuild = next.entries.length !== model.entries.length || next.entries.some((entry, i) => {
       const old = model.entries[i];
       return entry.id !== old.id || entry.day !== old.day || entry.label !== old.label || entry.subject !== old.subject;
@@ -647,6 +657,26 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   update(initial);
   return {
     update,
+    setVisible(visible) {
+      if (suspended === !visible) return;
+      if (!visible) {
+        cancelGesture();
+        applyDeferred();
+        foldedScroll = viewport.scrollLeft;
+        suspended = true;
+        container.hidden = true;
+        return;
+      }
+      container.hidden = false;
+      suspended = false;
+      viewport.scrollLeft = foldedScroll;
+      const needsReveal = foldedModel && !sameRange(foldedModel.range, model.range) && !foldedModel.focus;
+      if (foldedModel) update(foldedModel);
+      foldedModel = undefined;
+      if (needsReveal) revealSelection();
+      updatePager();
+    },
+    locate: revealSelection,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -748,16 +778,19 @@ export function mountCommitList(container, initial, { onInspect, onVisible } = {
     list.replaceChildren();
   }
 
-  function fill(row, { label, day, subject, additions, removals }, inspected) {
+  function fill(row, { label, day, subject, committer, additions, removals }, inspected) {
     if (inspected) row.node.setAttribute("aria-current", "true");
     else row.node.removeAttribute("aria-current");
-    const data = [label, day, subject, additions, removals];
+    const data = [label, day, subject, committer, additions, removals];
     if (row.data && data.every((value, i) => value === row.data[i])) return;
     row.data = data;
     const details = element(doc, "span", "gr-commit-details");
     const date = element(doc, "time", "gr-commit-date", day);
     date.setAttribute("datetime", day);
     details.append(element(doc, "span", "gr-commit-label", label), date);
+    if (typeof committer === "string" && committer) {
+      details.append(element(doc, "span", "gr-commit-committer", committer));
+    }
     if (additions !== undefined || removals !== undefined) {
       const totals = element(doc, "span", "gr-commit-totals");
       if (additions !== undefined) {
