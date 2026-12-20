@@ -342,6 +342,109 @@ test("large groups abbreviate only the visual total", (t) => {
   assert.match(bucket.getAttribute("aria-label"), /1040 commits/);
 });
 
+test("host highlights are passive, bounded by the selection and aggregate within a bucket", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const items = Array.from({ length: 12 }, (_, i) => ({
+    id: "host/" + i, day: "2026-02-01", label: String(i),
+  }));
+  const left = env.container();
+  const right = env.container();
+  const calls = [];
+  const model = { entries: items, range: { first: "host/0", last: "host/3" }, focus: "host/2", hasEarlier: true };
+  const timeline = mountTimeline(left, model, { onSelect: (range) => calls.push(range) });
+  mountTimeline(right, model);
+  const dots = left.byClass("gr-timeline-mark");
+  const label = "<img src=outside>";
+  const highlights = { ids: ["host/0", "host/0", "host/3", "host/7", "absent"], label };
+  const viewport = left.byClass("gr-timeline-scroll")[0];
+  viewport.scrollLeft = 13;
+  timeline.update({ ...model, highlights });
+  assert.equal(left.byClass("gr-timeline-mark")[0], dots[0]);
+  assert.equal(viewport.scrollLeft, 13);
+  assert.deepEqual(dots.flatMap((dot, i) => dot.getAttribute("data-touched") !== null ? [i] : []), [0, 3]);
+  assert.match(dots[3].getAttribute("aria-label"), /<img src=outside>/);
+  assert.equal(right.byClass("gr-timeline-mark")[0].getAttribute("data-touched") !== null, false);
+  setZoom(left, "Days");
+  const [bucket] = left.byClass("gr-timeline-bucket");
+  assert.equal(bucket.getAttribute("data-touched") !== null, true);
+  assert.equal(bucket.byClass("gr-timeline-count")[0].textContent, "12");
+  assert.equal(bucket.style["--timeline-fraction"], 4 / 12 + "turn");
+  assert.equal(bucket.getAttribute("aria-current"), "true");
+  assert.match(bucket.getAttribute("title"), /12 commits, 4 selected.*incomplete.*2 .*<img src=outside>/i);
+  bucket.fire("focus");
+  assert.equal(left.byClass("gr-timeline-focus-count")[0].textContent, "4 of 12 selected · 2 touched");
+  assert.equal(bucket.byTag("img").length, 0);
+  assert.deepEqual(calls, []);
+  const older = { ...items[0], id: "older" };
+  timeline.update({ ...model, entries: [older, ...items], highlights });
+  const [expanded] = left.byClass("gr-timeline-bucket");
+  assert.equal(expanded.byClass("gr-timeline-count")[0].textContent, "13");
+  assert.match(expanded.getAttribute("aria-label"), /13 commits, 4 selected.*2 .*<img src=outside>/);
+  timeline.update({ ...model, entries: [older, ...items] });
+  timeline.update({ ...model, entries: [older, ...items] });
+  assert.equal(expanded.getAttribute("data-touched") !== null, false);
+  assert.doesNotMatch(expanded.getAttribute("title"), /<img src=outside>/);
+});
+
+test("drag preview hides highlights and cancellation restores the newest matching IDs", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const calls = [];
+  const model = { entries, range: { first: "x:2", last: "x:1" },
+    highlights: { ids: ["x:2"], label: "sample" } };
+  const timeline = mountTimeline(container, model, { onSelect: (range) => calls.push(range) });
+  const [first, last] = container.byClass("gr-timeline-mark");
+  const [viewport] = container.byClass("gr-timeline-scroll");
+  env.doc.rectOf = (node) => node === first ? { left: 0, right: 100 } : node === last
+    ? { left: 100, right: 200 } : { left: 0, right: 200 };
+  const pointer = (kind, clientX, target) => viewport.fire(kind, { pointerId: 7, clientX, target });
+  pointer("pointerdown", 50, first);
+  pointer("pointermove", 58, first);
+  assert.equal(first.getAttribute("data-touched"), null);
+  pointer("pointermove", 150, last);
+  assert.equal(first.getAttribute("data-touched") !== null, false);
+  timeline.update({ ...model, highlights: { ids: ["x:1"], label: "new path" } });
+  assert.equal(last.getAttribute("data-touched") !== null, false);
+  pointer("pointercancel", 150, last);
+  assert.equal(first.getAttribute("data-touched") !== null, false);
+  assert.equal(last.getAttribute("data-touched") !== null, true);
+  assert.match(last.getAttribute("aria-label"), /new path/);
+  first.click();
+  assert.equal(last.getAttribute("data-touched") !== null, false);
+  assert.deepEqual(calls, [{ first: "x:2", last: "x:2" }]);
+});
+
+test("folded highlights are copied and a deferred prepend cannot restore marks for an emitted range", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const calls = [];
+  const model = { entries, range: { first: "x:2", last: "x:1" } };
+  const timeline = mountTimeline(container, model, { onSelect: (range) => calls.push(range) });
+  const highlights = { ids: ["x:2"], label: "original" };
+  timeline.setVisible(false);
+  timeline.update({ ...model, highlights });
+  highlights.ids[0] = "x:1";
+  highlights.label = "changed";
+  timeline.setVisible(true);
+  const [first, last] = container.byClass("gr-timeline-mark");
+  assert.match(first.getAttribute("title"), /original/);
+  assert.equal(last.getAttribute("data-touched"), null);
+
+  const [viewport] = container.byClass("gr-timeline-scroll");
+  env.doc.rectOf = (node) => node === first ? { left: 0, right: 100 } : node === last
+    ? { left: 100, right: 200 } : { left: 0, right: 200 };
+  viewport.fire("pointerdown", { pointerId: 7, clientX: 50, target: first });
+  const earlier = { ...entries[0], id: "earlier" };
+  timeline.update({ ...model, entries: [earlier, ...entries], highlights });
+  viewport.fire("pointerup", { pointerId: 7, clientX: 50, target: first });
+  assert.deepEqual(calls, [{ first: "x:2", last: "x:2" }]);
+  assert.equal(container.byClass("gr-timeline-mark").length, 3);
+  assert.ok(container.byClass("gr-timeline-mark").every((dot) => dot.getAttribute("data-touched") === null));
+});
+
 test("prepending into the host array keeps mark IDs and viewport identity", (t) => {
   const env = fakeDom();
   t.after(env.restore);

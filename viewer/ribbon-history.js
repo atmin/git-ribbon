@@ -68,6 +68,11 @@ function sameRange(a, b) {
   return a?.first === b?.first && a?.last === b?.last;
 }
 
+function copyHighlights(value) {
+  return Array.isArray(value?.ids) && typeof value.label === "string" && value.label
+    ? { ids: new Set(value.ids), label: value.label } : null;
+}
+
 // The host supplies ordered entries and owns the selection.
 export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) {
   const doc = container.ownerDocument;
@@ -260,6 +265,13 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   function choose(start, end) {
     anchor = toIDs(start);
     emitted = toIDs({ first: Math.min(start.first, end.first), last: Math.max(start.last, end.last) });
+    if (onSelect && !sameRange(emitted, model.range)) {
+      if (deferred) deferred[1] = null;
+      if (model.highlights) {
+        model.highlights = null;
+        highlight();
+      }
+    }
     onSelect?.(emitted);
   }
 
@@ -289,6 +301,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
       selectedDates.replaceChildren();
     }
     const focus = indices.get(model.focus);
+    const highlights = preview ? undefined : model.highlights;
     for (const mark of marks) {
       const total = mark.last - mark.first + 1;
       const count = first === undefined || last === undefined ? 0
@@ -306,14 +319,30 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
       } else {
         mark.node.removeAttribute("data-range");
       }
-      if (!mark.bucket) continue;
+      if (mark.dayLabel) continue;
+      let matches = 0;
+      if (highlights && count) {
+        for (let index = Math.max(first, mark.first); index <= Math.min(last, mark.last); index++) {
+          if (highlights.ids.has(model.entries[index].id)) matches++;
+        }
+      }
+      if (matches) mark.node.setAttribute("data-touched", "");
+      else mark.node.removeAttribute("data-touched");
+      if (!mark.bucket) {
+        const description = mark.description + (matches ? ", Touched " + highlights.label : "");
+        mark.node.setAttribute("aria-label", description);
+        mark.node.setAttribute("title", description);
+        continue;
+      }
       const incomplete = mark.first === 0 && model.hasEarlier;
       mark.incomplete.hidden = !incomplete;
-      mark.selectionCount = count + " of " + total + " selected";
+      const touches = highlights && count ? matches + (matches === 1 ? " selected commit touched " : " selected commits touched ")
+        + highlights.label : "";
+      mark.selectionCount = count + " of " + total + " selected" + (touches ? " · " + matches + " touched" : "");
       if (focusedBucket === mark) focusCount.replaceChildren(mark.selectionCount);
       mark.node.style.setProperty("--timeline-fraction", count / total + "turn");
       const description = mark.period + ", " + total + (total === 1 ? " commit" : " commits")
-        + ", " + count + " selected" + (incomplete ? ", History may be incomplete" : "");
+        + ", " + count + " selected" + (incomplete ? ", History may be incomplete" : "") + (touches ? ", " + touches : "");
       mark.node.setAttribute("aria-label", description);
       mark.node.setAttribute("title", description);
     }
@@ -436,11 +465,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
         const { id, label, day, subject } = model.entries[index];
         const node = button(doc, "gr-timeline-mark");
         const description = [label, day, subject, ...(id === label ? [] : [id])].filter(Boolean).join(", ");
-        node.setAttribute("title", description);
-        node.setAttribute("aria-label", description);
         const visual = element(doc, "span", "gr-timeline-dot");
         node.append(visual);
-        addSlot(group, node, { first: index, last: index, node, visual });
+        addSlot(group, node, { first: index, last: index, node, visual, description });
       }
       track.append(group);
     }
@@ -522,14 +549,14 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     updatePager();
   }
 
-  function showGestureAt(x) {
+  function showGestureAt(x, firstPreview = false) {
     const { left, right } = viewport.getBoundingClientRect();
     const point = Math.max(left, Math.min(right - 1, x));
     const mark = slots.find(({ node }) => {
       const rect = node.getBoundingClientRect();
       return point >= rect.left && point < rect.right;
-    });
-    if (!mark || mark === gesture.end) return;
+    }) ?? gesture.end;
+    if (!firstPreview && mark === gesture.end) return;
     gesture.end = mark;
     highlight({ first: Math.min(gesture.start.first, mark.first), last: Math.max(gesture.start.last, mark.last) });
   }
@@ -561,7 +588,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
   }
 
   function applyDeferred() {
-    if (deferred) update(deferred);
+    if (deferred) update(...deferred);
   }
 
   listen(cleanMount, viewport, "pointerdown", (event) => {
@@ -582,8 +609,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     gesture.x = event.clientX;
     if (gesture.start) {
       if (!gesture.dragging && Math.abs(gesture.x - gesture.origin) < 4) return;
+      const firstPreview = !gesture.dragging;
       gesture.dragging = true;
-      showGestureAt(event.clientX);
+      showGestureAt(event.clientX, firstPreview);
       if (frame === undefined) edgeStep();
     } else {
       viewport.scrollLeft = Math.max(0, gesture.scroll + gesture.origin - gesture.x);
@@ -617,10 +645,10 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     }
   });
 
-  function update(next) {
+  function update(next, highlights = copyHighlights(next.highlights)) {
     if (disposed) return;
     if (suspended) {
-      foldedModel = next;
+      foldedModel = [next, highlights];
       return;
     }
     const rebuild = next.entries.length !== model.entries.length || next.entries.some((entry, i) => {
@@ -630,7 +658,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     const added = next.entries.length - model.entries.length;
     if (gesture && added > 0 && next.focus === model.focus && sameRange(next.range, model.range) &&
         model.entries.every((entry, i) => entry.id === next.entries[i + added].id)) {
-      deferred = next;
+      deferred = [next, highlights];
       return;
     }
     deferred = undefined;
@@ -638,17 +666,19 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
     const active = rebuild && activeID();
     const inspection = next.focus !== model.focus;
     const changed = !sameRange(next.range, model.range);
+    const highlightOnly = !rebuild && !changed && !inspection && (highlights || model.highlights)
+      && next.hasEarlier === model.hasEarlier && next.canLoadEarlier === model.canLoadEarlier;
     if (rebuild || changed) cancelGesture();
     if (changed && !sameRange(next.range, emitted)) anchor = undefined;
     const entries = rebuild ? next.entries.map(({ id, day, label, subject }) => ({ id, day, label, subject })) : model.entries;
     model = { entries, range: next.range && { ...next.range }, focus: next.focus,
-      hasEarlier: next.hasEarlier, canLoadEarlier: next.canLoadEarlier };
+      hasEarlier: next.hasEarlier, canLoadEarlier: next.canLoadEarlier, highlights };
     if (rebuild) {
       indices = new Map(entries.map(({ id }, index) => [id, index]));
       render(position, active);
     } else {
       if (!gesture) highlight();
-      updatePager();
+      if (!highlightOnly) updatePager();
     }
     if (inspection && next.focus != null) reveal(slotFor(next.focus));
   }
@@ -670,8 +700,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier } = {}) 
       container.hidden = false;
       suspended = false;
       viewport.scrollLeft = foldedScroll;
-      const needsReveal = foldedModel && !sameRange(foldedModel.range, model.range) && !foldedModel.focus;
-      if (foldedModel) update(foldedModel);
+      const pending = foldedModel?.[0];
+      const needsReveal = pending && !sameRange(pending.range, model.range) && !pending.focus;
+      if (foldedModel) update(...foldedModel);
       foldedModel = undefined;
       if (needsReveal) revealSelection();
       updatePager();
