@@ -110,3 +110,27 @@ test("the list holds its visible row across range changes and reveals inspection
   assert.equal(rows()[20].getAttribute("aria-current"), "true");
   list.dispose();
 });
+
+test("host terms label one list while Git labels and keyboard inspection stay intact", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const versions = env.container();
+  const git = env.container();
+  const inspected = [];
+  const host = mountCommitList(versions, { entries, range }, {
+    terms: { entry: "version", entries: "versions", item: "document", items: "documents" },
+    onInspect: (id) => inspected.push(id),
+  });
+  const defaults = mountCommitList(git, { entries, range });
+  t.after(() => { host.dispose(); defaults.dispose(); });
+  assert.equal(versions.byTag("ul")[0].getAttribute("aria-label"), "Selected versions");
+  assert.equal(git.byTag("ul")[0].getAttribute("aria-label"), "Selected commits");
+
+  const [first, second] = versions.byTag("button");
+  assert.match(first.textContent, /<img src=outside>/);
+  assert.equal(first.byTag("img").length, 0);
+  first.fire("keydown", { key: "ArrowDown" });
+  assert.deepEqual(inspected, [entries[3].id]);
+  assert.equal(second.focused, 1);
+  assert.equal(git.byTag("button")[1].focused, 0);
+});

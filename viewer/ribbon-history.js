@@ -16,6 +16,10 @@ function listen(cleanup, node, type, fn) {
   cleanup.push(() => node.removeEventListener(type, fn));
 }
 
+function capitalize(term) {
+  return term.charAt(0).toUpperCase() + term.slice(1);
+}
+
 const scales = ["Months", "Days", "Commits"];
 const dayMillis = 86400000;
 const monthFormat = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
@@ -74,7 +78,11 @@ function copyHighlights(value) {
 }
 
 // The host supplies ordered entries and owns the selection.
-export function mountTimeline(container, initial, { onSelect, onEarlier, caption } = {}) {
+export function mountTimeline(container, initial, { onSelect, onEarlier, caption, terms } = {}) {
+  const entry = terms?.entry ?? "commit";
+  const entries = terms?.entries ?? "commits";
+  const defaultEntryTerms = entry === "commit" && entries === "commits";
+  const entryName = (count) => count === 1 ? entry : entries;
   const doc = container.ownerDocument;
   const win = doc.defaultView || globalThis;
   const captionHome = caption?.parentElement;
@@ -93,7 +101,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
   focusCount.hidden = true;
   focusCount.setAttribute("aria-hidden", "true");
   viewport.setAttribute("role", "group");
-  viewport.setAttribute("aria-label", "Commit timeline. Drag or Shift-click to extend the selection.");
+  viewport.setAttribute("aria-label", capitalize(entry) + " timeline. Drag or Shift-click to extend the selection.");
   viewport.append(track);
   root.append(controls, focusCount);
   container.replaceChildren(root);
@@ -169,8 +177,9 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
   const zoomOut = control(levels, "−", "Zoom out", () => changeScale(scales[scales.indexOf(scale) - 1]));
   const zoomMenu = element(doc, "select", "gr-timeline-scale");
   zoomMenu.setAttribute("aria-label", "Timeline zoom");
+  if (!defaultEntryTerms) zoomMenu.setAttribute("data-host-terms", "");
   for (const level of scales) {
-    const option = element(doc, "option", "", level);
+    const option = element(doc, "option", "", level === "Commits" ? capitalize(entries) : level);
     option.value = level;
     zoomMenu.append(option);
   }
@@ -344,12 +353,12 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
       }
       const incomplete = mark.first === 0 && model.hasEarlier;
       mark.incomplete.hidden = !incomplete;
-      const touches = highlights && count ? matches + (matches === 1 ? " selected commit touched " : " selected commits touched ")
-        + highlights.label : "";
-      mark.selectionCount = count + " of " + total + " selected" + (touches ? " · " + matches + " touched" : "");
+      const touches = highlights && count ? matches + " selected " + entryName(matches) + " touched " + highlights.label : "";
+      const noun = defaultEntryTerms ? "" : " " + entryName(total);
+      mark.selectionCount = count + " of " + total + noun + " selected" + (touches ? " · " + matches + " touched" : "");
       if (focusedBucket === mark) focusCount.replaceChildren(mark.selectionCount);
       mark.node.style.setProperty("--timeline-fraction", count / total + "turn");
-      const description = mark.period + ", " + total + (total === 1 ? " commit" : " commits")
+      const description = mark.period + ", " + total + " " + entryName(total)
         + ", " + count + " selected" + (incomplete ? ", History may be incomplete" : "") + (touches ? ", " + touches : "");
       mark.node.setAttribute("aria-label", description);
       mark.node.setAttribute("title", description);
@@ -464,7 +473,8 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
       shaded = !shaded;
       const size = run.last - run.first + 1;
       const label = button(doc, "gr-timeline-day", tickLabel(run.period, scale, size));
-      label.setAttribute("aria-label", "Select " + size + " on " + run.period);
+      const noun = defaultEntryTerms ? "" : " " + entryName(size);
+      label.setAttribute("aria-label", "Select " + size + noun + " on " + run.period);
       const caption = element(doc, "div", "gr-timeline-caption");
       caption.append(label);
       group.append(caption);
@@ -734,12 +744,12 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
 }
 
 // The list inspects one entry without changing the host's range.
-export function mountCommitList(container, initial, { onInspect, onVisible } = {}) {
+export function mountCommitList(container, initial, { onInspect, onVisible, terms } = {}) {
   const doc = container.ownerDocument;
   const win = doc.defaultView || globalThis;
   const root = element(doc, "div", "gr-commit-list");
   const list = element(doc, "ul", "gr-commit-rows");
-  list.setAttribute("aria-label", "Selected commits");
+  list.setAttribute("aria-label", "Selected " + (terms?.entries ?? "commits"));
   root.append(list);
   container.replaceChildren(root);
 

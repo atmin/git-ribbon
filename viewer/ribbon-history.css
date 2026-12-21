@@ -152,6 +152,12 @@
   cursor: pointer;
 }
 
+.gr-timeline .gr-timeline-scale[data-host-terms] {
+  inline-size: auto;
+  min-inline-size: 85px;
+  max-inline-size: max(85px, 42cqi);
+}
+
 .gr-timeline .gr-timeline-pager > button:enabled:hover,
 .gr-timeline .gr-timeline-levels button:enabled:hover,
 .gr-timeline .gr-timeline-locate:hover {

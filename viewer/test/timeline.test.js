@@ -635,3 +635,51 @@ test("a prepend waits for a drag to finish and retains the selected marks", (t) 
   assert.equal(marks().length, 3);
   assert.deepEqual(marks().map(mark => mark.getAttribute("aria-pressed")), ["false", "true", "true"]);
 });
+
+test("host terms label the timeline and buckets without changing zoom values", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const versions = env.container();
+  const git = env.container();
+  const items = [...entries, { id: "third", day: "2026-03-01", label: "Third", subject: "March change" }];
+  const model = {
+    entries: items, range: { first: entries[0].id, last: "third" },
+    highlights: { ids: [entries[0].id, "third"], label: "<document>" },
+  };
+  const host = mountTimeline(versions, model, {
+    terms: { entry: "version", entries: "versions", item: "document", items: "documents" },
+  });
+  const defaults = mountTimeline(git, model);
+  t.after(() => { host.dispose(); defaults.dispose(); });
+
+  const select = versions.byTag("select")[0];
+  assert.deepEqual(select.children.map((option) => option.textContent), ["Months", "Days", "Versions"]);
+  assert.equal(select.value, "Commits");
+  assert.match(versions.byClass("gr-timeline-scroll")[0].getAttribute("aria-label"), /^Version timeline/);
+  assert.match(git.byClass("gr-timeline-scroll")[0].getAttribute("aria-label"), /^Commit timeline/);
+  assert.equal(versions.byClass("gr-timeline-day")[0].getAttribute("aria-label"), "Select 2 versions on 2026-02-01");
+  const mark = versions.byClass("gr-timeline-mark")[0];
+  assert.match(mark.getAttribute("aria-label"), /<img src=bad>.*Touched <document>/);
+  assert.equal(versions.byTag("img").length, 0);
+
+  const zoomIn = versions.byClass("gr-timeline-levels")[0].byTag("button")[1];
+  setZoom(versions, "Days");
+  const [first, second] = versions.byClass("gr-timeline-bucket");
+  assert.equal(first.getAttribute("aria-label"), "2026-02-01, 2 versions, 2 selected, 1 selected version touched <document>");
+  assert.equal(second.getAttribute("aria-label"), "2026-03-01, 1 version, 1 selected, 1 selected version touched <document>");
+  first.fire("focus");
+  assert.equal(versions.byClass("gr-timeline-focus-count")[0].textContent, "2 of 2 versions selected · 1 touched");
+  setZoom(versions, "Months");
+  assert.match(versions.byClass("gr-timeline-bucket")[0].getAttribute("aria-label"), /2026-02, 2 versions/);
+  zoomIn.click();
+  env.doc.activeElement = zoomIn;
+  zoomIn.click();
+  assert.equal(select.focused, 1);
+  assert.equal(select.value, "Commits");
+
+  setZoom(git, "Days");
+  assert.match(git.byClass("gr-timeline-bucket")[0].getAttribute("aria-label"), /2 commits, 2 selected, 1 selected commit touched/);
+  assert.equal(git.byTag("select")[0].children.at(-1).textContent, "Commits");
+  assert.equal(select.getAttribute("data-host-terms"), "");
+  assert.equal(git.byTag("select")[0].getAttribute("data-host-terms"), null);
+});
