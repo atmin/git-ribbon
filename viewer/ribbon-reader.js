@@ -14,7 +14,8 @@ async function untilAborted(signal, read) {
 async function resolveText(info, signal, readText, prepareText) {
   const input = await untilAborted(signal, () => readText(info.id, signal));
   if (signal.aborted) return;
-  if (input?.reason !== undefined) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new TypeError("expected a comparison record");
+  if (input.reason !== undefined) {
     if (typeof input.reason !== "string" || !input.reason.trim() ||
         ["oldName", "newName", "oldText", "newText", "original", "edits", "excerpts"].some(key => input[key] !== undefined)) {
       throw new TypeError("expected an unavailable body with a reason");
@@ -116,7 +117,7 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
     } catch (error) {
       if (task.signal.aborted) return null;
       clear();
-      const noGzip = error?.gzipUnavailable;
+      const noGzip = !resolveRecord && error?.gzipUnavailable && typeof error.message === "string";
       const detail = fetchRecord && (error?.code === "file-unavailable" ? `The ${item} is unavailable in the refreshed comparison.`
         : error?.code === "stale" ? `This comparison expired. Retry the ${item}.` : "");
       message(noGzip ? error.message : detail || `The ${info.kind === "image" ? "preview" : "comparison"} for this ${item} is missing or damaged.`, "alert", ...known);
@@ -212,6 +213,54 @@ function readerElement(doc, tag, name, text) {
   node.setAttribute("class", "ribbon-" + name);
   if (text) node.append(text);
   return node;
+}
+
+function comparisonCounts(counts) {
+  if (counts === undefined) return;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts) ||
+      ![counts.additions, counts.removals].every(value => Number.isSafeInteger(value) && value >= 0)) {
+    throw new TypeError("expected nonnegative addition and removal counts");
+  }
+  return { additions: counts.additions, removals: counts.removals };
+}
+
+// Copy only the display fields supported by a public comparison source.
+export function comparisonIndex(source) {
+  if (!Array.isArray(source?.items) || typeof source.read !== "function") {
+    throw new TypeError("expected comparison items and a read callback");
+  }
+  if (source.notice !== undefined && typeof source.notice !== "string") throw new TypeError("expected a plain notice");
+  const seen = new Set();
+  const files = Array.from(source.items, (item, ordinal) => {
+    if (typeof item?.id !== "string" || !item.id || seen.has(item.id)) throw new TypeError("expected a unique item ID");
+    if (typeof item.path !== "string" || !item.path) throw new TypeError("expected an item path");
+    const { id, path, previousPath, status, note, counts, reason } = item;
+    if ([previousPath, status, note, reason].some(value => value !== undefined && typeof value !== "string")) {
+      throw new TypeError("expected plain item labels and reason");
+    }
+    seen.add(id);
+    return {
+      id, path, previousPath, statusText: status, note, ordinal,
+      counts: comparisonCounts(counts), reason, kind: reason?.trim() ? "summary" : "full",
+    };
+  });
+  return { files, counts: comparisonCounts(source.counts), notice: source.notice };
+}
+
+// Close over the selected source's IDs and accept only serializable reading state.
+export function restoreComparisonPosition(position, files) {
+  if (!position || !files.some(file => file.id === position.id)) return;
+  const { id, view, rendered, change, offset, anchor } = position;
+  const validAnchor = (anchor?.side === "old" || anchor?.side === "new") &&
+    Number.isSafeInteger(anchor.line) && anchor.line > 0 && Number.isFinite(anchor.offset);
+  return {
+    id,
+    view: view === "split" || view === "unified" ? view : undefined,
+    rendered: typeof rendered === "boolean" ? rendered : undefined,
+    change: Number.isSafeInteger(change) && change >= -1 ? change : -1,
+    offset: Number.isFinite(offset) && offset >= 0 ? offset : undefined,
+    anchor: validAnchor ? { side: anchor.side, line: anchor.line, offset: anchor.offset } : undefined,
+  };
 }
 
 // Internal shared file tree and comparison reader. The host supplies its file index and record source.
@@ -628,6 +677,7 @@ export function mountFiles(root, {
   let request = 0;
   let ready;
   let activeRead;
+  let activeWait;
   let afterRead = null;
   let pendingJump;
   let jumpScroll;
@@ -943,6 +993,7 @@ export function mountFiles(root, {
       // Keep the current header until a sliver of the previous file is visible.
       const index = fileAt(inset + 0.5);
       if (index > selected || index < selected && sectionTop(selected) > inset + 2) follow(index);
+      if (disposed) return;
     }
     if (!locked()) lastScroll = scrollPosition();
     const { first, last } = trimWindow();
@@ -1016,6 +1067,15 @@ export function mountFiles(root, {
     scrollBy(top - inset + Math.min(offset, Math.max(0, height - 2)));
   }
 
+  function restoreOffset(offset) {
+    if (!Number.isFinite(offset)) return;
+    if (browsing) restoreSectionOffset(offset);
+    else scrollBy(offset - scrollPosition());
+    rememberChange();
+    lastScroll = scrollPosition();
+    schedule();
+  }
+
   function setTreeOpen(open) {
     treeOpen = open;
     filesButton.setAttribute("aria-expanded", String(treeOpen));
@@ -1071,13 +1131,18 @@ export function mountFiles(root, {
   }
 
   function cancelJump() {
-    pendingJump?.abort();
-    pendingJump = undefined;
+    if (pendingJump) {
+      pendingJump.abort();
+      pendingJump = undefined;
+      ready = activeRead;
+    }
     probing = undefined;
   }
 
   // Scroll and controls inside a neighbor can make it current without any jump.
   function follow(index, target = null, resolveRecord) {
+    activeWait?.abort();
+    activeWait = directRecord ? new AbortController() : null;
     cancelJump();
     cancelReflow();
     const info = files[index];
@@ -1124,7 +1189,9 @@ export function mountFiles(root, {
     const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : info.changes ? 0 : -1;
     if (!target && handle?.active < 0) handle.activate(current);
     else showChange(target?.change >= 0 ? target.change : current);
-    ready = activeRead = entry.ready.then((viewer) => {
+    // A previous item can stay in the nearby window after its active wait ends.
+    const loaded = activeWait ? untilAborted(activeWait.signal, () => entry.ready) : entry.ready;
+    ready = activeRead = loaded.then((viewer) => {
       if (id !== request) return null;
       handle = entry.text;
       const complete = afterRead;
@@ -1133,16 +1200,17 @@ export function mountFiles(root, {
       destination = null;
       if (handle) {
         if (target) {
-          const change = target.lastChange ? handle.changes - 1 : active;
+          const change = target.lastChange ? handle.changes - 1 : Math.min(active, handle.changes - 1);
           handle.goTo(change);
           // At the start of the file the center can fall in the trailing
           // context. Keep that fold closed while the first line is visible.
           const { anchor } = target;
           const keepStart = target.atFirst && anchor && handle.lineAt(anchor.side, 1) && !handle.lineAt(anchor.side, anchor.line);
-          if (anchor && !keepStart) handle.restore(anchor);
+          const restored = anchor && !keepStart && handle.restore(anchor);
           // The leading fold sits above the Split body that goTo centers.
           const leading = !target.anchor && !active && handle.folds.some((f) => f.key === "start" && !f.expanded);
           pin(target.start || leading || keepStart);
+          if (!restored && !keepStart) restoreOffset(target.offset);
         } else if (handle.active < 0) handle.activate(active);
       } else {
         if (!viewer) {
@@ -1150,12 +1218,7 @@ export function mountFiles(root, {
           showChange(-1);
         }
         if (target?.imageView) viewer?.setView?.(target.imageView);
-        if (target?.offset && !entry.failed) {
-          if (browsing) restoreSectionOffset(target.offset);
-          else scrollBy(target.offset - scrollPosition());
-          lastScroll = scrollPosition();
-          schedule();
-        }
+        if (!entry.failed) restoreOffset(target?.offset);
       }
       complete?.(viewer);
       onFileChange?.(info, entry.failed ? "error" : "ready");
@@ -1311,7 +1374,7 @@ export function mountFiles(root, {
     listen(node, "click", (event) => {
       cancelJump();
       fn();
-      if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
+      if (!disposed && event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
     });
   }
   annotation = attachReview?.({
@@ -1402,7 +1465,7 @@ export function mountFiles(root, {
   // Keep the focus a slider received directly or from a button being disabled.
   function focusAfterImageClick(event) {
     if (event.target.type === "range" || doc.activeElement?.type === "range") return;
-    if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
+    if (!disposed && event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
   }
   if (!mergedHeader) listen(slot, "click", focusAfterImageClick);
   click(previousFile, () => selectFile(selected - 1, true));
@@ -1451,6 +1514,7 @@ export function mountFiles(root, {
       if (disposed) return;
       request++;
       disposed = true;
+      activeWait?.abort();
       cancelJump();
       viewportObserver.disconnect();
       annotation?.dispose();

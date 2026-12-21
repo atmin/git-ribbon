@@ -289,7 +289,7 @@ function preparedOps(c) {
   const ops = [];
   const newLines = [];
   let at = 0;
-  c.edits.forEach((edit, i) => {
+  for (const [i, edit] of c.edits.entries()) {
     if (!Array.isArray(edit) || edit.length !== 3) throw new TypeError(`edit ${i} must be [keep, remove, inserted]`);
     const [keep, remove, inserted] = edit;
     if (typeof keep !== "number" || typeof remove !== "number") throw new TypeError(`edit ${i} counts must be numbers`);
@@ -308,7 +308,7 @@ function preparedOps(c) {
       newLines.push(text);
     }
     at += keep + remove;
-  });
+  }
   for (const text of oldLines.slice(at)) {
     ops.push({ kind: " ", text });
     newLines.push(text);
