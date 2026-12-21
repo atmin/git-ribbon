@@ -18,22 +18,8 @@ const backPage = { tip: "c4", entries: [{ id: "c1", unix: initial[0].unix - 8640
 function setup(t, overrides = {}) {
   const env = fakeDom();
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
-  const ids = [
-    "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "history-files-panel", "commits-divider", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
-    "toggle-timeline", "previous-commit", "next-commit", "scope-position", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
-    "details-copy", "details-copy-id", "details-locate", "touch-caption", "touch-path", "touch-count", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
-    "diff-scroll", "diff", "retry-file",
-  ];
-  const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
-  ui["history-files-panel"].setAttribute("class", "ribbon-tree");
-  ui.layout.append(ui["history-files-panel"]);
-  Object.assign(ui["diff-scroll"], { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
-  ui["diff-scroll"].append(ui.diff);
-  ui["scope-details"].append(ui["details-text"], ui["details-status"], ui["details-close"]);
-  ui["scope-details"].hidden = true;
-  ui["touch-caption"].append(ui["touch-path"], ui["touch-count"]);
-  ui["touch-caption"].hidden = true;
-  env.doc.getElementById = (id) => ui[id];
+  const container = env.container(overrides.compact ? 390 : 1100);
+  env.doc.getElementById = (id) => id === "history-app" ? container : null;
   const calls = [];
   let selectRange, visible;
   const request = async (route, args, signal) => {
@@ -58,6 +44,17 @@ function setup(t, overrides = {}) {
       return mountCommitList(container, model, options);
     },
   });
+  const ui = {};
+  function visit(node) {
+    const key = node.getAttribute?.("data-part");
+    if (key) {
+      ui[key] = node;
+      node.clientWidth = 600;
+    }
+    for (const child of node.children ?? []) visit(child);
+  }
+  visit(container);
+  Object.assign(ui["diff-scroll"], { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
   t.after(() => { page.dispose(); env.restore(); });
   return { ui, env, page, calls, select: (range) => selectRange(range), visible: (ids) => visible(ids) };
 }
@@ -110,7 +107,7 @@ test("the title and selectable details remain available with the timeline folded
   await until(() => selection.range?.node.textContent === "c4");
   ui["details-copy"].click();
   await until(() => selection.range?.node === ui["details-text"]);
-  const escape = env.doc.fire("keydown", { key: "Escape" });
+  const escape = ui["history-app"].fire("keydown", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
   assert.equal(ui["scope-details"].hidden, true);
   assert.equal(ui["scope-details-toggle"].focused, 1);
@@ -168,7 +165,7 @@ test("details handle hover, failed requests, empty messages and disposal", async
   title.fire("pointerleave", { relatedTarget: details });
   details.fire("pointerenter");
   assert.equal(details.hidden, false);
-  env.doc.fire("pointerdown", { target: ui["diff-scroll"] });
+  ui["history-app"].fire("pointerdown", { target: ui["diff-scroll"] });
   assert.equal(details.hidden, true);
 
   response = () => ({ id: "c4", message: "\n" });
@@ -969,7 +966,7 @@ test("the caption keeps counts, full paths and failures in the existing timeline
   assert.equal(caption.byTag("em").length, 0);
   caption.fire("click", { pointerType: "touch", detail: 1 });
   assert.equal(caption.getAttribute("aria-expanded"), "true");
-  env.doc.fire("keydown", { key: "Escape", target: caption });
+  ui["history-app"].fire("keydown", { key: "Escape", target: caption });
   assert.equal(caption.getAttribute("aria-expanded"), "false");
 
   ui.diff.byClass("ribbon-leaf")[2].click();

@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createComparisonLoader, createHistoryLoader, createHistoryScope, readHistory } from "../../internal/report/history-load.js";
+import { createHistoryLoader, createHistoryScope, readHistory } from "../../internal/report/history-load.js";
 import { decodeIndex, inflateRecord } from "../../internal/report/page.js";
 import { reportImages } from "../../internal/report/images.js";
 import { mount } from "../viewer.js";
+import { createComparisonLoader } from "../ribbon-inspector.js";
 import { fakeDom } from "./fake-dom.js";
 
 const packed = JSON.parse(readFileSync(new URL("./packed.json", import.meta.url), "utf8"));
@@ -291,6 +292,7 @@ test("empty, damaged and unavailable comparisons stay recoverable", async (t) =>
   calls[4].reject(failure("parent"));
   await unavailable;
   assert.equal(states.at(-1).code, "parent");
+  assert.equal(states.at(-1).canRetry, false);
 });
 
 test("eviction refreshes once and rematches the file across changed ordinals", async (t) => {
@@ -537,18 +539,18 @@ test("a synchronous adapter failure produces an error state and can be retried",
   const phases = [];
   let found = false;
   const loader = createComparisonLoader(panel, {
-    onChange: state => phases.push(state.phase),
+    onChange: state => phases.push([state.phase, state.canRetry]),
     openScope() {
-      if (!found) { found = true; throw Error("Source unavailable"); }
+      if (!found) { found = true; throw Object.assign(Error("Source unavailable"), { code: "parent" }); }
       return { index: async () => ({ files: [] }), dispose() {} };
     },
   });
   t.after(loader.dispose);
   await loader.loadScope(query("test"));
-  assert.deepEqual(phases, ["loading-index", "error"]);
+  assert.deepEqual(phases, [["loading-index", false], ["error", true]]);
   assert.match(panel.textContent, /Source unavailable/);
   await loader.retry();
-  assert.equal(phases.at(-1), "empty");
+  assert.deepEqual(phases.at(-1), ["empty", false]);
 });
 
 test("disposal from a synchronous reader notification releases the returned reader", async (t) => {
@@ -571,4 +573,27 @@ test("disposal from a synchronous reader notification releases the returned read
   assert.equal(released, 1);
   assert.equal(closed, 1);
   assert.equal(panel.children.length, 0);
+});
+
+test("the shared loader carries an item by ID when a different item reuses its path", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const panel = env.container();
+  const old = [{ id: "doc", path: "guide.md" }];
+  const moved = [{ id: "replacement", path: "guide.md" }, { id: "doc", path: "manual.md" }];
+  const handles = [];
+  const loader = createComparisonLoader(panel, {
+    itemID: file => file.id,
+    openScope(query) { return { index: async () => ({ files: query.focus ? moved : old }), dispose() {} }; },
+    openReader(_, index, options) {
+      const current = options.initialPosition?.id ?? index.files[0].id;
+      handles.push(current);
+      return { ready: Promise.resolve(), position: () => ({ id: current }), dispose() {} };
+    },
+  });
+  t.after(loader.dispose);
+  const combined = { key: "library", range: { first: "a", last: "b" }, focus: null };
+  await loader.loadScope(combined);
+  await loader.loadScope({ ...combined, focus: "b" });
+  assert.deepEqual(handles, ["doc", "doc"]);
 });

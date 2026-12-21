@@ -1,3 +1,4 @@
+import { createComparisonLoader } from "../../viewer/ribbon-inspector.js";
 import { decodeIndex, fileIdentity, gitReaderFile, inflateRecord, reportBinary } from "./page.js";
 import { mountFiles } from "../../viewer/ribbon-reader.js";
 import { reportPrism } from "./prism.js";
@@ -127,7 +128,10 @@ export function createHistoryScope({ first, last }, request = readHistory) {
       } catch (error) {
         if (signal.aborted || current !== snapshot) return;
         limited = error?.code === "touch-limit";
-        notify({ phase: "unavailable", code: error?.code });
+        notify({
+          phase: "unavailable", code: error?.code, terminal: limited,
+          notice: limited ? "Too many changes to highlight. Select a smaller range." : undefined,
+        });
       }
     }
 
@@ -268,6 +272,8 @@ export function createGitHistoryData(doc, request = readHistory) {
   const seenIDs = new Set();
 
   return {
+    title: "Repository history",
+    pageFailure: "Could not load the repository history.",
     id: fileIdentity,
     path: comparisonPath,
     createLoader(container, options) {
@@ -331,6 +337,7 @@ export function createHistoryLoader(container, {
     ...layout,
     itemID: fileIdentity,
     itemPath: comparisonPath,
+    retryable: (error) => error?.code !== "parent",
     openScope({ range, focus }) {
       return createHistoryScope(focus === null ? range : { first: focus, last: focus }, request);
     },
@@ -345,142 +352,4 @@ export function createHistoryLoader(container, {
       });
     },
   });
-}
-
-// Keep comparison lifetime and reading positions independent of the source.
-export function createComparisonLoader(container, {
-  openScope, openReader, itemID, itemPath, scroller, onChange, onClosePanel, onLayout, treePanel, onHideDivider,
-}) {
-  const positions = new Map();
-  const treePreference = { width: 225, fitting: false };
-  let scope;
-  let scopeKey;
-  let comparison;
-  let index;
-  let reader;
-  let panel;
-  let activePath;
-  const treeHome = treePanel?.parentElement;
-  let disposed = false;
-
-  function notify(phase, file, error) {
-    onChange?.({ phase, code: error?.code, files: index?.files ?? [], counts: index?.counts, file });
-  }
-
-  function note(message, role = "status") {
-    const node = container.ownerDocument.createElement("p");
-    node.setAttribute("role", role);
-    node.append(message);
-    container.replaceChildren(node);
-  }
-
-  function release() {
-    if (reader) {
-      const position = reader.position();
-      positions.set(scopeKey, position);
-      const file = index.files.find((candidate) => itemID(candidate) === position.id);
-      activePath = file && itemPath(file);
-      reader.dispose();
-    }
-    reader = undefined;
-    const former = comparison;
-    comparison = undefined;
-    former?.task?.dispose();
-    if (treePanel && treeHome && treePanel.parentElement !== treeHome) {
-      treePanel.remove();
-      treeHome.append(treePanel);
-      treePanel.hidden = panel !== "files";
-    }
-    onLayout?.({ height: 0 });
-    if (scroller) scroller.scrollTop = 0;
-  }
-
-  async function loadScope(next) {
-    if (disposed) return;
-    release();
-    if (scope?.key !== next.key) {
-      positions.clear();
-      activePath = undefined;
-    }
-    scope = { key: next.key, range: { ...next.range }, focus: next.focus ?? null };
-    scopeKey = JSON.stringify([scope.key, scope.range.first, scope.range.last, scope.focus]);
-    const generation = { task: null };
-    comparison = generation;
-    const current = () => !disposed && comparison === generation;
-    index = undefined;
-    note("Loading comparison…");
-    notify("loading-index");
-    if (!current()) return;
-    try {
-      const task = openScope(scope);
-      if (!current()) {
-        task.dispose();
-        return;
-      }
-      generation.task = task;
-      const loaded = await task.index();
-      if (!current()) return;
-      index = loaded;
-      if (!index.files.length) {
-        note("No changes in this comparison.");
-        notify("empty");
-        return;
-      }
-      const matches = activePath === undefined ? [] : index.files.filter((file) => itemPath(file) === activePath);
-      const initialPosition = positions.get(scopeKey) ?? (matches.length === 1 ? { id: itemID(matches[0]) } : undefined);
-      // Publish synchronous mount notifications only after the handle is owned.
-      const notifications = [];
-      let mounting = true;
-      const mounted = openReader(container, index, {
-        scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
-        onLayout, treePanel, treePreference, onHideDivider, initialPosition,
-        onFileChange(file, phase) {
-          if (mounting) notifications.push({ file, phase });
-          else if (current()) notify(phase, file);
-        },
-      }, task);
-      if (!current()) {
-        mounted.dispose();
-        return;
-      }
-      reader = mounted;
-      mounting = false;
-      for (const { file, phase } of notifications) {
-        if (!current()) return;
-        notify(phase, file);
-      }
-      if (current()) return await mounted.ready;
-    } catch (error) {
-      if (!current()) return;
-      note(typeof error?.message === "string" && error.message || "Could not load this comparison.", "alert");
-      notify("error", undefined, error);
-    }
-  }
-
-  return {
-    loadScope,
-    watchTouches(file, range, notify, snapshot) {
-      return comparison?.task?.watchTouches?.(file, range, notify, snapshot);
-    },
-    selectFile(ordinal) {
-      const file = index?.files[ordinal];
-      if (file) return reader?.select(itemID(file));
-    },
-    showPanel(next, applyLayout) {
-      panel = next;
-      if (reader) reader.showPanel(panel, applyLayout);
-      else applyLayout?.();
-    },
-    retry() {
-      if (reader) return reader.retry();
-      if (scope) return loadScope(scope);
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      release();
-      container.replaceChildren();
-      positions.clear();
-    },
-  };
 }

@@ -20,6 +20,7 @@ func TestHistoryAssets(t *testing.T) {
 		"internal/report/history.js", "internal/report/history.css", "internal/report/history-load.js",
 		"internal/report/page.js", "internal/report/page.css", "internal/report/prism.js",
 		"viewer/ribbon-markdown.js", "viewer/ribbon-reader.js", "viewer/ribbon-reader.css",
+		"viewer/ribbon-inspector.js", "viewer/ribbon-inspector.css",
 		"internal/report/images.js", "internal/report/gif.js",
 	} {
 		if len(assets[name]) == 0 {
@@ -65,17 +66,24 @@ func TestHistoryAssets(t *testing.T) {
 	if strings.Contains(entry, "request(") || strings.Contains(entry, "navigator.clipboard") {
 		t.Error("history interaction reads private data through the Git adapter")
 	}
+	inspector := string(assets["viewer/ribbon-inspector.js"])
+	if !strings.Contains(entry, "mountHistoryInspector(container,") || !strings.Contains(inspector, "createComparisonLoader(") ||
+		strings.Contains(inspector, "getElementById") || strings.Contains(inspector, "innerHTML") {
+		t.Error("history must construct the shared inspector with local references")
+	}
 	loader := string(assets["internal/report/history-load.js"])
 	if !strings.Contains(loader, "mountFiles(node,") || !strings.Contains(loader, "fetchRecord: task.record") {
 		t.Error("history does not mount the shared Files reader with on-demand records")
 	}
 	html := string(assets[""])
-	if !regexp.MustCompile(`id="commits-divider"[^>]+data-resize-panel`).MatchString(html) ||
+	if !strings.Contains(inspector, `id: "commits-divider", "data-resize-panel": true`) ||
 		!bytes.Contains(assets["viewer/ribbon-reader.css"], []byte(`.ribbon-divider:where([data-resize-panel]) {`)) {
 		t.Error("the Commits divider must opt in to the shared grip styles")
 	}
-	if strings.Count(html, `href="viewer/ribbon-reader.css"`) != 1 {
-		t.Error("history must link the shared reader styles exactly once")
+	for _, name := range []string{"ribbon-reader.css", "ribbon-inspector.css"} {
+		if strings.Count(html, `href="viewer/`+name+`"`) != 1 {
+			t.Errorf("history must link %s exactly once", name)
+		}
 	}
 	theme, err := viewer.Assets.ReadFile("ribbon-theme.css")
 	if err != nil {

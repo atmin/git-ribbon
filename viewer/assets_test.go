@@ -19,7 +19,7 @@ func TestAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"ribbon-comparison.js", "ribbon-history.css", "ribbon-history.js", "ribbon-markdown.js", "ribbon-reader.css", "ribbon-reader.js", "ribbon-theme.css", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"ribbon-comparison.js", "ribbon-history.css", "ribbon-history.js", "ribbon-inspector.css", "ribbon-inspector.js", "ribbon-markdown.js", "ribbon-reader.css", "ribbon-reader.js", "ribbon-theme.css", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("assets = %v, want %v", names, want)
 	}
 	for _, name := range []string{"ribbon-reader.js", "ribbon-markdown.js"} {
@@ -84,6 +84,7 @@ func TestStyles(t *testing.T) {
 	t.Run("history", testHistoryStyles)
 	t.Run("theme", testThemeStyles)
 	t.Run("reader", testReaderStyles)
+	t.Run("inspector", testInspectorStyles)
 	data, err := Assets.ReadFile("viewer.css")
 	if err != nil {
 		t.Fatal(err)
@@ -330,6 +331,38 @@ func testReaderStyles(t *testing.T) {
 				!strings.HasPrefix(selector, ".ribbon-divider:where([data-resize-panel])") &&
 				!strings.HasPrefix(selector, ".ribbon-comparison-mount") {
 				t.Errorf("reader selector %q is not scoped to its mount", selector)
+			}
+		}
+	}
+}
+
+func testInspectorStyles(t *testing.T) {
+	data, err := Assets.ReadFile("ribbon-inspector.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet := string(data)
+	if !strings.Contains(sheet, "(max-width: 700px)") || !strings.Contains(sheet, "(width > 700px)") {
+		t.Error("inspector stack and wide layout must cover fractional widths")
+	}
+	if !strings.Contains(sheet, "grid-template-rows: auto auto minmax(0, 1fr)") ||
+		!strings.Contains(sheet, ".history-tabs .history-button { min-width: 0; }") {
+		t.Error("bounded inspectors must let their comparison and tab labels shrink")
+	}
+	for _, bad := range []string{"@import", "url(", "@font-face", "\r", ".history-browser"} {
+		if strings.Contains(sheet, bad) {
+			t.Errorf("inspector styles contain %q", bad)
+		}
+	}
+	selectors := regexp.MustCompile(`:is\([^()]*\)`).ReplaceAllString(sheet, "")
+	for _, rule := range regexp.MustCompile(`([^{}]+)\{`).FindAllStringSubmatch(selectors, -1) {
+		head := strings.TrimSpace(rule[1])
+		if strings.HasPrefix(head, "@container ") {
+			continue
+		}
+		for _, selector := range strings.Split(head, ",") {
+			if !strings.HasPrefix(strings.TrimSpace(selector), ".gr-inspector") {
+				t.Errorf("inspector selector %q is not scoped to its mount", selector)
 			}
 		}
 	}

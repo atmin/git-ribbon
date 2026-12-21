@@ -6,79 +6,15 @@
   <title>Repository history · Git Ribbon</title>
   <link rel="stylesheet" href="viewer/ribbon-theme.css">
   <link rel="stylesheet" href="viewer/viewer.css">
-  <link rel="stylesheet" href="viewer/ribbon-history.css">
   <link rel="stylesheet" href="viewer/ribbon-reader.css">
+  <link rel="stylesheet" href="viewer/ribbon-history.css">
+  <link rel="stylesheet" href="viewer/ribbon-inspector.css">
   <link rel="stylesheet" href="internal/report/page.css">
   <link rel="stylesheet" href="internal/report/history.css">
   <script type="module" src="internal/report/history.js"></script>
 </head>
-<body class="history-browser">
-<main id="history-app" class="history-app">
-  <header class="history-header">
-    <button id="toggle-timeline" type="button" class="history-button" aria-expanded="true" aria-controls="timeline">Timeline</button>
-    <div class="history-steppers" role="group" aria-label="Commit navigation">
-      <button id="previous-commit" type="button" class="history-button" aria-label="Previous commit" title="Previous commit" disabled>‹</button>
-      <button id="next-commit" type="button" class="history-button" aria-label="Next commit" title="Next commit" disabled>›</button>
-    </div>
-    <button id="scope-details-toggle" type="button" class="history-title" aria-haspopup="dialog" aria-controls="scope-details" aria-expanded="false" disabled>
-      <span id="scope-title" aria-live="polite">Loading history…</span>
-    </button>
-    <span id="scope-position" class="history-position" hidden></span>
-    <button id="all-commits" type="button" class="history-button" hidden>All commits</button>
-    <span id="net-counts"></span>
-    <button id="retry-file" type="button" class="history-button" hidden>Retry comparison</button>
-    <section id="scope-details" class="history-details" role="dialog" aria-label="Comparison details" hidden>
-      <button id="details-close" type="button" class="history-button" aria-label="Close comparison details">×</button>
-      <pre id="details-text"></pre>
-      <div class="history-controls">
-        <button id="details-copy-id" type="button" class="history-button" hidden>Copy ID</button>
-        <button id="details-copy" type="button" class="history-button" hidden>Copy details</button>
-        <button id="details-locate" type="button" class="history-button">Show selection</button>
-        <span id="details-status" role="status"></span>
-      </div>
-    </section>
-  </header>
-  <section class="history-track" aria-label="Select commits">
-    <div id="history-feedback" class="history-feedback" hidden>
-      <span id="history-notice" role="status"></span>
-      <button id="retry-history" type="button" class="history-button" hidden>Retry loading commits</button>
-    </div>
-    <div id="timeline"></div>
-    <button id="touch-caption" type="button" class="history-touch-caption" aria-expanded="false" hidden>
-      <span id="touch-path"></span><span id="touch-count"></span>
-    </button>
-  </section>
-  <div class="history-layout" id="layout">
-    <div class="history-nav">
-      <button id="toggle-sidebar" type="button" class="history-button" aria-label="Toggle sidebar" aria-controls="sidebar-tabs">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg>
-      </button>
-      <div id="sidebar-tabs" class="history-tabs" role="tablist" aria-label="History sidebar" hidden>
-        <button id="show-commits" type="button" class="history-button" role="tab" aria-controls="sidebar">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h5m6 0h5"/><circle cx="10" cy="10" r="3"/></svg>
-          <span class="history-tab-label">Commits</span><span id="commits-count" class="history-tab-count"></span>
-        </button>
-        <button id="show-files" type="button" class="history-button" role="tab" aria-controls="history-files-panel">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 3h7l3 3v9h-3M5 6h7l3 3v8H5z"/></svg>
-          <span class="history-tab-label">Files</span><span id="files-count" class="history-tab-count"></span>
-        </button>
-      </div>
-    </div>
-    <nav id="history-files-panel" class="ribbon-tree" role="tabpanel" aria-labelledby="show-files" hidden></nav>
-    <aside id="sidebar" class="history-sidebar" role="tabpanel" aria-labelledby="show-commits" hidden>
-      <div id="commit-list"></div>
-      <button id="retry-counts" type="button" class="history-button" hidden>Retry commit totals</button>
-    </aside>
-    <div id="commits-divider" data-resize-panel class="ribbon-divider history-divider" role="separator" aria-controls="sidebar" aria-orientation="vertical"
-      aria-label="Commits width" aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter Space"
-      title="Drag to resize Commits. Double-click or press Enter to reset." tabindex="0" hidden></div>
-    <section id="comparison" class="history-comparison" aria-label="Diff">
-      <div id="diff-scroll" class="history-scroll" role="region" aria-label="File comparison" tabindex="0">
-        <div id="diff"></div>
-      </div>
-    </section>
-  </div>
-</main>
+<body>
+<main id="history-app" class="history-page"></main>
 <noscript>Enable JavaScript to browse repository history.</noscript>
 </body>
 </html>
