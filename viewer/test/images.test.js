@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createFileLoader, decodeIndex } from "../../internal/report/page.js";
+import { decodeIndex, reportBinary } from "../../internal/report/page.js";
+import { createFileLoader } from "../ribbon-reader.js";
 import { imageGeometry, reportImages } from "../../internal/report/images.js";
 import { reportGIF } from "../../internal/report/gif.js";
 import { fakeDom } from "./fake-dom.js";
@@ -962,7 +963,7 @@ test("disposal stops playback, disconnects the observer and ignores later calls"
 test("the loader attaches the real handle and replaces it without leaks, even when a decode is late", async (t) => {
   const { env, log } = setup(t);
   const c = env.container();
-  const loader = createFileLoader(c, { mount: () => assert.fail("a text mount ran"), read: (i) => packed.Records[i], images: reportImages });
+  const loader = createFileLoader(c, { binary: reportBinary, mount: () => assert.fail("a text mount ran"), read: (i) => packed.Records[i], images: reportImages });
   const first = await loader.loadFile(files[0]);
   assert.deepEqual([first.changes, c.byClass("ribbon-image").length, env.live().length], [1, 1, 1]);
   assert.equal(await loader.loadFile(files[3]), null);
@@ -983,4 +984,10 @@ test("the loader attaches the real handle and replaces it without leaks, even wh
   loader.dispose();
   assert.deepEqual([handle.changes, c.children.length], [0, 0]);
   balanced(log, env);
+});
+
+test("the image styles preserve compact button padding and the sticky header's touch width", () => {
+  const css = readFileSync(new URL("../../internal/report/page.css", import.meta.url), "utf8");
+  assert.match(css, /@media \(max-width: 850px\)\s*\{\s*\.ribbon-image-views button\s*\{[^}]*padding-inline:\s*5px/);
+  assert.match(css, /@media \(pointer: coarse\)\s*\{\s*\.ribbon-header \.ribbon-image-tools button\s*\{[^}]*min-width:\s*44px/);
 });

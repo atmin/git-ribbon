@@ -8,16 +8,16 @@ import { fakeDom } from "./fake-dom.js";
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const { Index, Records } = JSON.parse(source("./packed.json"));
 const moduleText = [
-  "../viewer.js", "../../internal/report/prism.js", "../../internal/report/markdown.js", "../../internal/report/comments.js", "../../internal/report/gif.js",
+  "../viewer.js", "../../internal/report/prism.js", "../ribbon-markdown.js", "../ribbon-reader.js", "../../internal/report/comments.js", "../../internal/report/gif.js",
   "../../internal/report/images.js", "../../internal/report/page.js",
 ].map(source).join("\n");
 const loadModule = (text) => import("data:text/javascript;base64," + Buffer.from(text).toString("base64"));
-const entry = "startReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });";
+const entry = "startReport(document, mountFiles, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });";
 const report = await loadModule(moduleText);
 
 // Exercise the picker and single-file loading with the same bundled assets.
 function openSingleFile(doc) {
-  return report.startReport(doc, (container, record, options) =>
+  return report.startReport(doc, report.mountFiles, (container, record, options) =>
     report.mount(container, record, { ...options, prism: report.reportPrism, formatter: report.reportMarkdown }),
     undefined, { ...report.reportImages, gif: report.reportGIF }, { filesOpen: false });
 }

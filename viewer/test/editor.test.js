@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { createReview, formatReview } from "../../internal/report/comments.js";
 import { reportPrism } from "../../internal/report/prism.js";
+import { mountFiles } from "../ribbon-reader.js";
 import { startReport } from "../../internal/report/page.js";
 import { mount } from "../viewer.js";
 import { fakeDom } from "./fake-dom.js";
@@ -29,7 +30,7 @@ async function setup(t, record = full, prism) {
   const file = gzipSync(JSON.stringify({ ...names, ...record })).toString("base64");
   doc.getElementById = (id) => id === "ribbon" ? root : { textContent: id === "ribbon-index" ? index : file };
   const review = createReview();
-  const page = startReport(doc, (area, record, options) => {
+  const page = startReport(doc, mountFiles, (area, record, options) => {
     area.clientWidth = 1000;
     return mount(area, record, { ...options, prism });
   }, review, null, { filesOpen: false });

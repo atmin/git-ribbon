@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { createFileLoader, decodeIndex, inflateRecord } from "../../internal/report/page.js";
+import { decodeIndex, inflateRecord, reportBinary } from "../../internal/report/page.js";
+import { createFileLoader } from "../ribbon-reader.js";
 import { reportGIF } from "../../internal/report/gif.js";
 import { reportImages } from "../../internal/report/images.js";
 import { mount } from "../viewer.js";
@@ -20,7 +21,7 @@ const full = { oldName: "café.txt", newName: "café.txt", original: "a\r\nold",
 function setup(t, overrides = {}) {
   const env = fakeDom();
   const c = env.container();
-  const loader = createFileLoader(c, { mount, read: (i) => Records[i], ...overrides });
+  const loader = createFileLoader(c, { mount, inflate: inflateRecord, binary: reportBinary, read: (i) => Records[i], ...overrides });
   t.after(() => {
     loader.dispose();
     env.restore();
@@ -136,7 +137,7 @@ test("asynchronous sections settle out of order and can retry a damaged record l
   const fetchRecord = (info, signal) => new Promise((resolve) => pending.push({ info, signal, resolve }));
   const { c, env, loader: left } = setup(t, { fetchRecord });
   const rightNode = env.container();
-  const right = createFileLoader(rightNode, { mount, fetchRecord });
+  const right = createFileLoader(rightNode, { mount, inflate: inflateRecord, fetchRecord });
   t.after(right.dispose);
   const a = left.loadFile(files[0]);
   const b = right.loadFile(files[2]);
@@ -167,7 +168,7 @@ test("releasing an asynchronous image section disposes its late preview without 
     },
   });
   const neighborNode = env.container();
-  const neighbor = createFileLoader(neighborNode, { mount, read: (i) => Records[i] });
+  const neighbor = createFileLoader(neighborNode, { mount, inflate: inflateRecord, read: (i) => Records[i] });
   t.after(neighbor.dispose);
   const image = loader.loadFile(imageFiles[0]);
   const signal = await mounting.promise;

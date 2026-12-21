@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
-import { mountFiles, startReport } from "../../internal/report/page.js";
+import { reportBinary, startReport } from "../../internal/report/page.js";
+import { mountFiles } from "../ribbon-reader.js";
 import { createReview } from "../../internal/report/comments.js";
 import { mount } from "../viewer.js";
-import { reportMarkdown } from "../../internal/report/markdown.js";
+import { reportMarkdown } from "../ribbon-markdown.js";
 import { fakeDom } from "./fake-dom.js";
 
 const summary = { kind: "summary", changes: 0, reason: "binary content", binary: { old: { size: 2 }, new: { size: 3 } } };
@@ -35,7 +36,7 @@ test("the read-only Files mount follows a bounded viewport and releases distant 
     return { top, bottom: top + height, width: 750, height };
   };
   const filesView = mountFiles(root, {
-    files, scroller: panel, filesOpen: true,
+    files, binary: reportBinary, scroller: panel, filesOpen: true,
     read(ordinal) { reads.push(ordinal); return ordinal; },
     async inflate(ordinal) {
       return { oldName: files[ordinal].oldName, newName: files[ordinal].newName, original: "one\n", edits: [[0, 1, "two\n"]] };
@@ -122,7 +123,7 @@ test("the merged history header keeps the current image's tools with its file", 
   }));
   const tools = new Map();
   const view = mountFiles(root, {
-    files, filesOpen: true, mergedHeader: true,
+    files, binary: reportBinary, filesOpen: true, mergedHeader: true,
     read: (ordinal) => ordinal, mount,
     images: {
       inflate: async (ordinal) => ordinal,
@@ -247,7 +248,7 @@ async function setup(t, extra, images, options) {
     return { textContent: gzipSync(JSON.stringify(record)).toString("base64") };
   };
   const review = createReview();
-  const page = startReport(doc, (area, record, options) => {
+  const page = startReport(doc, mountFiles, (area, record, options) => {
     area.clientWidth = 750;
     const viewer = mount(area, record, { ...options, formatter: reportMarkdown });
     const i = files.findIndex((f) => f.newName === record.newName);

@@ -13,12 +13,11 @@ var historyFiles embed.FS
 // HistoryAssets returns the exact assets a private history session serves.
 func HistoryAssets() (map[string][]byte, error) {
 	assets := map[string][]byte{
-		"internal/report/prism.js":    []byte(prismJS),
-		"internal/report/markdown.js": []byte(markdownJS),
-		"internal/report/images.js":   []byte(imagesJS),
-		"internal/report/gif.js":      []byte(gifJS),
-		"internal/report/page.js":     []byte(pageJS),
-		"internal/report/page.css":    []byte(pageCSS),
+		"internal/report/prism.js":  []byte(prismJS),
+		"internal/report/images.js": []byte(imagesJS),
+		"internal/report/gif.js":    []byte(gifJS),
+		"internal/report/page.js":   []byte(pageJS),
+		"internal/report/page.css":  []byte(pageCSS),
 	}
 	page, err := historyFiles.ReadFile("history.html")
 	if err != nil {
@@ -32,7 +31,7 @@ func HistoryAssets() (map[string][]byte, error) {
 		}
 		assets["internal/report/"+name] = data
 	}
-	for _, name := range []string{"viewer.js", "viewer.css", "ribbon-history.js", "ribbon-history.css", "ribbon-theme.css"} {
+	for _, name := range []string{"viewer.js", "viewer.css", "ribbon-history.js", "ribbon-history.css", "ribbon-theme.css", "ribbon-reader.js", "ribbon-reader.css", "ribbon-markdown.js"} {
 		data, err := viewer.Assets.ReadFile(name)
 		if err != nil {
 			return nil, fmt.Errorf("read viewer asset %s: %w", name, err)

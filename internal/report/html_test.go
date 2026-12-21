@@ -65,7 +65,7 @@ func TestWrite(t *testing.T) {
 	if strings.Count(html, string(theme)) != 1 || !strings.Contains(html, `<html lang="en" class="gr-theme">`) {
 		t.Fatal("expected a single theme and a themed report root")
 	}
-	const entry = "\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });\n"
+	const entry = "\nstartReport(document, mountFiles, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });\n"
 	for _, asset := range []struct{ tag, start, name, host, tail string }{
 		{"style", "<style>", "viewer.css", "page.css", ""},
 		{"script", `<script type="module">`, "viewer.js", "page.js", entry},
@@ -79,7 +79,11 @@ func TestWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		if asset.tag == "style" {
-			source = []byte(string(theme) + "\n" + string(source))
+			reader, err := viewer.Assets.ReadFile("ribbon-reader.css")
+			if err != nil {
+				t.Fatal(err)
+			}
+			source = bytes.Join([][]byte{theme, source, reader}, []byte("\n"))
 		}
 		if asset.tag == "script" {
 			comments, err := os.ReadFile("comments.js")
@@ -97,7 +101,7 @@ func TestWrite(t *testing.T) {
 				strings.Count(html, "Copyright (c) 2012 Lea Verou") != 1 {
 				t.Error("expected one copy of the Prism tokenizer and its notice")
 			}
-			markdown, err := os.ReadFile("markdown.js")
+			markdown, err := viewer.Assets.ReadFile("ribbon-markdown.js")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +122,14 @@ func TestWrite(t *testing.T) {
 			if strings.Count(html, string(images)) != 1 || strings.Count(html, "export const reportImages") != 1 {
 				t.Error("expected one copy of the image helpers")
 			}
-			host = bytes.Join([][]byte{prism, markdown, comments, gif, images, host}, []byte("\n"))
+			reader, err := viewer.Assets.ReadFile("ribbon-reader.js")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(html, string(reader)) != 1 || strings.Count(html, "export function mountFiles") != 1 {
+				t.Error("expected one copy of the file reader")
+			}
+			host = bytes.Join([][]byte{prism, markdown, reader, comments, gif, images, host}, []byte("\n"))
 		}
 		_, after, found := strings.Cut(html, asset.start)
 		trusted, _, end := strings.Cut(after, "</"+asset.tag+">")

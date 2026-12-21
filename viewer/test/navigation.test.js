@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { createReview } from "../../internal/report/comments.js";
+import { mountFiles } from "../ribbon-reader.js";
 import { startReport } from "../../internal/report/page.js";
 import { mount } from "../viewer.js";
-import { reportMarkdown } from "../../internal/report/markdown.js";
+import { reportMarkdown } from "../ribbon-markdown.js";
 import { fakeDom } from "./fake-dom.js";
 
 // A kind of "image" or "binary" for an ordinal makes it an image comparison or a binary summary. An image mounts
@@ -68,7 +69,7 @@ function setup(t, counts = [2, 0, 1, 0, 2], missing = -1, kinds = {}, paths = []
     reads.push(id);
     return { textContent: records[id.slice("ribbon-file-".length)] };
   };
-  const page = startReport(doc, (area, record, options) => {
+  const page = startReport(doc, mountFiles, (area, record, options) => {
     area.clientWidth = 1000;
     assert.equal(options.controls, false);
     assert.equal(options.keys, false);

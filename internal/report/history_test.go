@@ -19,7 +19,8 @@ func TestHistoryAssets(t *testing.T) {
 		"", "viewer/viewer.js", "viewer/viewer.css", "viewer/ribbon-history.js", "viewer/ribbon-history.css", "viewer/ribbon-theme.css",
 		"internal/report/history.js", "internal/report/history.css", "internal/report/history-load.js",
 		"internal/report/page.js", "internal/report/page.css", "internal/report/prism.js",
-		"internal/report/markdown.js", "internal/report/images.js", "internal/report/gif.js",
+		"viewer/ribbon-markdown.js", "viewer/ribbon-reader.js", "viewer/ribbon-reader.css",
+		"internal/report/images.js", "internal/report/gif.js",
 	} {
 		if len(assets[name]) == 0 {
 			t.Errorf("missing asset %q", name)
@@ -52,11 +53,23 @@ func TestHistoryAssets(t *testing.T) {
 			t.Errorf("history entry contains %q", bad)
 		}
 	}
+	for _, name := range []string{"ribbon-markdown.js", "ribbon-reader.js", "ribbon-reader.css"} {
+		want, err := viewer.Assets.ReadFile(name)
+		if err != nil || !bytes.Equal(assets["viewer/"+name], want) {
+			t.Errorf("history does not serve the shared %s unchanged", name)
+		}
+	}
+	if _, ok := assets["internal/report/markdown.js"]; ok {
+		t.Error("history serves a second Markdown module")
+	}
 	loader := string(assets["internal/report/history-load.js"])
 	if !strings.Contains(loader, "mountFiles(container,") || !strings.Contains(loader, "fetchRecord: task.record") {
 		t.Error("history does not mount the shared Files reader with on-demand records")
 	}
 	html := string(assets[""])
+	if strings.Count(html, `href="viewer/ribbon-reader.css"`) != 1 {
+		t.Error("history must link the shared reader styles exactly once")
+	}
 	theme, err := viewer.Assets.ReadFile("ribbon-theme.css")
 	if err != nil {
 		t.Fatal(err)

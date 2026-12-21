@@ -19,8 +19,19 @@ func TestAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"ribbon-history.css", "ribbon-history.js", "ribbon-theme.css", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"ribbon-history.css", "ribbon-history.js", "ribbon-markdown.js", "ribbon-reader.css", "ribbon-reader.js", "ribbon-theme.css", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("assets = %v, want %v", names, want)
+	}
+	for _, name := range []string{"ribbon-reader.js", "ribbon-markdown.js"} {
+		data, err := Assets.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"\r", "\nimport ", "innerHTML", "createReview(", "mountReportControls(", "writeText(", "startReport(", "DecompressionStream"} {
+			if strings.Contains(string(data), bad) {
+				t.Errorf("%s unexpectedly contains %q", name, bad)
+			}
+		}
 	}
 	history, err := Assets.ReadFile("ribbon-history.js")
 	if err != nil {

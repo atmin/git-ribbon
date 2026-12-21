@@ -1,6 +1,7 @@
-import { decodeIndex, fileIdentity, mountFiles } from "./page.js";
+import { decodeIndex, inflateRecord, reportBinary } from "./page.js";
+import { fileIdentity, mountFiles } from "../../viewer/ribbon-reader.js";
 import { reportPrism } from "./prism.js";
-import { reportMarkdown } from "./markdown.js";
+import { reportMarkdown } from "../../viewer/ribbon-markdown.js";
 import { reportImages } from "./images.js";
 import { reportGIF } from "./gif.js";
 
@@ -160,7 +161,7 @@ export function createHistoryScope({ first, last }, request = readHistory) {
 
 // The history host owns comparison scopes and the saved position for each.
 export function createHistoryLoader(container, {
-  mount, scroller, request = readHistory, onChange, inflate, images = reportImages, onClosePanel, onLayout, treePanel, onHideDivider,
+  mount, scroller, request = readHistory, onChange, inflate = inflateRecord, images = reportImages, onClosePanel, onLayout, treePanel, onHideDivider,
 }) {
   const positions = new Map();
   const treePreference = { width: 225, fitting: false };
@@ -233,7 +234,7 @@ export function createHistoryLoader(container, {
           ...options, prism: reportPrism, formatter: reportMarkdown,
         }),
         fetchRecord: task.record,
-        inflate, images: { ...images, gif: reportGIF },
+        inflate, binary: reportBinary, images: { ...images, gif: reportGIF },
         onFileChange(file, phase) {
           if (!disposed && comparison === task) notify(phase, file);
         },

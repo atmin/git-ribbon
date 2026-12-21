@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reportMarkdown } from "../../internal/report/markdown.js";
+import { reportMarkdown } from "../ribbon-markdown.js";
 import { splitLines } from "../viewer.js";
 
 // Validate the partition even for invisible delimiters. The renderer must

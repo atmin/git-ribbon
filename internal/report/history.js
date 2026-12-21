@@ -1,7 +1,7 @@
 import { mount as mountViewer } from "../../viewer/viewer.js";
 import { mountTimeline, mountCommitList } from "../../viewer/ribbon-history.js";
 import { comparisonPath, createHistoryLoader, readHistory } from "./history-load.js";
-import { fileIdentity, resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "./page.js";
+import { fileIdentity, resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "../../viewer/ribbon-reader.js";
 
 const countBatchSize = 32;
 const touchDelay = 110;

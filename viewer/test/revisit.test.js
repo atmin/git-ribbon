@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { mount } from "../viewer.js";
-import { reportMarkdown } from "../../internal/report/markdown.js";
+import { reportMarkdown } from "../ribbon-markdown.js";
 import { createReview } from "../../internal/report/comments.js";
+import { mountFiles } from "../ribbon-reader.js";
 import { startReport } from "../../internal/report/page.js";
 import { fakeDom } from "./fake-dom.js";
 
@@ -40,7 +41,7 @@ async function setup(t, extra = [], markdown = false) {
     return { textContent: id === "ribbon-index" ? index : encoded[id.at(-1)] };
   };
   const review = createReview();
-  const page = startReport(doc, (area, record, options) => {
+  const page = startReport(doc, mountFiles, (area, record, options) => {
     area.clientWidth = 1000;
     return mount(area, record, { ...options, formatter: reportMarkdown });
   }, review, null, { filesOpen: false });

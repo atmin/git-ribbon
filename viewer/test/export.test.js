@@ -7,7 +7,7 @@ import { createReview, formatReview } from "../../internal/report/comments.js";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const moduleText = [
-  "../viewer.js", "../../internal/report/markdown.js", "../../internal/report/comments.js", "../../internal/report/gif.js", "../../internal/report/images.js", "../../internal/report/page.js",
+  "../viewer.js", "../ribbon-markdown.js", "../ribbon-reader.js", "../../internal/report/comments.js", "../../internal/report/gif.js", "../../internal/report/images.js", "../../internal/report/page.js",
 ].map(source).join("\n");
 const report = await import("data:text/javascript;base64," + Buffer.from(moduleText).toString("base64"));
 const left = "a".repeat(40);
@@ -183,7 +183,7 @@ async function setup(t, writeText, first = plain, original = "before\r\n") {
   };
   doc.selection.selectAllChildren = (node) => { doc.selected = node; };
   const review = createReview();
-  const page = report.startReport(doc, (area, record, options) =>
+  const page = report.startReport(doc, report.mountFiles, (area, record, options) =>
     report.mount(area, record, { ...options, formatter: report.reportMarkdown }), review, null, { filesOpen: false });
   t.after(() => {
     page.dispose();
