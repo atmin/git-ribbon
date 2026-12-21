@@ -166,6 +166,8 @@
 .history-browser .history-button:focus-visible { outline: 2px solid var(--gr-theme-focus); outline-offset: 1px; }
 .history-browser #net-counts { font-variant-numeric: tabular-nums; color: var(--gr-theme-muted); }
 .history-browser #net-counts span { margin-inline-end: 0.45rem; }
+.history-browser #net-counts .ribbon-added { color: var(--gr-theme-added); }
+.history-browser #net-counts .ribbon-removed { color: var(--gr-theme-removed); }
 
 .history-browser .history-layout {
   --history-commits-width: 270px;

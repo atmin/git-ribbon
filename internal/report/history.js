@@ -1,21 +1,13 @@
-import { fileIdentity } from "./page.js";
 import { mount as mountViewer } from "../../viewer/viewer.js";
 import { mountTimeline, mountCommitList } from "../../viewer/ribbon-history.js";
-import { comparisonPath, createHistoryLoader, readHistory } from "./history-load.js";
+import { createGitHistoryData, readHistory } from "./history-load.js";
 import { resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "../../viewer/ribbon-reader.js";
 
-const countBatchSize = 32;
 const touchDelay = 110;
 const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
-function localDay(unix) {
-  const date = new Date(unix * 1000);
-  return [String(date.getFullYear()).padStart(4, "0"), date.getMonth() + 1, date.getDate()]
-    .map((part) => String(part).padStart(2, "0")).join("-");
-}
-
 export function mountHistoryPage(doc, {
-  request = readHistory, mount = mountViewer, mountTimeline: timelineMount = mountTimeline, mountCommitList: listMount = mountCommitList,
+  request = readHistory, data = createGitHistoryData(doc, request), mount = mountViewer, mountTimeline: timelineMount = mountTimeline, mountCommitList: listMount = mountCommitList,
 } = {}) {
   const get = (id) => doc.getElementById(id);
   const win = doc.defaultView || globalThis;
@@ -60,19 +52,13 @@ export function mountHistoryPage(doc, {
   let preferredCommitsWidth = defaultCommitsWidth;
   let commitsWidth = defaultCommitsWidth;
   let dividerDrag;
-  let tip;
-  let repository;
+  let dataKey;
   let detailState;
   let detailTimer;
   let hoverRequested = false;
-  let next;
+  let canLoadEarlier = true;
   let pageTask;
   let pendingStep;
-  const loadedCursors = new Set();
-  let countTask;
-  let visibleIDs = [];
-  const countState = new Map();
-  const countRetries = new Set();
   let touchFile;
   let touchResult;
   let touchTimer;
@@ -130,18 +116,20 @@ export function mountHistoryPage(doc, {
     }
   }
 
+  const counts = data.createCounts(() => {
+    updateList();
+    showCountRetry();
+  });
   const timeline = timelineMount(track, model, { onSelect: select, onEarlier: () => void loadPage(), caption });
   const list = listMount(commitList, model, {
     onInspect: inspect,
     onVisible(ids) {
-      visibleIDs = sidebar === "commits" ? [...new Set(ids)] : [];
-      if (countTask && !countTask.ids.some((id) => visibleIDs.includes(id) || countRetries.has(id))) cancelCounts();
+      counts.visible(ids);
       showCountRetry();
-      void loadCounts();
     },
   });
-  const loader = createHistoryLoader(get("diff"), {
-    mount, scroller, request, onChange: showComparison,
+  const loader = data.createLoader(get("diff"), {
+    mount, scroller, onChange: showComparison,
     onClosePanel: closeSidebar, treePanel: filesPanel,
     onHideDivider: () => (sidebar === "files" ? filesToggle : sidebar === "commits" ? commitsToggle : sidebarToggle)
       .focus({ preventScroll: true }),
@@ -206,12 +194,8 @@ export function mountHistoryPage(doc, {
         tab.setAttribute("tabindex", selected ? "0" : "-1");
       }
     });
-    if (!commits) {
-      cancelCounts();
-    } else {
-      updateList();
-      void loadCounts();
-    }
+    if (commits) updateList();
+    counts.show(commits);
     showCountRetry();
   }
 
@@ -231,11 +215,7 @@ export function mountHistoryPage(doc, {
   }
 
   function updateList() {
-    const entries = model.entries.map((entry) => {
-      const row = countState.get(entry.id);
-      return row?.status === "known" ? { ...entry, additions: row.additions, removals: row.removals } : entry;
-    });
-    list.update({ ...model, entries });
+    list.update({ ...model, entries: counts.entries(model.entries) });
   }
 
   function updateSelection() {
@@ -274,9 +254,7 @@ export function mountHistoryPage(doc, {
   function compare() {
     closeDetails(details.contains(doc.activeElement));
     // Capture the current reading position before changing the toolbar height.
-    void loader.loadScope(model.focus
-      ? { first: model.focus, last: model.focus, inspection: true }
-      : model.range);
+    void loader.loadScope({ key: dataKey, range: model.range, focus: model.focus });
     updateSelection();
   }
 
@@ -298,11 +276,6 @@ export function mountHistoryPage(doc, {
     details.hidden = true;
     titleButton.setAttribute("aria-expanded", "false");
     if (returnFocus) titleButton.focus({ preventScroll: true });
-  }
-
-  function identityText(identity) {
-    const parts = [identity?.name, identity?.email && "<" + identity.email + ">", identity?.date];
-    return parts.filter(Boolean).join(" ") || "Unavailable";
   }
 
   async function showDetails(pinned) {
@@ -327,13 +300,11 @@ export function mountHistoryPage(doc, {
     copyDetailsButton.hidden = true;
     copyIDButton.hidden = !id;
     if (pinned) closeDetailsButton.focus({ preventScroll: true });
-    const heading = (repository || "Repository history") + "\nPinned tip " + tip + "\n\n";
+    const heading = data.detailsHeading();
     if (!id) {
       const start = model.entries.find((entry) => entry.id === first);
       const end = model.entries.find((entry) => entry.id === last);
-      detailsText.replaceChildren(heading + "First commit " + first + " · " + start.day +
-        "\nLast commit " + last + " · " + end.day +
-        "\n\nNet changes from the first parent of the first commit through the last commit.");
+      detailsText.replaceChildren(heading + data.rangeDetails(start, end));
       copyDetailsButton.hidden = false;
       return;
     }
@@ -346,13 +317,9 @@ export function mountHistoryPage(doc, {
     }
     renderCommit("\n\n" + (subject ? subject + "\n\n" : "") + "Loading details…");
     try {
-      const record = await request("details", { id }, state.controller.signal);
+      const body = await data.details(id, state.controller.signal);
       if (detailState !== state) return;
-      if (record?.id !== id) throw new Error("Missing commit details.");
-      const message = record.message?.trim() ? record.message : "No commit message.";
-      renderCommit("\nAuthor " + identityText(record.author) +
-        "\nCommitter " + identityText(record.committer) + "\n\n" + message +
-        (record.messageTruncated ? "\n\nMessage truncated at 64 KiB." : ""));
+      renderCommit(body);
       copyDetailsButton.hidden = false;
     } catch {
       if (detailState !== state) return;
@@ -372,7 +339,7 @@ export function mountHistoryPage(doc, {
     const state = detailState;
     if (!state) return;
     try {
-      await win.navigator.clipboard.writeText(idOnly ? state.id : detailsText.textContent);
+      await data.copy(idOnly ? state.id : detailsText.textContent);
       if (detailState === state) detailsStatus.replaceChildren("Copied.");
     } catch {
       if (detailState !== state) return;
@@ -406,7 +373,7 @@ export function mountHistoryPage(doc, {
     stopTouchLookup();
     const file = touchFile;
     if (!file || !multipleCommits() || touchResult?.code === "touch-limit") return;
-    const label = comparisonPath(file);
+    const label = data.path(file);
     stopTouches = loader.watchTouches(file, model.range, (result) => {
       if (disposed || touchFile !== file) return;
       touchResult = result;
@@ -416,7 +383,7 @@ export function mountHistoryPage(doc, {
   }
 
   function followTouchFile(file) {
-    if (touchFile ? file && fileIdentity(touchFile) === fileIdentity(file) : !file) return;
+    if (touchFile ? file && data.id(touchFile) === data.id(file) : !file) return;
     stopTouchLookup();
     touchFile = file;
     touchResult = undefined;
@@ -438,7 +405,7 @@ export function mountHistoryPage(doc, {
       captionCount.replaceChildren();
       return;
     }
-    const path = comparisonPath(touchFile);
+    const path = data.path(touchFile);
     const phase = touchResult?.phase ?? "pending";
     let message;
     if (phase === "ready") {
@@ -479,87 +446,29 @@ export function mountHistoryPage(doc, {
     }
   }
 
-  function failedCounts() {
-    return model.entries.filter(({ id }) => countState.get(id)?.status === "failed").map(({ id }) => id);
-  }
-
   function showCountRetry() {
-    retryCounts.hidden = sidebar !== "commits" || !failedCounts().length;
-  }
-
-  function cancelCounts() {
-    if (!countTask) return;
-    const task = countTask;
-    countTask = undefined;
-    task.controller.abort();
-    for (const id of task.ids) countState.delete(id);
-  }
-
-  async function loadCounts() {
-    if (disposed || countTask || sidebar !== "commits") return;
-    const candidates = new Set([...countRetries, ...visibleIDs]);
-    const ids = [...candidates].filter((id) => !countState.has(id)).slice(0, countBatchSize);
-    if (!ids.length) return;
-    const task = { ids, controller: new AbortController() };
-    countTask = task;
-    for (const id of ids) countState.set(id, { status: "pending" });
-    try {
-      const rows = await request("counts", { ids: ids.join(",") }, task.controller.signal);
-      if (countTask !== task) return;
-      const byID = new Map(rows.map((row) => [row.id, row]));
-      for (const id of ids) {
-        const row = byID.get(id);
-        const status = !row ? "failed" : validCount(row.additions) && validCount(row.removals) ? "known" : "unavailable";
-        countState.set(id, { status, additions: row?.additions, removals: row?.removals });
-      }
-    } catch {
-      if (countTask !== task) return;
-      for (const id of ids) countState.set(id, { status: "failed" });
-    } finally {
-      if (countTask === task) {
-        countTask = undefined;
-        for (const id of ids) countRetries.delete(id);
-        updateList();
-        showCountRetry();
-        void loadCounts();
-      }
-    }
+    retryCounts.hidden = sidebar !== "commits" || !counts.hasFailures;
   }
 
   async function loadPage(retry = false) {
-    if (disposed || pageTask || tip && !next || !retry && !retryHistory.hidden && tip) return;
+    if (disposed || pageTask || !canLoadEarlier || !retry && !retryHistory.hidden && dataKey) return;
     const task = new AbortController();
-    const cursor = next;
     pageTask = task;
     retryHistory.disabled = true;
-    if (!tip) {
+    if (!dataKey) {
       feedback.hidden = false;
       notice.replaceChildren("Loading commits…");
     }
     try {
-      const page = await request("commits", cursor ? { cursor } : {}, task.signal);
+      const page = await data.readPage(task.signal);
       if (pageTask !== task) return;
-      const knownIDs = new Set(model.entries.map(({ id }) => id));
-      if (!page.entries?.length || typeof page.tip !== "string" || !page.tip || tip && tip !== page.tip ||
-          page.next && (typeof page.next !== "string" || loadedCursors.has(page.next) || page.next === cursor)) {
-        throw new Error("Missing or stale history.");
-      }
-      const entries = page.entries.map(({ id, unix, subject, committer }) => {
-        if (typeof id !== "string" || !id || knownIDs.has(id)) throw new Error("Duplicate history entry.");
-        knownIDs.add(id);
-        return { id, day: localDay(unix), label: id.slice(0, 7), subject, committer };
-      });
-      const initial = !tip;
-      tip = page.tip;
-      next = page.next;
-      if (cursor) loadedCursors.add(cursor);
-      model = { ...model, entries: [...entries, ...model.entries], hasEarlier: !!page.hasEarlier, canLoadEarlier: !!next };
-      if (initial && typeof page.repository === "string" && page.repository) {
-        repository = page.repository;
-        doc.title = repository + " · Git Ribbon";
-      }
-      notice.replaceChildren(page.boundary ? "Earlier commits are unavailable. The oldest commit has an unavailable first parent." : "");
-      feedback.hidden = !page.boundary;
+      const { entries } = page;
+      const initial = !dataKey;
+      dataKey = page.key;
+      canLoadEarlier = page.canLoadEarlier;
+      model = { ...model, entries: [...entries, ...model.entries], hasEarlier: page.hasEarlier, canLoadEarlier };
+      notice.replaceChildren(page.notice);
+      feedback.hidden = !page.notice;
       retryHistory.hidden = true;
       if (initial) {
         const newest = model.entries.at(-1).id;
@@ -576,10 +485,10 @@ export function mountHistoryPage(doc, {
       pendingStep = undefined;
       model = { ...model, canLoadEarlier: false };
       updateSelection();
-      notice.replaceChildren(tip ? "Could not load earlier commits." : "Could not load the repository history.");
+      notice.replaceChildren(dataKey ? "Could not load earlier commits." : "Could not load the repository history.");
       feedback.hidden = false;
       retryHistory.hidden = false;
-      retryHistory.replaceChildren(tip ? "Retry earlier commits" : "Retry loading commits");
+      retryHistory.replaceChildren(dataKey ? "Retry earlier commits" : "Retry loading commits");
     } finally {
       if (pageTask === task) {
         pageTask = undefined;
@@ -671,12 +580,8 @@ export function mountHistoryPage(doc, {
   listen(retryHistory, "click", () => void loadPage(true));
   listen(retryFile, "click", () => void loader.retry());
   listen(retryCounts, "click", () => {
-    for (const id of failedCounts()) {
-      countState.delete(id);
-      countRetries.add(id);
-    }
+    counts.retry();
     showCountRetry();
-    void loadCounts();
   });
   listen(doc, "keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -715,7 +620,7 @@ export function mountHistoryPage(doc, {
       pageTask?.abort();
       pageTask = undefined;
       pendingStep = undefined;
-      cancelCounts();
+      counts.dispose();
       for (const remove of listeners) remove();
       loader.dispose();
       timeline.dispose();

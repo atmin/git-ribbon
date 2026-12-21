@@ -62,8 +62,11 @@ func TestHistoryAssets(t *testing.T) {
 	if _, ok := assets["internal/report/markdown.js"]; ok {
 		t.Error("history serves a second Markdown module")
 	}
+	if strings.Contains(entry, "request(") || strings.Contains(entry, "navigator.clipboard") {
+		t.Error("history interaction reads private data through the Git adapter")
+	}
 	loader := string(assets["internal/report/history-load.js"])
-	if !strings.Contains(loader, "mountFiles(container,") || !strings.Contains(loader, "fetchRecord: task.record") {
+	if !strings.Contains(loader, "mountFiles(node,") || !strings.Contains(loader, "fetchRecord: task.record") {
 		t.Error("history does not mount the shared Files reader with on-demand records")
 	}
 	html := string(assets[""])

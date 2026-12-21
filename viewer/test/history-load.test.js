@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHistoryLoader, createHistoryScope, readHistory } from "../../internal/report/history-load.js";
+import { createComparisonLoader, createHistoryLoader, createHistoryScope, readHistory } from "../../internal/report/history-load.js";
 import { decodeIndex, inflateRecord } from "../../internal/report/page.js";
 import { reportImages } from "../../internal/report/images.js";
 import { mount } from "../viewer.js";
@@ -10,6 +10,7 @@ import { fakeDom } from "./fake-dom.js";
 const packed = JSON.parse(readFileSync(new URL("./packed.json", import.meta.url), "utf8"));
 const pictures = JSON.parse(readFileSync(new URL("./images.json", import.meta.url), "utf8"));
 const scope = (id) => ({ first: id, last: id });
+const query = (id) => ({ key: "history-key", range: scope(id), focus: null });
 const index = (key = "1", fixture = packed) => ({ key, index: fixture.Index, empty: false });
 const failure = (code) => Object.assign(new Error("Request failed: " + code), { code });
 
@@ -38,7 +39,7 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 test("a delayed index opens in the latest requested navigator", async (t) => {
   const { loader, calls, panel } = setup(t);
-  const ready = loader.loadScope(scope("combined"));
+  const ready = loader.loadScope(query("combined"));
   loader.showPanel("files");
   loader.showPanel("commits");
   calls[0].resolve(index());
@@ -203,8 +204,8 @@ test("reader invalidation cancels marks immediately and a failed refresh reports
 
 test("scope and file changes abort older work and prevent stale failures", async (t) => {
   const { loader, calls, panel, states } = setup(t);
-  const a = loader.loadScope(scope("A"));
-  const b = loader.loadScope(scope("B"));
+  const a = loader.loadScope(query("A"));
+  const b = loader.loadScope(query("B"));
   assert.equal(calls[0].signal.aborted, true);
   calls[1].resolve(index("b"));
   await turn();
@@ -227,7 +228,7 @@ test("scope and file changes abort older work and prevent stale failures", async
 
 test("a new scope prefers the current full path across file statuses", async (t) => {
   const { loader, calls, states } = setup(t);
-  const added = loader.loadScope(scope("added"));
+  const added = loader.loadScope(query("added"));
   const parsed = decodeIndex(packed.Index);
   parsed.files[1].status = "A";
   calls[0].resolve({ ...index("added"), index: Buffer.from(JSON.stringify(parsed)).toString("base64") });
@@ -236,10 +237,10 @@ test("a new scope prefers the current full path across file statuses", async (t)
   await added;
   await loader.selectFile(1);
   assert.equal(states.at(-1).file.ordinal, 1);
-  const failed = loader.loadScope(scope("failed"));
+  const failed = loader.loadScope(query("failed"));
   calls[2].reject(new Error("offline"));
   await failed;
-  const modified = loader.loadScope(scope("modified"));
+  const modified = loader.loadScope(query("modified"));
   parsed.files[1].status = "M";
   calls[3].resolve({ ...index("modified"), index: Buffer.from(JSON.stringify(parsed)).toString("base64") });
   await turn();
@@ -254,7 +255,7 @@ test("disposal aborts a pending inflation and discards its result", async (t) =>
   const { loader, calls, panel, env } = setup(t, {
     inflate: (encoded, signal) => new Promise((resolve) => { pending = { encoded, signal, resolve }; }),
   });
-  const load = loader.loadScope(scope("A"));
+  const load = loader.loadScope(query("A"));
   calls[0].resolve(index());
   await turn();
   calls[1].resolve(packed.Records[0]);
@@ -269,12 +270,12 @@ test("disposal aborts a pending inflation and discards its result", async (t) =>
 
 test("empty, damaged and unavailable comparisons stay recoverable", async (t) => {
   const { loader, calls, panel, states } = setup(t);
-  const a = loader.loadScope(scope("empty"));
+  const a = loader.loadScope(query("empty"));
   calls[0].resolve({ key: "empty", empty: true, counts: { additions: 0, removals: 0 } });
   await a;
   assert.equal(states.at(-1).phase, "empty");
   assert.match(panel.textContent, /no changes/i);
-  const damaged = loader.loadScope(scope("damaged"));
+  const damaged = loader.loadScope(query("damaged"));
   calls[1].resolve(index());
   await turn();
   calls[2].resolve("not a packed record");
@@ -286,7 +287,7 @@ test("empty, damaged and unavailable comparisons stay recoverable", async (t) =>
   calls[3].resolve(packed.Records[0]);
   await retry;
   assert.match(panel.textContent, /new 世界/);
-  const unavailable = loader.loadScope(scope("unavailable"));
+  const unavailable = loader.loadScope(query("unavailable"));
   calls[4].reject(failure("parent"));
   await unavailable;
   assert.equal(states.at(-1).code, "parent");
@@ -294,7 +295,7 @@ test("empty, damaged and unavailable comparisons stay recoverable", async (t) =>
 
 test("eviction refreshes once and rematches the file across changed ordinals", async (t) => {
   const { loader, calls, panel } = setup(t);
-  const initial = loader.loadScope(scope("A"));
+  const initial = loader.loadScope(query("A"));
   calls[0].resolve(index("old"));
   await turn();
   calls[1].resolve(packed.Records[0]);
@@ -335,19 +336,19 @@ test("image records read on demand and a return restores their panel offset", as
       }),
     },
   });
-  const a = loader.loadScope(scope("photos"));
+  const a = loader.loadScope(query("photos"));
   calls[0].resolve(index("photos", pictures));
   await turn();
   calls[1].resolve(pictures.Records[0]);
   await a;
   assert.equal(panel.byClass("ribbon-comparison")[0].textContent, "pic.png");
   scroller.scrollTop = 73;
-  const b = loader.loadScope(scope("other"));
+  const b = loader.loadScope(query("other"));
   calls[2].resolve({ key: "empty", empty: true });
   await b;
   assert.equal(disposed, 1);
   assert.equal(scroller.scrollTop, 0);
-  const back = loader.loadScope(scope("photos"));
+  const back = loader.loadScope(query("photos"));
   calls[3].resolve(index("photos2", pictures));
   await turn();
   calls[4].resolve(pictures.Records[0]);
@@ -385,7 +386,7 @@ test("returning to a text comparison restores its anchor and selected file after
       };
     },
   });
-  const a = loader.loadScope(scope("combined"));
+  const a = loader.loadScope(query("combined"));
   calls[0].resolve(index("one"));
   await turn();
   const select = loader.selectFile(2);
@@ -395,10 +396,10 @@ test("returning to a text comparison restores its anchor and selected file after
   calls[1].resolve(packed.Records[0]);
   await a;
   assert.equal(states.at(-1).file.ordinal, 2);
-  const inspected = loader.loadScope(scope("one commit"));
+  const inspected = loader.loadScope(query("one commit"));
   calls[3].resolve({ key: "two", empty: true });
   await inspected;
-  const back = loader.loadScope(scope("combined"));
+  const back = loader.loadScope(query("combined"));
   calls[4].resolve(index("three"));
   await turn();
   assert.deepEqual(calls[5].args, { key: "three", ordinal: 2 });
@@ -416,7 +417,7 @@ test("returning to a text comparison restores its anchor and selected file after
 
 test("retry refreshes a stale index and keeps the requested file if it reappears", async (t) => {
   const { loader, calls, panel, states } = setup(t);
-  const a = loader.loadScope(scope("combined"));
+  const a = loader.loadScope(query("combined"));
   calls[0].resolve(index("one"));
   await turn();
   calls[1].resolve(packed.Records[0]);
@@ -487,17 +488,87 @@ test("repeated returns keep the old-pane reading position inside a long deletion
     request: async (route, params) => route === "file" ? "mock" : { key: "1", index: encoded, empty: params.first === "empty" },
   });
   t.after(() => { loader.dispose(); env.restore(); });
-  await loader.loadScope(scope("combined"));
+  await loader.loadScope(query("combined"));
   env.flush();
   scroller.scrollBy(0, 1800 - scroller.scrollTop);
   env.flush();
   const anchor = viewer.anchor();
   assert.equal(anchor.side, "old");
   for (let i = 0; i < 2; i++) {
-    await loader.loadScope(scope("empty"));
-    await loader.loadScope(scope("combined"));
+    await loader.loadScope(query("empty"));
+    await loader.loadScope(query("combined"));
     env.flush();
     assert.equal(scroller.scrollTop, 1800);
     assert.deepEqual(viewer.anchor(), anchor);
   }
+});
+
+test("the Git adapter uses the inspected endpoint and keeps positions with the data key and outer range", async (t) => {
+  const { loader, calls, scroller } = setup(t);
+  const a = { key: "one", range: { first: "a", last: "d" }, focus: "c" };
+  const b = { ...a, range: { first: "b", last: "d" } };
+  async function load(query, key) {
+    const start = calls.length;
+    const pending = loader.loadScope(query);
+    assert.deepEqual(calls[start].args, { first: "c", last: "c" });
+    calls[start].resolve(index(key));
+    await turn();
+    assert.deepEqual(calls[start + 1].args, { key, ordinal: 0 });
+    calls[start + 1].resolve(packed.Records[0]);
+    await pending;
+  }
+  await load(a, "first");
+  scroller.scrollTop = 73;
+  await load(b, "second");
+  assert.equal(scroller.scrollTop, 0);
+  scroller.scrollTop = 19;
+  await load(a, "third");
+  assert.equal(scroller.scrollTop, 73);
+  await load({ ...a, key: "two" }, "fourth");
+  assert.equal(scroller.scrollTop, 0);
+  await load(a, "fifth");
+  assert.equal(scroller.scrollTop, 0);
+});
+
+test("a synchronous adapter failure produces an error state and can be retried", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const panel = env.container();
+  const phases = [];
+  let found = false;
+  const loader = createComparisonLoader(panel, {
+    onChange: state => phases.push(state.phase),
+    openScope() {
+      if (!found) { found = true; throw Error("Source unavailable"); }
+      return { index: async () => ({ files: [] }), dispose() {} };
+    },
+  });
+  t.after(loader.dispose);
+  await loader.loadScope(query("test"));
+  assert.deepEqual(phases, ["loading-index", "error"]);
+  assert.match(panel.textContent, /Source unavailable/);
+  await loader.retry();
+  assert.equal(phases.at(-1), "empty");
+});
+
+test("disposal from a synchronous reader notification releases the returned reader", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const panel = env.container();
+  const file = { id: "doc", path: "guide" };
+  let released = 0;
+  let closed = 0;
+  const loader = createComparisonLoader(panel, {
+    itemID: file => file.id, itemPath: file => file.path,
+    onChange(state) { if (state.phase === "ready") loader.dispose(); },
+    openScope: () => ({ index: async () => ({ files: [file] }), dispose() { closed++; } }),
+    openReader(_, __, options) {
+      options.onFileChange(file, "ready");
+      return { ready: Promise.resolve(), position: () => ({ id: file.id }), dispose() { released++; } };
+    },
+  });
+  await loader.loadScope(query("test"));
+  assert.equal(released, 1);
+  assert.equal(closed, 1);
+  assert.equal(panel.children.length, 0);
 });

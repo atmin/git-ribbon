@@ -859,7 +859,10 @@ test("active history files mark the outer range and stepping still visits unmark
   pending[2].resolve(["c3"]);
   await new Promise(setImmediate);
   assert.equal(marked().length, 0);
-  assert.equal(calls.filter(({ route }) => route === "comparison").length, 5);
+  assert.deepEqual(calls.filter(({ route }) => route === "comparison").map(({ args }) => args), [
+    { first: "c4", last: "c4" }, { first: "c2", last: "c4" },
+    { first: "c4", last: "c4" }, { first: "c3", last: "c3" }, { first: "c2", last: "c4" },
+  ]);
 });
 
 test("scroll, picker and keyboard marks, row inspection, and unavailable comparisons share the same reader", async (t) => {
