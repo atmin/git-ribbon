@@ -7,6 +7,8 @@ git ribbon --history main
 ```
 
 You can give Git Ribbon a branch, tag or commit ID. It resolves that tip once and prints a private loopback URL. Restart Git Ribbon to follow a moving ref. Press Ctrl+C to stop the session.
+Each session keeps one active comparison. Opening another comparison in a second tab can expire file requests and highlights in the first.
+For independent tabs, start separate sessions.
 
 ![A selected range of 25 commits shows marks over seven commits that changed history.txt. The Files sidebar and diff are open below.](history-file-marks.png)
 
@@ -36,7 +38,7 @@ A range beginning at a commit whose first parent is unavailable cannot be compar
 ## Step through commits
 
 With a multi-commit range selected, choose a row in **Commits** to inspect its changes. A triangle below the timeline marks the inspected commit.
-With a single commit selected, its row opens the commit details.
+Open **Commits** to read the message and details below the selected or inspected commit.
 The selected range stays intact, even when its combined diff is empty. Choose **All N commits** to restore the combined file and reading position.
 
 | Comparison | Previous | Next |
@@ -52,12 +54,14 @@ Choose **Timeline** to fold the track. The title, totals and stepping buttons st
 
 ![With the timeline folded, the title and commit navigation stay visible above the Files sidebar and the diff.](history-folded.png)
 
-Hover over the title to preview its details. Click, tap or press Enter to keep the panel open. Press Escape to close it.
-A commit shows its full ID, author, committer, original time offsets and message. The panel shows up to 64 KiB of the message.
-A range shows its endpoints, dates and comparison scope. Both views show the repository and pinned tip.
+In **Commits**, use Up and Down on a row to inspect adjacent commits.
+The expanded row shows up to 64 KiB of the message, the full commit ID and each parent ID.
+It also shows the author, committer and original time offsets. If the request fails, choose **Retry details**.
+For a combined range, scroll past the rows to see its endpoints, dates and comparison scope.
+Both views show the repository and pinned tip.
 Use **Copy details** for either view. In a commit’s details, use **Copy ID** to copy just its ID.
 If clipboard access fails, use your browser’s copy command on the selected text.
-Choose **Show selection** from the panel to reopen a folded timeline and find the range.
+If the track is folded, choose **Timeline** first. Then use **Show selection** beside the track to find the range.
 
 ## Keep the file in view
 

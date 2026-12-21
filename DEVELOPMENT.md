@@ -71,11 +71,14 @@ Serve both under the same policy as the example.
 3. Select A through C and inspect C against A, then inspect B.
    Return to the combined comparison and check the original document and reading line.
    Check the highlights across a move, baseline B, the unavailable parent and the literal `<Draft>` name.
+   In **Versions**, check C’s message and the baseline controls in the header. Expect +2 and −2 for C against A.
+   Select C alone. The extra file marks should disappear.
 4. In the probe, make a source with at least 100 items. Log the IDs passed to read and delay the first body with a promise.
    Switch views during the delay. Check that distant bodies stay unloaded.
    Dispose the reader before resolving the promise. Remount in the same container and check that each key triggers one action.
    Check the console for policy errors and the network panel for requests outside the host.
-5. Run `git ribbon --history`. Check earlier paging, details, file marks and the return to a combined comparison.
+5. Run `git ribbon --history`. Check earlier paging, file marks and the return to a combined comparison.
+   In **Commits**, step through the rows. Check the message, parent IDs and both copy buttons, including with the timeline folded.
    Open an offline report with networking disabled. Check rendered Markdown, an image and a binary summary. Add and copy a comment.
    Follow [Check continuous scrolling](#check-continuous-scrolling) and [Check rendered Markdown](#check-rendered-markdown).
 

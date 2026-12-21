@@ -4,7 +4,8 @@ const catalogID = "doc:catalog";
 const versions = [
   { id: "draft,A", day: "2026-03-01", label: "A", subject: "<Draft> field guide", committer: "Lake team" },
   { id: "retained:B", day: "2026-03-02", label: "B", subject: "Retained on the survey branch", committer: "Survey team" },
-  { id: "publish/C", day: "2026-03-02", label: "C", subject: "Published and moved the guide", committer: "Lake team" },
+  { id: "publish/C", day: "2026-03-02", label: "C", subject: "Published and moved the guide", committer: "Lake team",
+    message: "Move the guide into the manual so survey teams can find it." },
   { id: "import,D", day: "2026-03-03", label: "D", subject: "Imported with a purged parent", committer: "Archive team" },
   { id: "verified", day: "2026-03-04", label: "E", subject: "Verified without a text change", committer: "Lake team" },
 ];
@@ -90,7 +91,7 @@ export function mountLibrary(ui, { mountInspector, mountComparison, compare = li
   if (ui.view === "versions") {
     const initial = libraryModel();
     reader = mountInspector(ui.reader, initial, {
-      terms, compare, onItem: showDocument,
+      terms, compare, actions: ui.actions, onItem: showDocument,
       highlights(query, id, signal) {
         signal.throwIfAborted();
         return selectedVersions(query.range)

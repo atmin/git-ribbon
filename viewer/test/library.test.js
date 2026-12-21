@@ -18,7 +18,7 @@ function setup(t, view = "versions", compare) {
   t.after(env.restore);
   const ui = {
     view, reader: env.container(1100), documentLink: env.container(),
-    baseline: env.container(), clear: env.container(),
+    actions: env.container(), baseline: env.container(), clear: env.container(),
   };
   const host = mountLibrary(ui, { mountInspector, mountComparison, compare });
   t.after(host.dispose);
@@ -57,6 +57,12 @@ test("the library compares stored versions, follows a move, and restores the com
   assert.equal(host.reader.position().focus, "publish/C");
   assert.equal(host.reader.position().comparison.id, "doc:guide,1");
   assert.match(ui.reader.textContent, /Version A/);
+  assert.ok(ui.reader.byClass("history-header")[0].contains(ui.actions));
+  get("show-commits").click();
+  assert.match(get("details-text").textContent, /Move the guide into the manual/);
+  assert.equal(get("net-counts").textContent, "");
+  assert.equal(ui.reader.byClass("ribbon-delta")[0].textContent, "+2−2");
+  get("show-files").click();
   await checkMarks([true, false, true, false, false]);
   get("previous-commit").click();
   await host.reader.ready;

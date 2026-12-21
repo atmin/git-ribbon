@@ -48,7 +48,7 @@ Git Ribbon prints the path to a temporary HTML file and opens it in your browser
 
 For past changes, run `git ribbon --history` to open a read-only browser at `HEAD`. Add a branch, tag or commit ID to set the starting point.
 Select a range to compare its combined changes, then use **Previous** and **Next** to step through individual commits.
-Press Ctrl+C to stop the session. [Browse Git history](history.md).
+Open **Commits** for the selected message, parent IDs and copy controls. Press Ctrl+C to stop the session. [Browse Git history](history.md).
 
 <details>
 <summary>Why is a change missing?</summary>

@@ -8,6 +8,7 @@ if (view === "search") {
   const library = mountLibrary({
     view,
     reader: document.querySelector("#reader"),
+    actions: document.querySelector(".library-tools"),
     baseline: document.querySelector("#baseline"),
     clear: document.querySelector("#clear"),
     documentLink: document.querySelector("#document-link"),

@@ -49,7 +49,11 @@
 //   - An item reason makes a summary when the string contains text. The reader skips its body.
 //     A read may return {reason} if a body is unavailable. Use empty strings for known empty text.
 //   - Supply counts with additions and removals as nonnegative safe integers on an item or on the source.
-//     Omit unknown counts. The reader can count a loaded full body. Comparison totals come from the source.
+//     Omit unknown counts. The reader counts validated edits as bodies load. Equal texts give zero on both sides.
+//     Counting never triggers a read or a second diff. An unavailable body needs supplied counts.
+//   - A source total takes precedence. Otherwise the reader adds the counts once every item has them.
+//     It counts each ID once and omits totals outside the safe integer range. A single item needs only its own counts.
+//     Set source.aggregate to false when the items overlap or represent alternatives.
 //   - An optional notice is plain text. An empty items array shows an empty comparison and does not call read.
 //
 // Use the same ID for an item through a move.
@@ -91,10 +95,17 @@
 //
 // The required compare(query, signal) callback returns a comparison source or a promise for one.
 // The host resolves the endpoints and chooses how to handle missing versions.
-// Optional details(query, signal) supplies plain text. The inspector supplies the selected title.
+// A comparison source follows the same counting rules as a standalone comparison.
+// The inspector never adds counts across entries to calculate a range total.
+//
+// Optional details(query, signal) supplies plain text while the entry list is open.
+// The inspector shows it below the inspected or single entry, or after the list for a combined range.
+// Optional actions is one host-owned element. The inspector moves it into the header once and detaches it on disposal.
+// The host supplies the controls, handles their events and allows them to wrap on narrow screens.
 // Optional highlights(query, itemID, signal) supplies matching entry IDs for the active item in the outer range.
 // An empty array means zero matches. An unavailable answer leaves the marks clear.
-// The inspector filters IDs to the selected range. Leave model.highlights to the individual timeline mount.
+// The inspector skips single selections. During inspection, it marks matches throughout the outer range.
+// Leave model.highlights to the individual timeline mount.
 // Data callbacks can return values or promises. Use their abort signals to cancel requests.
 // Work for an obsolete selection or a disposed mount cannot update the display.
 //
@@ -198,7 +209,8 @@
 // Supply model.entries in display order, oldest first. Each entry has a unique
 // opaque string id, a civil day in YYYY-MM-DD form, a label and a subject.
 // Optionally supply committer as a display name and additions and removals as
-// nonnegative line counts.
+// nonnegative line counts. An optional plain message gives the reason separately from the subject.
+// The list expands long messages for the inspected or single entry.
 // Supply model.range as ordered endpoint IDs { first, last } or null.
 // Supply model.focus as an inspected ID inside the range or null.
 // Set model.hasEarlier when the oldest visible bucket may be incomplete.
@@ -314,6 +326,8 @@
 // # Navigation and reading position
 //
 // The handle from mount supports navigation in both views of prepared input.
+// For full prepared input, lineCounts returns { additions, removals } from the validated runs.
+// It returns undefined for raw input and excerpts.
 // Raw input supports navigation only in Split. The viewer handles Up and Down
 // in Split by default. Pass { keys: false } to disable that handler.
 // For arrow navigation in both views, install a key handler in the host

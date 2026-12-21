@@ -25,7 +25,7 @@ Open the loopback URL printed by the server. Stop it with Ctrl+C.
 
 Open `/` to try the two viewers with independent scrolling.
 
-1. At a window size of 1280 by 640 pixels, Review and History should both show Side by side. Click a line in Review and press Down twice. Only the page should scroll.
+1. At a window size of 1280 by 640 pixels, Review and History should both show Side by side. Click a line in Review and press Down twice. The page scrolls only as needed. History should stay in place.
 2. Scroll down to History. Click a line there and press Down and Up. Only the History panel should scroll. A text selection should keep the arrow keys.
 3. Switch Review to Unified. Compare the patch with the “two hunks” case in [the shared fixtures](../../test/diff-cases.json). History should keep its own view.
 4. Choose **Close comparison**. The History viewer should disappear. Choose **Show comparison** and check for one fresh comparison. Review should keep its place.
@@ -48,7 +48,7 @@ The Imported row demonstrates a version with an unavailable parent.
 Open `/library` to search the library and `/library/document` to read the guide.
 The document loads CSS alone. It uses the same theme as the navigation and search.
 Open `/library/versions` for the inspector. Use **Baseline** to compare C against the retained version.
-Inspect C and B, then use **All 3 versions** to return to the combined comparison.
+Open **Versions** and inspect C to read its message and details. Inspect B, then choose **All 3 versions** to restore the combined comparison.
 The guide and catalog keep distinct IDs when one reuses the other's path.
 Use **Clear selection** to clear the comparison and its document link.
 Open `/library/review` for a single comparison with a review note.
@@ -126,6 +126,9 @@ const reader = mountComparison(document.querySelector("#reader"), source);
 await reader.ready;
 ```
 
+The reader counts the lines from the edits as each full body loads. This change shows +1 and −1.
+For several items, the total waits for exact counts on every item. Supply `source.counts` for an immediate total.
+If the items represent alternatives, set `source.aggregate = false` to skip the sum.
 Call `reader.dispose()` before removing the container or mounting another source.
 
 ### History inspector
@@ -171,6 +174,8 @@ await reader.ready;
 
 Call `reader.update(model)` with a new model when your host changes the selection.
 Call `reader.dispose()` before removing the inspector.
+The [library fixture](library.js) passes the host’s controls as `options.actions` and supplies C’s reason in `entry.message`.
+The inspector keeps the controls in its header across updates and detaches them on disposal.
 The [viewer package](../../doc.go) documents optional details, highlights, paging and selection callbacks.
 
 ### Go counts and a unified patch

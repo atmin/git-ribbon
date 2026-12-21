@@ -40,7 +40,7 @@ In a trusted repository, run `git ribbon` to review staged and unstaged changes 
 
 Run `git ribbon --history` for a read-only view of first-parent history. Scroll left for earlier commits and zoom between **Commits**, **Days** and **Months**.
 Select a range to see its combined diff. Use **Previous** and **Next** to read each commit, even with the timeline folded.
-Timeline marks show which selected commits changed the file you are reading. [Browse Git history](docs/history.md).
+Open **Commits** for messages and details. Timeline marks show which selected commits changed the current file. [Browse Git history](docs/history.md).
 
 ## Compare images
 
