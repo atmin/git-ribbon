@@ -32,7 +32,7 @@ func HistoryAssets() (map[string][]byte, error) {
 		}
 		assets["internal/report/"+name] = data
 	}
-	for _, name := range []string{"viewer.js", "viewer.css", "ribbon-history.js", "ribbon-history.css"} {
+	for _, name := range []string{"viewer.js", "viewer.css", "ribbon-history.js", "ribbon-history.css", "ribbon-theme.css"} {
 		data, err := viewer.Assets.ReadFile(name)
 		if err != nil {
 			return nil, fmt.Errorf("read viewer asset %s: %w", name, err)

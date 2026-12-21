@@ -19,7 +19,7 @@ func TestAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"ribbon-history.css", "ribbon-history.js", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"ribbon-history.css", "ribbon-history.js", "ribbon-theme.css", "viewer.css", "viewer.js"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("assets = %v, want %v", names, want)
 	}
 	history, err := Assets.ReadFile("ribbon-history.js")
@@ -71,6 +71,7 @@ func TestAssets(t *testing.T) {
 
 func TestStyles(t *testing.T) {
 	t.Run("history", testHistoryStyles)
+	t.Run("theme", testThemeStyles)
 	data, err := Assets.ReadFile("viewer.css")
 	if err != nil {
 		t.Fatal(err)
@@ -242,6 +243,50 @@ func testHistoryStyles(t *testing.T) {
 	for _, bad := range []string{"@import", "url(", "@font-face", "\r"} {
 		if strings.Contains(string(data), bad) {
 			t.Errorf("history styles contain %q", bad)
+		}
+	}
+}
+
+func testThemeStyles(t *testing.T) {
+	data, err := Assets.ReadFile("ribbon-theme.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(data), "")
+	scope := regexp.MustCompile(`^\.gr-theme(?:$|[ :\[>])`)
+	for _, rule := range regexp.MustCompile(`([^{}]+)\{`).FindAllStringSubmatch(css, -1) {
+		head := strings.TrimSpace(rule[1])
+		if strings.HasPrefix(head, "@media ") {
+			continue
+		}
+		for _, selector := range strings.Split(head, ",") {
+			if !scope.MatchString(strings.TrimSpace(selector)) {
+				t.Errorf("theme selector %q is not scoped", selector)
+			}
+		}
+	}
+	for _, text := range []string{
+		"--gr-theme-paper:", "--gr-theme-ink:", "--gr-theme-muted:", "--gr-theme-bar:", "--gr-theme-border:",
+		"--gr-theme-focus:", "--gr-theme-selection:", "--gr-theme-added:", "--gr-theme-removed:",
+		"--gr-theme-sans:", "--gr-theme-mono:", "--gr-theme-text-size:", "--gr-theme-line-height:",
+		"--gr-theme-space:", "--gr-theme-radius:",
+		".gr-nav", ".gr-link", ".gr-action", ".gr-search", ".gr-result", ".gr-notice",
+		".gr-prose", ".gr-list", ".gr-table", ".gr-code",
+		":hover", ":focus-visible", "aria-pressed", ":disabled", "(prefers-color-scheme: dark)",
+		"(forced-colors: active)", "(pointer: coarse)",
+	} {
+		if !strings.Contains(css, text) {
+			t.Errorf("theme styles lack %q", text)
+		}
+	}
+	_, forced, _ := strings.Cut(css, "@media (forced-colors: active)")
+	selected := regexp.MustCompile(`\.gr-result\[aria-current\][^{]*\{([^}]*)\}`).FindStringSubmatch(forced)
+	if len(selected) != 2 || !strings.Contains(selected[1], "background: Highlight;") || strings.Contains(selected[1], "outline") {
+		t.Error("forced-color selection must leave the outline available for keyboard focus")
+	}
+	for _, bad := range []string{"@import", "url(", "@font-face", "\r"} {
+		if strings.Contains(string(data), bad) {
+			t.Errorf("theme styles contain %q", bad)
 		}
 	}
 }

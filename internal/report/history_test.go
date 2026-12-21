@@ -1,10 +1,13 @@
 package report
 
 import (
+	"bytes"
 	"path"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/atmin/git-ribbon/viewer"
 )
 
 func TestHistoryAssets(t *testing.T) {
@@ -13,7 +16,7 @@ func TestHistoryAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
-		"", "viewer/viewer.js", "viewer/viewer.css", "viewer/ribbon-history.js", "viewer/ribbon-history.css",
+		"", "viewer/viewer.js", "viewer/viewer.css", "viewer/ribbon-history.js", "viewer/ribbon-history.css", "viewer/ribbon-theme.css",
 		"internal/report/history.js", "internal/report/history.css", "internal/report/history-load.js",
 		"internal/report/page.js", "internal/report/page.css", "internal/report/prism.js",
 		"internal/report/markdown.js", "internal/report/images.js", "internal/report/gif.js",
@@ -54,6 +57,15 @@ func TestHistoryAssets(t *testing.T) {
 		t.Error("history does not mount the shared Files reader with on-demand records")
 	}
 	html := string(assets[""])
+	theme, err := viewer.Assets.ReadFile("ribbon-theme.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(assets["viewer/ribbon-theme.css"], theme) ||
+		strings.Count(html, `href="viewer/ribbon-theme.css"`) != 1 ||
+		!strings.Contains(html, `<html lang="en" class="gr-theme">`) {
+		t.Error("history must use the exact theme asset once on its root")
+	}
 	for _, removed := range []string{`id="file-list"`, `id="previous-file"`, `id="next-file"`} {
 		if strings.Contains(html, removed) {
 			t.Errorf("history duplicates the reader control %s", removed)

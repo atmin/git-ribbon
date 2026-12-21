@@ -58,6 +58,13 @@ func TestWrite(t *testing.T) {
 	if !strings.Contains("; "+csp[1]+";", "; img-src blob:;") || strings.Count(csp[1], "img-src") != 1 {
 		t.Errorf("expected exactly img-src blob: in %s", csp[1])
 	}
+	theme, err := viewer.Assets.ReadFile("ribbon-theme.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(html, string(theme)) != 1 || !strings.Contains(html, `<html lang="en" class="gr-theme">`) {
+		t.Fatal("expected a single theme and a themed report root")
+	}
 	const entry = "\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });\n"
 	for _, asset := range []struct{ tag, start, name, host, tail string }{
 		{"style", "<style>", "viewer.css", "page.css", ""},
@@ -70,6 +77,9 @@ func TestWrite(t *testing.T) {
 		host, err := os.ReadFile(asset.host)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if asset.tag == "style" {
+			source = []byte(string(theme) + "\n" + string(source))
 		}
 		if asset.tag == "script" {
 			comments, err := os.ReadFile("comments.js")

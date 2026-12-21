@@ -60,6 +60,10 @@ func (d *documentWriter) write(parts ...string) error {
 // Write streams a complete offline review and counts the bytes written, even on
 // failure. An empty comparison writes nothing. The caller owns the destination.
 func Write(w io.Writer, scope gitdiff.Scope, files Files) (int64, error) {
+	theme, err := viewer.Assets.ReadFile("ribbon-theme.css")
+	if err != nil {
+		return 0, fmt.Errorf("read Ribbon theme: %w", err)
+	}
 	css, err := viewer.Assets.ReadFile("viewer.css")
 	if err != nil {
 		return 0, fmt.Errorf("read viewer styles: %w", err)
@@ -68,7 +72,7 @@ func Write(w io.Writer, scope gitdiff.Scope, files Files) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read viewer module: %w", err)
 	}
-	style := string(css) + "\n" + pageCSS
+	style := string(theme) + "\n" + string(css) + "\n" + pageCSS
 	script := string(js) + "\n" + prismJS + "\n" + markdownJS + "\n" + commentsJS + "\n" + gifJS + "\n" + imagesJS + "\n" + pageJS +
 		"\nstartReport(document, (container, record, options) => mount(container, record, { ...options, prism: reportPrism, formatter: reportMarkdown }), undefined, { ...reportImages, gif: reportGIF });\n"
 	policy := "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
@@ -79,7 +83,7 @@ func Write(w io.Writer, scope gitdiff.Scope, files Files) (int64, error) {
 	data := func(id, encoded string) error {
 		if d.n == 0 {
 			if err := d.write(`<!doctype html>
-<html lang="en">
+<html lang="en" class="gr-theme">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="`, policy, `">
