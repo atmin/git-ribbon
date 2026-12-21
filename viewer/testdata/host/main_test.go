@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +27,16 @@ func TestRoutes(t *testing.T) {
 		{"GET", "/-/static/ribbon-history.js", "ribbon-history.js", "javascript", 200},
 		{"GET", "/-/static/ribbon-history.css", "ribbon-history.css", "text/css", 200},
 		{"GET", "/history", "history.html", "text/html", 200},
+		{"GET", "/library", "", "text/html", 200},
+		{"HEAD", "/library/document", "", "text/html", 200},
+		{"POST", "/library/versions", "", "", 405},
+		{"GET", "/-/static/library.css", "library.css", "text/css", 200},
+		{"GET", "/-/static/library.js", "library.js", "javascript", 200},
+		{"GET", "/-/static/library-start.js", "library-start.js", "javascript", 200},
+		{"GET", "/-/static/ribbon-theme.css", "ribbon-theme.css", "text/css", 200},
+		{"GET", "/-/static/ribbon-comparison.js", "ribbon-comparison.js", "javascript", 200},
+		{"GET", "/-/static/ribbon-inspector.js", "ribbon-inspector.js", "javascript", 200},
+		{"GET", "/-/static/ribbon-inspector.css", "ribbon-inspector.css", "text/css", 200},
 		{"GET", "/-/static/example-start.js", "example-start.js", "javascript", 200},
 		{"GET", "/-/static/example.js", "example.js", "javascript", 200},
 		{"GET", "/-/static/example.css", "example.css", "text/css", 200},
@@ -51,7 +62,7 @@ func TestRoutes(t *testing.T) {
 				return
 			}
 			fs := host
-			if strings.HasPrefix(tc.file, "viewer.") || strings.HasPrefix(tc.file, "ribbon-history.") {
+			if strings.HasPrefix(tc.file, "viewer.") || strings.HasPrefix(tc.file, "ribbon-") {
 				fs = viewer.Assets
 			}
 			want, err := fs.ReadFile(tc.file)
@@ -131,5 +142,49 @@ func TestHistoryPage(t *testing.T) {
 	}
 	if regexp.MustCompile(`(?m)^import |\bfetch\s*\(|startReport|createReview`).Match(source) {
 		t.Error("example.js must use only injected mounts and local fixtures")
+	}
+}
+
+func TestLibrary(t *testing.T) {
+	handler := routes()
+	inline := regexp.MustCompile(`(?i)\son[a-z]+\s*=|\sstyle\s*=|<style|javascript:|(src|href)="(https?:)?//`)
+	for _, page := range []struct {
+		path     string
+		want     []string
+		styles   []string
+		launcher bool
+	}{
+		{"/library", []string{`type="search"`, `class="gr-result"`}, nil, true},
+		{"/library/document", []string{`class="gr-table"`, `class="gr-code"`}, nil, false},
+		{"/library/versions", []string{`id="baseline"`}, []string{"viewer", "ribbon-reader", "ribbon-history", "ribbon-inspector"}, true},
+		{"/library/review", []string{`id="reader"`}, []string{"viewer", "ribbon-reader"}, true},
+	} {
+		t.Run(page.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest("GET", page.path, nil))
+			body := w.Body.String()
+			if w.Code != 200 || w.Header().Get("Content-Security-Policy") != CSP ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" || inline.MatchString(body) {
+				t.Fatalf("unexpected page response: %d %v", w.Code, w.Header())
+			}
+			for _, text := range append(page.want, `/-/static/ribbon-theme.css`) {
+				if !strings.Contains(body, text) {
+					t.Errorf("missing %q", text)
+				}
+			}
+			var styles []string
+			for _, match := range regexp.MustCompile(`<link rel="stylesheet" href="/-/static/([a-z-]+)\.css">`).FindAllStringSubmatch(body, -1) {
+				styles = append(styles, match[1])
+			}
+			wantStyles := append([]string{"ribbon-theme"}, page.styles...)
+			wantStyles = append(wantStyles, "library")
+			if !slices.Equal(styles, wantStyles) {
+				t.Errorf("styles = %v, want %v", styles, wantStyles)
+			}
+			if strings.Contains(body, `<script type="module" src="/-/static/library-start.js"></script>`) != page.launcher ||
+				(!page.launcher && strings.Contains(body, "<script")) {
+				t.Errorf("unexpected library launcher for %s", page.path)
+			}
+		})
 	}
 }

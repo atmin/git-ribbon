@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" class="gr-theme">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · Field Library</title>
+  <link rel="stylesheet" href="/-/static/ribbon-theme.css">
+  {{if or (eq .View "versions") (eq .View "review")}}
+  <link rel="stylesheet" href="/-/static/viewer.css">
+  <link rel="stylesheet" href="/-/static/ribbon-reader.css">
+  {{end}}
+  {{if eq .View "versions"}}
+  <link rel="stylesheet" href="/-/static/ribbon-history.css">
+  <link rel="stylesheet" href="/-/static/ribbon-inspector.css">
+  {{end}}
+  <link rel="stylesheet" href="/-/static/library.css">
+  {{if ne .View "document"}}<script type="module" src="/-/static/library-start.js"></script>{{end}}
+</head>
+<body data-view="{{.View}}">
+  <nav class="gr-nav" aria-label="Library">
+    <a class="gr-link" href="/library">Field Library</a>
+    <a class="gr-link" href="/library/document">Guide</a>
+    <a class="gr-link" href="/library/versions">Versions</a>
+    <a class="gr-link" href="/library/review">Review</a>
+    <a class="gr-link" href="/">Viewer examples</a>
+  </nav>
+
+  {{if eq .View "search"}}
+  <main class="library-page gr-prose">
+    <h1>Find a document</h1>
+    <label for="search">Search the library</label>
+    <input id="search" class="gr-search" type="search" placeholder="Guide or catalog">
+    <ul class="library-results">
+      <li><a class="gr-result" href="/library/document">Field guide</a></li>
+      <li><a class="gr-result" href="/library/versions">Catalog versions</a></li>
+    </ul>
+  </main>
+  {{else if eq .View "document"}}
+  <main class="library-page gr-prose">
+    <h1>Field guide</h1>
+    <p>Use the site log to record what changed and when the team observed it.</p>
+    <ul class="gr-list">
+      <li>Give every site a stable identifier.</li>
+      <li>Record dates with each observation.</li>
+    </ul>
+    <table class="gr-table">
+      <thead><tr><th scope="col">Field</th><th scope="col">Example</th></tr></thead>
+      <tbody><tr><td>Site</td><td>ridge-01</td></tr><tr><td>State</td><td>Open</td></tr></tbody>
+    </table>
+    <pre class="gr-code" tabindex="0"><code>site: ridge-01
+state: open</code></pre>
+  </main>
+  {{else}}
+  <main class="library-workbench">
+    {{if eq .View "versions"}}
+    <div class="library-tools">
+      <label for="baseline">Baseline</label>
+      <select class="gr-action" id="baseline">
+        <option value="draft">A · Draft</option>
+        <option value="retained">B · Retained</option>
+      </select>
+      <button class="gr-action" id="clear" type="button">Clear selection</button>
+      <a class="gr-link" id="document-link" hidden>Open current document</a>
+    </div>
+    {{end}}
+    <section id="reader" aria-label="{{.Title}}"></section>
+  </main>
+  {{end}}
+</body>
+</html>

@@ -2,8 +2,10 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
+	"html/template"
 	"log"
 	"net"
 	"net/http"
@@ -17,8 +19,10 @@ import (
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 const static = "/-/static/"
 
-//go:embed index.html host.css host.js start.js history.html example.css example.js example-start.js
+//go:embed index.html host.css host.js start.js history.html example.css example.js example-start.js library.html library.css library.js library-start.js
 var host embed.FS
+
+var libraryPage = template.Must(template.ParseFS(host, "library.html"))
 
 func routes() http.Handler {
 	mux := http.NewServeMux()
@@ -27,7 +31,23 @@ func routes() http.Handler {
 	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, host, "history.html")
 	})
-	for _, name := range []string{"host.css", "host.js", "start.js", "example.css", "example.js", "example-start.js"} {
+	for _, library := range []struct{ Path, View, Title string }{
+		{"/library", "search", "Library"},
+		{"/library/document", "document", "Field guide"},
+		{"/library/versions", "versions", "Versions"},
+		{"/library/review", "review", "Review"},
+	} {
+		mux.HandleFunc("GET "+library.Path, func(w http.ResponseWriter, r *http.Request) {
+			var body bytes.Buffer
+			if err := libraryPage.ExecuteTemplate(&body, "library.html", library); err != nil {
+				http.Error(w, "Could not render the library.", http.StatusInternalServerError)
+				return
+			}
+			http.ServeContent(w, r, "library.html", time.Time{}, bytes.NewReader(body.Bytes()))
+		})
+	}
+	for _, name := range []string{"host.css", "host.js", "start.js", "example.css", "example.js", "example-start.js",
+		"library.css", "library.js", "library-start.js"} {
 		mux.Handle("GET "+static+name, http.StripPrefix(static, page))
 	}
 	mux.Handle("GET "+static, http.StripPrefix(static, http.FileServerFS(viewer.Assets)))
