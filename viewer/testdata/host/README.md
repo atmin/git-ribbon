@@ -1,7 +1,7 @@
 # Host Git Ribbon components in another Go module
 
 The example serves the embedded assets at `/-/static/` under a same-origin Content Security Policy.
-Both pages use in-memory fixtures. They run locally without Git.
+The pages use in-memory fixtures and run locally without Git.
 
 From the Git Ribbon root, copy this directory to a temporary module and run the example.
 
@@ -42,6 +42,166 @@ Choose a file to see matching versions. Toggle **Highlight file changes** to cle
 Choose **Use Draft as baseline** while viewing the combined comparison.
 From an inspection, choose **All N versions** to return to the combined file and scroll offset.
 The Imported row demonstrates a version with an unavailable parent.
+
+## Field Library
+
+Open `/library` to search the library and `/library/document` to read the guide.
+The document loads CSS alone. It uses the same theme as the navigation and search.
+Open `/library/versions` for the inspector. Use **Baseline** to compare C against the retained version.
+Inspect C and B, then use **All 3 versions** to return to the combined comparison.
+The guide and catalog keep distinct IDs when one reuses the other's path.
+Use **Clear selection** to clear the comparison and its document link.
+Open `/library/review` for a single comparison with a review note.
+See the [library fixture](library.js) and [launcher](library-start.js) for the routes' browser code.
+
+## Embed the theme and readers
+
+Register the [asset file system](../../assets.go) under a same-origin static prefix.
+
+```go
+mux.Handle("GET /-/static/", http.StripPrefix("/-/static/", http.FileServerFS(viewer.Assets)))
+```
+
+Serve your own JavaScript files under the same prefix so their imports resolve.
+Keep each reader in its own element. Give it bounded height and allow it to shrink with its column.
+For example, set `height: 32rem; min-width: 0; min-height: 0` on `#reader` in your own stylesheet.
+
+### Theme alone
+
+Save the following as a page. A reading page can use it without a module script.
+
+```html
+<!doctype html>
+<html lang="en" class="gr-theme">
+<meta charset="utf-8">
+<title>Field Library</title>
+<link rel="stylesheet" href="/-/static/ribbon-theme.css">
+<nav class="gr-nav"><a class="gr-link" href="/library">Library</a></nav>
+<main class="gr-prose">
+  <h1>Field guide</h1>
+  <p>Record the site identifier with every observation.</p>
+  <pre class="gr-code" tabindex="0"><code>site: ridge-01</code></pre>
+</main>
+</html>
+```
+
+The [viewer package](../../doc.go) lists the classes and custom properties.
+Apply `gr-theme` to a section to limit its scope to that section.
+
+### Single comparison
+
+Use this page and save its module as `/-/static/guide-comparison.js`.
+Serve the stylesheet for the reader height from `/-/static/host-layout.css`.
+
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Guide comparison</title>
+<link rel="stylesheet" href="/-/static/ribbon-theme.css">
+<link rel="stylesheet" href="/-/static/viewer.css">
+<link rel="stylesheet" href="/-/static/ribbon-reader.css">
+<link rel="stylesheet" href="/-/static/host-layout.css">
+<main id="reader"></main>
+<script type="module" src="/-/static/guide-comparison.js"></script>
+</html>
+```
+
+```js
+import { mountComparison } from "./ribbon-comparison.js";
+
+const source = {
+  items: [{ id: "doc:guide,1", path: "guide.md", status: "Revised" }],
+  read(id, signal) {
+    signal.throwIfAborted();
+    if (id !== "doc:guide,1") return { reason: "Document unavailable." };
+    return {
+      oldName: "Draft", newName: "Approved",
+      oldText: "Draft guide\n", newText: "Approved guide\n",
+    };
+  },
+};
+
+const reader = mountComparison(document.querySelector("#reader"), source);
+await reader.ready;
+```
+
+Call `reader.dispose()` before removing the container or mounting another source.
+
+### History inspector
+
+Use the single comparison page with two more stylesheets after `ribbon-reader.css`.
+Link `/-/static/ribbon-history.css` followed by `/-/static/ribbon-inspector.css`.
+Use `/-/static/guide-inspector.js` as the page's module and save the following to that path.
+
+```js
+import { mountInspector } from "./ribbon-inspector.js";
+
+const versions = [
+  { id: "draft,A", day: "2026-03-01", label: "A", subject: "Draft the guide", text: "Draft guide\n" },
+  { id: "approved:B", day: "2026-03-02", label: "B", subject: "Approve the guide", text: "Approved guide\n" },
+];
+const itemID = "doc:guide,1";
+const model = {
+  key: "library:1", entries: versions,
+  range: { first: "draft,A", last: "approved:B" }, focus: null,
+};
+const reader = mountInspector(document.querySelector("#reader"), model, {
+  terms: { entry: "version", entries: "versions", item: "document", items: "documents" },
+  compare({ range, focus }, signal) {
+    signal.throwIfAborted();
+    const first = versions.findIndex(version => version.id === (focus ?? range.first));
+    const after = versions.find(version => version.id === (focus ?? range.last));
+    const before = versions[first - 1];
+    return {
+      items: [{ id: itemID, path: "guide.md" }],
+      read(id, bodySignal) {
+        bodySignal.throwIfAborted();
+        if (id !== itemID) return { reason: "Document unavailable." };
+        return {
+          oldName: before?.label ?? "Before A", newName: after.label,
+          oldText: before?.text ?? "", newText: after.text,
+        };
+      },
+    };
+  },
+});
+await reader.ready;
+```
+
+Call `reader.update(model)` with a new model when your host changes the selection.
+Call `reader.dispose()` before removing the inspector.
+The [viewer package](../../doc.go) documents optional details, highlights, paging and selection callbacks.
+
+### Go counts and a unified patch
+
+In a module that requires `github.com/atmin/git-ribbon`, save this as `main.go` and run `go run .`.
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/atmin/git-ribbon/textdiff"
+)
+
+func main() {
+	diff := textdiff.Compare("old\n", "new\n")
+	added, removed := diff.Counts()
+	fmt.Printf("+%d -%d\n", added, removed)
+	fmt.Print(diff.Unified("before.txt", "after.txt"))
+}
+```
+
+```diff
++1 -1
+--- before.txt
++++ after.txt
+@@ -1 +1 @@
+-old
++new
+```
 
 ## Mount any subset
 

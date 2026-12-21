@@ -1,4 +1,6 @@
-// Package textdiff compares text and produces unified patches without running Git.
+// Package textdiff compares text with the Go standard library.
+// Use Compare once to get both line counts and a unified patch.
+// The patch format matches raw Unified in the browser viewer.
 package textdiff
 
 import (
@@ -24,8 +26,9 @@ type Diff struct {
 	added, removed int
 }
 
-// Compare compares the bytes of two texts, keeping each line ending.
+// Compare compares two strings by LF-delimited lines. It preserves CR bytes and missing final newlines.
 // It retains common ends and replaces the middle if the search exceeds its trace budget.
+// An empty string has zero lines.
 func Compare(oldText, newText string) Diff {
 	if oldText == newText {
 		return Diff{}
@@ -151,13 +154,15 @@ func backtrack(trace [][]int, oldLines, newLines []string) []operation {
 	return ops
 }
 
-// Counts returns the numbers of added and removed lines.
+// Counts returns the numbers of added and removed lines in that order.
+// A changed line contributes one addition and one removal.
 func (d Diff) Counts() (added, removed int) {
 	return d.added, d.removed
 }
 
-// Unified returns a unified patch with three context lines and the supplied names.
-// It returns an empty string for equal texts.
+// Unified returns a unified patch with up to three lines of context on each side of a change.
+// Pass display names for the old and new file headers.
+// A missing final newline appears as a patch marker. Equal texts produce an empty string.
 func (d Diff) Unified(oldName, newName string) string {
 	if d.added == 0 && d.removed == 0 {
 		return ""

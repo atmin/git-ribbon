@@ -53,6 +53,32 @@ For documentation alone, check links and read the changed text against the curre
 Always run `git diff --cached --check` and inspect the staged changes before committing.
 Run the full checks again on the final commit, including any fixups. Report any check that could not run.
 
+### Check the shared theme and inspector by hand
+
+Use the [standalone example](viewer/testdata/host/README.md) and a disposable Git repository.
+Try Safari and Chromium with light and dark themes. Record the browser version, viewport, result and any check you could not run.
+For the probes below, add a temporary page and module to a disposable copy of the example.
+Serve both under the same policy as the example.
+
+1. Open `/`, `/history` and `/library`. Try the search, reading page, keyboard focus, contrast and controls.
+   In the probe, place `gr-theme` on one section. Compare controls with the same class inside and beside that section.
+2. At 1280 and 390 CSS pixels, test both sidebar tabs, resizing, folding and keyboard change navigation.
+   Put the reader in a narrow panel on a wide page and check the sticky toolbar, clipping and page overflow.
+   In the probe, put a 450-pixel reader in a 700-pixel panel with overflow scrolling.
+   Add space above and below the reader and panel so both the panel and page can scroll.
+   Set nonzero page and panel offsets before mounting. Check both offsets after initial display, a Unified jump and a Split jump.
+   Repeat with the library fixture. Check that the target stays below the sticky toolbar in both Split panes.
+3. Select A through C and inspect C against A, then inspect B.
+   Return to the combined comparison and check the original document and reading line.
+   Check the highlights across a move, baseline B, the unavailable parent and the literal `<Draft>` name.
+4. In the probe, make a source with at least 100 items. Log the IDs passed to read and delay the first body with a promise.
+   Switch views during the delay. Check that distant bodies stay unloaded.
+   Dispose the reader before resolving the promise. Remount in the same container and check that each key triggers one action.
+   Check the console for policy errors and the network panel for requests outside the host.
+5. Run `git ribbon --history`. Check earlier paging, details, file marks and the return to a combined comparison.
+   Open an offline report with networking disabled. Check rendered Markdown, an image and a binary summary. Add and copy a comment.
+   Follow [Check continuous scrolling](#check-continuous-scrolling) and [Check rendered Markdown](#check-rendered-markdown).
+
 ## Reproduce the Prism tokenizer
 
 [The report tokenizer](internal/report/prism.js) comes from Prism 1.30.0 under the MIT license.

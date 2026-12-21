@@ -2,6 +2,128 @@
 //
 // Importing the package needs neither a browser nor Git. A host serves the files of [Assets] unchanged.
 //
+// # Browser assets
+//
+// Serve these files together from one static directory under your origin.
+// For a standalone comparison, link ribbon-theme.css, viewer.css and ribbon-reader.css in that order.
+// Import mountComparison from ribbon-comparison.js.
+// For an inspector, append ribbon-history.css and ribbon-inspector.css in that order.
+// Import mountInspector from ribbon-inspector.js.
+// Their relative imports also use viewer.js, ribbon-reader.js, ribbon-markdown.js and, for the inspector, ribbon-history.js.
+// Keep ribbon-reader.js and ribbon-markdown.js available as implementation files.
+// The [Assets] file system also supports the individual mounts described below.
+//
+// Give each new mount its own container with the available width and a bounded height.
+// In a grid or flex layout, allow its container to shrink with min-width and min-height set to zero.
+// The mount provides its own scroll area and sticky controls.
+// Layout follows the available container width.
+// The standalone comparison starts with its tree open above 700 CSS pixels by default.
+//
+// # Theme
+//
+// Link ribbon-theme.css on its own for a theme without JavaScript.
+// Put gr-theme on a section or on the root of a page.
+// Each new mount sets gr-theme on its own wrapper.
+// Use gr-nav for navigation, gr-link for links, gr-action for controls and gr-search for a search input.
+// Use gr-result for a result row and gr-notice for a message.
+// Use gr-prose for a document, gr-list for lists, gr-table for tables and gr-code for inline code or a pre element.
+// Set aria-pressed on a selected action or aria-current on a result.
+// The theme follows the system color scheme and supports keyboard focus, forced colors and coarse pointers.
+//
+// Override the following custom properties on the themed element or a descendant.
+// Each name has the --gr-theme- prefix.
+//
+//   - paper, ink, muted, bar, border, control-border, focus, selected-ink and selection set surface and control colors.
+//   - added, removed, comment, json and markdown set accent colors.
+//   - sans, mono, text-size, control-size, prose-size, line-height and prose-line-height set type.
+//   - space, radius and target set spacing, rounding and the minimum control height.
+//
+// # Standalone comparison
+//
+// Call mountComparison(container, source, options = {}) with one immutable source.
+//
+//   - items is an ordered array of descriptors. Each needs a unique nonempty string id and a nonempty display path.
+//     Optional previousPath, status and note are display strings.
+//   - read(id, signal) returns a full raw or prepared text comparison, or a promise for one.
+//     Full raw text supplies oldName, newName, oldText and newText. Full prepared text supplies oldName, newName, original and edits.
+//   - An item reason makes a summary when the string contains text. The reader skips its body.
+//     A read may return {reason} if a body is unavailable. Use empty strings for known empty text.
+//   - Supply counts with additions and removals as nonnegative safe integers on an item or on the source.
+//     Omit unknown counts. The reader can count a loaded full body. Comparison totals come from the source.
+//   - An optional notice is plain text. An empty items array shows an empty comparison and does not call read.
+//
+// Use the same ID for an item through a move.
+// The reader uses previousPath (or path if omitted) for the old side and path for the new side.
+// These paths guide syntax and Markdown detection. The body names label the panes.
+// The lower-level mount uses its oldName and newName for both purposes.
+// The host checks any IDs from its data source.
+// The reader validates the data and renders labels as text.
+// Invalid source descriptors throw at mount time. Invalid or rejected body reads show an error with retry.
+// An explicit reason shows an unavailable state without retry.
+//
+// Options accept terms, prism, onItem, initialPosition and filesOpen.
+// Terms use item and items for singular and plural names, with file and files as defaults.
+// Pass prism for syntax coloring or omit it. Set filesOpen to override the initial tree state.
+// onItem receives the active ID after a successful read or summary.
+// It receives null when the active target clears, including on failure, empty results or disposal.
+// It emits only transitions. An obsolete read cannot restore a target.
+//
+// The handle has ready, select(id), position(), retry() and dispose().
+// ready, select and retry return promises that resolve without a value.
+// The current operation resolves after the active item, empty state or error appears.
+// A superseded operation settles without rendering. An unknown ID leaves the selection alone.
+// position() returns null for an empty comparison or disposed mount.
+// Otherwise it returns a serializable value with the active ID, view, rendered mode, and a line anchor or scroll offset.
+// Treat the value as opaque. Pass it as initialPosition to a fresh mount of the same source.
+// An unknown saved ID falls back to the first item.
+// Dispose before replacing the source or removing the mount. Repeated disposal is safe.
+//
+// # History inspector
+//
+// Call mountInspector(container, model, options).
+// Use the entries and paging flags described under History mounts below.
+// Add a string key that identifies the data and baseline. Change it when the same selection needs a new comparison.
+// Supply entries in display order. Repeated dates keep that order.
+// Both endpoints of range must exist, in order. focus is null or an entry ID inside that range.
+// Supply range: null for no selection, including an empty history.
+// A comparison query is {key, range, focus}. It keeps the inclusive outer range during an inspection.
+// Treat entry and item IDs as opaque strings.
+//
+// The required compare(query, signal) callback returns a comparison source or a promise for one.
+// The host resolves the endpoints and chooses how to handle missing versions.
+// Optional details(query, signal) supplies plain text. The inspector supplies the selected title.
+// Optional highlights(query, itemID, signal) supplies matching entry IDs for the active item in the outer range.
+// An empty array means zero matches. An unavailable answer leaves the marks clear.
+// The inspector filters IDs to the selected range. Leave model.highlights to the individual timeline mount.
+// Data callbacks can return values or promises. Use their abort signals to cancel requests.
+// Work for an obsolete selection or a disposed mount cannot update the display.
+//
+// When canLoadEarlier is true, onEarlier({key, before}, signal) supplies a promise for a page.
+// before is the oldest loaded ID. Return {entries, hasEarlier, canLoadEarlier} for older entries in display order.
+// The inspector coalesces requests for the same key and boundary and rejects duplicate IDs or a page that stalls.
+// It applies a page to the current selection. A current Previous action can step into the new page.
+// A key or boundary change cancels an older request. Retry is available for a current failure.
+//
+// Optional allowSelection(query) returns false to reject a user choice synchronously.
+// A veto keeps the current selection and marks. onSelection(query) reports each accepted user choice once.
+// update(model) changes the selection or data without emitting a selection event.
+// Invalid models throw before replacing the current model. A null range clears the comparison.
+// A layout, zoom or metadata change preserves the current comparison.
+//
+// Options also accept prism, onItem, initialPosition and terms.
+// onItem reports ID transitions and clears the active target with null, as in a standalone comparison.
+// Terms use entry and entries for versions, and item and items for documents.
+// Defaults are commit, commits, file and files.
+// The handle has ready, update(model), position() and dispose().
+// ready and update return promises that resolve without a value after the current comparison, empty state or error appears.
+// position() returns null after disposal. Otherwise it returns an opaque, serializable value.
+// It saves the query, panel, widths, timeline visibility and positions for the inspection and combined range.
+// Keep the same key, range and focus to restore an inspection. A key change clears saved reading positions.
+// Returning from inspection restores the combined reading position.
+// Dispose before removing the mount to cancel outstanding work and release its controls.
+//
+// See testdata/host for runnable examples of the theme, comparison and inspector.
+//
 // # Read-only host
 //
 // Serve viewer.js as an ES module and viewer.css as a stylesheet from [Assets].
@@ -55,6 +177,10 @@
 //
 // Call comparison.dispose() before replacing or removing the container.
 // This releases the listeners and observers and removes the comparison.
+// Raw Unified in mount prints a plain patch. It has no line anchors, folding or change navigation.
+// The standalone comparison and inspector prepare raw bodies for numbered Unified.
+// Numbered Unified has line numbers and uses the same changes and folds as Split.
+//
 // The viewer needs no Git repository, storage or clipboard access. The
 // standalone example in testdata/host demonstrates both scroll containers
 // with external scripts and styles under a same-origin policy.
@@ -63,7 +189,7 @@
 //
 // Serve ribbon-history.js and ribbon-history.css from [Assets] when a page uses
 // the timeline or commit list. Both mounts take a container, a model and
-// optional callbacks. Each container belongs to its mount.
+// optional callbacks and terms. Each container belongs to its mount.
 //
 //	import { mountTimeline, mountCommitList } from "./ribbon-history.js";
 //	const timeline = mountTimeline(track, model, { onSelect });

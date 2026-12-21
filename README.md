@@ -72,4 +72,5 @@ Each HTML report includes the Prism 1.30.0 tokenizer and its [MIT license notice
 The project does not accept external contributions. Please don’t send patches or pull requests.
 
 The [development guide](DEVELOPMENT.md) explains how to test and review changes.
-To embed the [Go viewer package](viewer/doc.go), see the [standalone example](viewer/testdata/host/README.md).
+For a browser theme, comparison or history inspector, see the [viewer package](viewer/doc.go) and [standalone example](viewer/testdata/host/README.md).
+For line counts and unified patches in Go, use [textdiff](textdiff/diff.go).
