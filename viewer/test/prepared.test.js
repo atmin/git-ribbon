@@ -377,3 +377,17 @@ test("prepared input over a limit gives Unified, with no observer or split work"
     assert.equal(c.children.length, 0);
   });
 });
+
+test("numbered and Split views use the host noun for missing newlines", () => {
+  withDom((env) => {
+    const input = prep("old", [[0, 1, "new"]]);
+    for (const [view, width] of [["split", 1000], ["unified", 600]]) {
+      for (const item of ["file", "document"]) {
+        const c = env.container(width);
+        const h = mount(c, input, { view, item });
+        assert.deepEqual(c.byClass("gr-eof").map(el => el.textContent), Array(2).fill("No newline at end of " + item));
+        h.dispose();
+      }
+    }
+  });
+});

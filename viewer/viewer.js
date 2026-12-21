@@ -235,6 +235,43 @@ export function diffRows(oldName, newName, oldText, newText) {
   return rows;
 }
 
+// Prepare a full text record for the shared reader. Keep host-supplied edits intact.
+export function prepareTextComparison(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) throw new TypeError("expected a text comparison");
+  const { oldName, newName, oldText, newText, original, edits, excerpts } = record;
+  if (typeof oldName !== "string" || typeof newName !== "string") throw new TypeError("expected both comparison names");
+  if (excerpts !== undefined) throw new TypeError("expected a full comparison");
+  if (original !== undefined || edits !== undefined) {
+    if (oldText !== undefined || newText !== undefined) throw new TypeError("comparison inputs cannot be mixed");
+    if (typeof original !== "string" || !Array.isArray(edits)) throw new TypeError("expected an original and edits");
+    return record;
+  }
+  if (typeof oldText !== "string") throw new TypeError("oldText must be a string");
+  if (typeof newText !== "string") throw new TypeError("newText must be a string");
+  const changes = [];
+  if (oldText !== newText) {
+    const ops = diffOps(splitLines(oldText), splitLines(newText));
+    let index = 0;
+    while (index < ops.length) {
+      let keep = 0;
+      while (ops[index]?.kind === " ") {
+        keep++;
+        index++;
+      }
+      if (index === ops.length) break;
+      let remove = 0;
+      const inserted = [];
+      while (index < ops.length && ops[index].kind !== " ") {
+        const op = ops[index++];
+        if (op.kind === "-") remove++;
+        else inserted.push(op.text);
+      }
+      changes.push([keep, remove, inserted.join("")]);
+    }
+  }
+  return { oldName, newName, original: oldText, edits: changes };
+}
+
 // preparedLines checks a prepared comparison and rebuilds it from its edits, with no line comparison. The input has
 // the original text and edits [keep, remove, inserted text] in source order (see doc.go). It returns
 // { oldLines, newLines, ops, blocks }: the lines of both sides, the kept, removed and added lines in the order of
@@ -682,7 +719,7 @@ function textRuns(doc, line, runs, kind, syntax) {
 // splitSide returns the column of one side: a row for each line. info has the kind and the runs of the lines that a
 // block changes. The number and the sign are empty elements that the style draws from data attributes, so a copy of
 // the source leaves them out.
-function splitSide(doc, side, lines, info, syntax, fold, middle, format) {
+function splitSide(doc, side, lines, info, syntax, fold, middle, format, item) {
   const sign = side === "old" ? "-" : "+";
   const word = side === "old" ? "del" : "add";
   // A hidden line has no row, so the array has a hole at its index.
@@ -706,7 +743,7 @@ function splitSide(doc, side, lines, info, syntax, fold, middle, format) {
       ? build(doc, "span", { class: "gr-sign", "data-sign": " ", "aria-hidden": "true" })
       : build(doc, "span", { class: "gr-sign", "data-sign": sign, role: "img", "aria-label": label });
     const kids = [num, mark, lineText(doc, line, at?.runs, word, syntax?.[i], format?.[i], !!at)];
-    if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
+    if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of " + item]));
     const attrs = { class: `gr-line gr-${side} gr-${kind}`, "data-index": String(i) };
     if (at) attrs["data-block"] = String(at.block);
     rows[i] = build(doc, "div", attrs, kids);
@@ -731,11 +768,18 @@ function splitSide(doc, side, lines, info, syntax, fold, middle, format) {
   return { columns, tail, rows };
 }
 
+function comparisonNames(doc, { oldName, newName }) {
+  return build(doc, "div", { class: "gr-head" }, [
+    build(doc, "span", { class: "gr-name" }, [oldName]),
+    build(doc, "span", { class: "gr-name" }, [newName]),
+  ]);
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 // splitView builds the two columns and their shared overlay. Each side
 // holds the rows of its column, then its end marker.
-function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders, format) {
+function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders, format, item) {
   const oldInfo = new Map();
   const newInfo = new Map();
   blocks.forEach((block, index) => {
@@ -753,8 +797,8 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders, format) 
   });
   const middle = fold ? fold.runs.filter((r) => r.key !== "start" && r.key !== "end") : [];
   const sides = [
-    splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle, format?.old),
-    splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle, format?.new),
+    splitSide(doc, "old", a, oldInfo, syntax?.old, fold, middle, format?.old, item),
+    splitSide(doc, "new", b, newInfo, syntax?.new, fold, middle, format?.new, item),
   ];
   const gap = build(doc, "div", { class: "gr-gap", "aria-hidden": "true" });
   gap.style.gridRow = `1 / span ${2 * middle.length + 1}`;
@@ -782,10 +826,7 @@ function splitView(doc, c, { a, b, blocks }, syntax, fold, paneHeaders, format) 
     sides[0].tail, build(doc, "div", { class: "gr-gap", "aria-hidden": "true" }), sides[1].tail,
   ]);
   const element = build(doc, "div", { class: "gr-split" }, [
-    ...(paneHeaders ? [build(doc, "div", { class: "gr-head" }, [
-      build(doc, "span", { class: "gr-name" }, [c.oldName]),
-      build(doc, "span", { class: "gr-name" }, [c.newName]),
-    ])] : []),
+    ...(paneHeaders ? [comparisonNames(doc, c)] : []),
     ...(start ? [foldRow(doc, fold, start)] : []),
     body,
     ...(end ? [foldRow(doc, fold, end)] : []),
@@ -869,7 +910,7 @@ function foldRow(doc, fold, run) {
 // shown on either side has a row. A fold replaces the lines it hides with one row of its own, and keeps their numbers. A kept row has both numbers, a removed row the old one and an added row the new one, drawn
 // from data attributes so a copy of the source leaves them out. data-old and data-new hold the numbers, which make each
 // row addressable. oldRows and newRows map the actual numbers to rows and dense indices in the visible text.
-function preparedUnified(doc, model, syntax, fold, format) {
+function preparedUnified(doc, model, syntax, fold, format, item, names) {
   const { ops, blocks, oldLines, newLines } = model;
   const oldRuns = new Map();
   const newRuns = new Map();
@@ -934,7 +975,7 @@ function preparedUnified(doc, model, syntax, fold, format) {
         : build(doc, "span", { class: "gr-sign", "data-sign": op.kind, role: "img", "aria-label": op.kind === "-" ? "Removed line" : "Added line" }),
       lineText(doc, line, runs, op.kind === "-" ? "del" : "add", colors, formatted, op.kind !== " "),
     ];
-    if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of file"]));
+    if (!line.endsWith("\n")) kids.push(build(doc, "span", { class: "gr-eof" }, ["No newline at end of " + item]));
     const row = build(doc, "div", attrs, kids);
     const block = blockOf.get(`${op.kind}${op.kind === "+" ? n : o}`);
     if (block !== undefined) {
@@ -959,7 +1000,7 @@ function preparedUnified(doc, model, syntax, fold, format) {
     group.at(-1).classList.add("gr-last");
   }
   if (model.reason) rows.unshift(build(doc, "div", { class: "gr-reduced" }, ["Reduced context · ", model.reason]));
-  const element = build(doc, "div", { class: "gr-unified" }, rows);
+  const element = build(doc, "div", { class: "gr-unified" }, names ? [comparisonNames(doc, names), ...rows] : rows);
   return { element, blocks, oldRows, newRows, changed, rows };
 }
 
@@ -1796,6 +1837,7 @@ function lineActions(root, handle, model, options, viewport) {
 // whether it could restore the position. When ownsScroll() returns false, width changes skip this restoration.
 export function mount(container, comparison, options = {}) {
   const c = comparison;
+  const item = options.item ?? "file";
   const prepared = c.original !== undefined || c.edits !== undefined;
   const reduced = c.excerpts !== undefined;
   const raw = c.oldText !== undefined || c.newText !== undefined;
@@ -2062,12 +2104,12 @@ export function mount(container, comparison, options = {}) {
     const format = rendered ? formatted : null;
     if (!format && !syntax && bytes <= maxSyntaxBytes && options.prism) {
       syntax = {
-        old: tokenize(c.oldName, oldText, options.prism),
-        new: tokenize(c.newName, newText, options.prism),
+        old: tokenize(options.syntaxPaths?.old ?? c.oldName, oldText, options.prism),
+        new: tokenize(options.syntaxPaths?.new ?? c.newName, newText, options.prism),
       };
     }
     if (view === "unified") {
-      const built = preparedUnified(doc, model, syntax, fold, format);
+      const built = preparedUnified(doc, model, syntax, fold, format, item, options.comparisonLabels ? c : null);
       content.replaceChildren(built.element);
       uni = built;
       for (const row of built.changed[active] || []) row.classList.add("gr-active");
@@ -2076,7 +2118,7 @@ export function mount(container, comparison, options = {}) {
       return;
     }
     const lines = model ? { a: model.oldLines, b: model.newLines, blocks: model.blocks } : rawLines(oldText, newText);
-    const built = splitView(doc, c, lines, syntax, fold, options.paneHeaders !== false, format);
+    const built = splitView(doc, c, lines, syntax, fold, options.comparisonLabels || options.paneHeaders !== false, format, item);
     content.replaceChildren(built.element);
     const ctx = {
       // Restoring a formatted line measures Split synchronously. A

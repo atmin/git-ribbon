@@ -551,3 +551,23 @@ test("oversized comparisons and excerpts skip syntax on both sides", (t) => {
   }
   assert.equal(calls, 0);
 });
+
+test("version labels stay literal while prepared views use each side's syntax path", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const c = env.container(1000);
+  const languages = { markdown: {}, javascript: {} };
+  const seen = [];
+  const prism = { languages, tokenize(text, grammar) { seen.push(grammar); return [text]; } };
+  const h = mount(c, { oldName: "guide.md@v2", newName: "<sample.js@v3>", original: "# Guide",
+    edits: [[0, 1, "let guide = 1;"]] }, {
+    prism, syntaxPaths: { old: "guide.md", new: "sample.js" }, comparisonLabels: true, paneHeaders: false,
+  });
+  t.after(h.dispose);
+  const names = () => c.byClass("gr-name").map(node => node.textContent);
+  assert.deepEqual(names(), ["guide.md@v2", "<sample.js@v3>"]);
+  assert.deepEqual(seen, [languages.markdown, languages.javascript]);
+  h.setView("unified");
+  assert.deepEqual(names(), ["guide.md@v2", "<sample.js@v3>"]);
+  assert.deepEqual(seen, [languages.markdown, languages.javascript]);
+});

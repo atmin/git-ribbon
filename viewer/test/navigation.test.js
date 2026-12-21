@@ -634,3 +634,15 @@ test("a binary-only report names its target, and disposal releases an open file 
   page.dispose();
   assert.deepEqual([root.children.length, env.doc.listenerCount(), env.win.fire("beforeunload").defaultPrevented, review.draft.text], [0, 0, false, "unsaved"]);
 });
+
+test("repeated Previous updates the target of an earlier file while it loads", async (t) => {
+  const { page, key, state } = setup(t, [3, 1]);
+  await page.ready;
+  key("ArrowRight");
+  await page.ready;
+  key("ArrowUp");
+  key("ArrowUp");
+  const viewer = await page.ready;
+  assert.equal(viewer.active, 1);
+  assert.deepEqual(state(), ["0", "2 / 4"]);
+});

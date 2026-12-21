@@ -1,12 +1,40 @@
+// Settle a read when the reader cancels it, even if the source ignores its signal.
+async function untilAborted(signal, read) {
+  if (signal.aborted) return;
+  let abort;
+  const cancelled = new Promise((resolve) => { abort = () => resolve(); });
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([cancelled, read()]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+async function resolveText(info, signal, readText, prepareText) {
+  const input = await untilAborted(signal, () => readText(info.id, signal));
+  if (signal.aborted) return;
+  if (input?.reason !== undefined) {
+    if (typeof input.reason !== "string" || !input.reason.trim() ||
+        ["oldName", "newName", "oldText", "newText", "original", "edits", "excerpts"].some(key => input[key] !== undefined)) {
+      throw new TypeError("expected an unavailable body with a reason");
+    }
+    return { reason: input.reason };
+  }
+  const record = prepareText(input);
+  return record.edits.length ? { record } : { reason: "No differences.", unchanged: true };
+}
+
 // A loader owns the comparison container alone. The picker remains usable after
 // a bad record. Each load releases the previous viewer and cancels pending work.
 // The optional images supply inflate(encoded, info, signal, gif), which validates the
 // record, and mount(record, info, signal, gif). Mount resolves to a prepared handle
 // with changes, attach(container) and dispose(). Nothing is attached after a
 // newer load, so a late result is disposed.
-export function createFileLoader(container, { mount, read, fetchRecord, inflate, images = null, binary = {}, item = "file" }) {
+export function createFileLoader(container, { mount, read, fetchRecord, inflate, images = null, binary = {}, item = "file", resolveRecord }) {
   let current = null;
   let pending = null;
+  let outcome;
   let disposed = false;
 
   function clear() {
@@ -31,6 +59,7 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
   async function loadFile(info, options = {}) {
     if (disposed) return null;
     clear();
+    outcome = undefined;
     const known = info.binary ? (binary.details?.(info.binary) ?? []).map((text) => note(text, "status")) : [];
     if (info.kind === "summary") {
       message(info.reason, "status", ...known);
@@ -40,6 +69,21 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
     const task = new AbortController();
     pending = task;
     try {
+      if (resolveRecord) {
+        const result = await resolveRecord(info, task.signal);
+        if (task.signal.aborted) return null;
+        if (result.reason) {
+          outcome = result.unchanged ? "unchanged" : "unavailable";
+          message(result.reason, "status");
+          return null;
+        }
+        const { record } = result;
+        const syntaxPaths = { old: info.previousPath ?? info.path, new: info.path };
+        const comparisonLabels = record.oldName !== syntaxPaths.old || record.newName !== syntaxPaths.new;
+        container.replaceChildren();
+        current = mount(container, record, { ...options, syntaxPaths, comparisonLabels, item });
+        return current;
+      }
       // Offline records are available synchronously. A history file can
       // receive a new ordinal after the comparison key expires.
       const input = fetchRecord ? await fetchRecord(info, task.signal) : { info, encoded: read(info.ordinal) };
@@ -87,7 +131,7 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
     clear();
   }
 
-  return { loadFile, dispose };
+  return { loadFile, get outcome() { return outcome; }, dispose };
 }
 
 function fileLabel(info) {
@@ -174,7 +218,7 @@ function readerElement(doc, tag, name, text) {
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, binary, filesOpen = true, scroller = null, attachReview,
   initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange, onLayout, treePanel,
-  treePreference = { width: 225, fitting: false }, onHideDivider, terms,
+  treePreference = { width: 225, fitting: false }, onHideDivider, terms, readText, prepareText,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView || globalThis;
@@ -195,19 +239,52 @@ export function mountFiles(root, {
   const scrollPosition = () => scroller ? scroller.scrollTop : win.scrollY;
   const scrollHeight = () => scroller ? scroller.scrollHeight : doc.documentElement.scrollHeight;
   function scrollBy(distance) {
-    if (scroller) scroller.scrollTop += distance;
-    else win.scrollBy(0, distance);
+    adjustingScroll = true;
+    try {
+      if (scroller) scroller.scrollTop += distance;
+      else win.scrollBy(0, distance);
+    } finally {
+      adjustingScroll = false;
+      if (pendingJump) jumpScroll = scrollPosition();
+    }
   }
   let annotation;
   let disposed = false;
   const locked = () => !!annotation?.locked;
 
+  const directRecord = readText && ((info, signal) => resolveText(info, signal, readText, prepareText));
+  const resolvedChanges = new Map();
+  const unavailable = new Set();
+  let unknown = files.filter(info => info.changes === undefined).length;
   let total = 0;
-  const starts = files.map((info) => {
-    const start = total;
-    total += info.changes;
-    return start;
-  });
+  let starts;
+  const changesAt = (index) => files[index].changes ?? resolvedChanges.get(files[index].id);
+
+  function sumChanges() {
+    starts = files.map((_, index) => {
+      const start = total;
+      total += changesAt(index);
+      return start;
+    });
+  }
+  if (!unknown) sumChanges();
+
+  function rememberCount(info, count) {
+    if (info.changes !== undefined || info.kind === "summary" || resolvedChanges.has(info.id)) return false;
+    resolvedChanges.set(info.id, count);
+    if (--unknown === 0) sumChanges();
+    return true;
+  }
+
+  function skippable(index) {
+    const info = files[index];
+    return info.kind === "summary" || changesAt(index) === 0 || unavailable.has(info.id);
+  }
+
+  function nextChanged(index, direction) {
+    while (files[index] && skippable(index)) index += direction;
+    return files[index] ? index : -1;
+  }
 
   function icon(d) {
     const ns = "http://www.w3.org/2000/svg";
@@ -550,7 +627,12 @@ export function mountFiles(root, {
   let wantRendered = true;
   let request = 0;
   let ready;
+  let activeRead;
   let afterRead = null;
+  let pendingJump;
+  let jumpScroll;
+  let adjustingScroll = false;
+  let probing;
 
   function setDisabled(button, disabled) {
     if (disabled && !button.disabled && doc.activeElement === button) area.focus({ preventScroll: true });
@@ -585,12 +667,20 @@ export function mountFiles(root, {
 
   function showChange(index) {
     active = index;
-    const before = starts[selected];
-    const label = active < 0 ? `${total} ${total === 1 ? "change" : "changes"}` : `${before + active + 1} / ${total}`;
+    const before = starts?.[selected] ?? 0;
+    const local = changesAt(selected);
+    const count = starts ? total : local;
+    const label = count === undefined ? "Changes unavailable"
+      : active < 0 ? `${count} ${count === 1 ? "change" : "changes"}` : `${before + active + 1} / ${count}`;
     counter.replaceChildren(label);
-    counter.setAttribute("aria-label", active < 0 ? label : `Change ${before + active + 1} of ${total}`);
-    setDisabled(previous, locked() || before + Math.max(active, 0) === 0);
-    setDisabled(next, locked() || before + (active < 0 ? files[selected].changes : active + 1) === total);
+    counter.setAttribute("aria-label", count === undefined || active < 0 ? label : `Change ${before + active + 1} of ${count}`);
+    const atStart = starts ? before + Math.max(active, 0) === 0
+      : active <= 0 && nextChanged(selected - 1, -1) < 0;
+    const countPending = local === undefined && !skippable(selected) && !live.get(selected)?.loaded;
+    const atEnd = starts ? before + (active < 0 ? local : active + 1) === total
+      : !countPending && (local === undefined || active < 0 || active + 1 >= local) && nextChanged(selected + 1, 1) < 0;
+    setDisabled(previous, locked() || atStart);
+    setDisabled(next, locked() || atEnd);
   }
 
   function showFiles() {
@@ -716,7 +806,7 @@ export function mountFiles(root, {
     slot.hidden = !entry.imageToolsHome || entry.slot.hidden;
   }
 
-  function load(index) {
+  function load(index, resolveRecord = directRecord) {
     if (live.has(index)) return live.get(index);
     const info = files[index];
     const node = sections[index];
@@ -746,6 +836,7 @@ export function mountFiles(root, {
       inflate,
       binary,
       item,
+      resolveRecord,
     });
     entry.ready = entry.loader.loadFile(info, {
       view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
@@ -785,8 +876,15 @@ export function mountFiles(root, {
       if (!current()) return null;
       entry.loaded = true;
       entry.viewer = viewer;
-      entry.failed = !viewer && info.kind !== "summary";
-      if (entry.failed && fetchRecord) {
+      const { outcome } = entry.loader;
+      entry.failed = !viewer && !outcome && info.kind !== "summary";
+      if (outcome === "unavailable") {
+        unavailable.add(info.id);
+        showChange(active);
+      } else if (!entry.failed && rememberCount(info, viewer?.changes ?? 0)) {
+        showChange(active);
+      }
+      if (entry.failed && (fetchRecord || directRecord)) {
         const retry = element("button", "retry-file", `Retry ${item}`);
         retry.setAttribute("type", "button");
         body.append(retry);
@@ -848,7 +946,9 @@ export function mountFiles(root, {
     }
     if (!locked()) lastScroll = scrollPosition();
     const { first, last } = trimWindow();
-    for (let i = first; i <= last; i++) load(i);
+    for (let i = first; i <= last; i++) {
+      if (i !== probing) load(i);
+    }
   }
 
   function schedule() {
@@ -872,6 +972,7 @@ export function mountFiles(root, {
 
   function changeLayout(readContinuously, showTree, applyLayout) {
     if (locked()) return;
+    cancelJump();
     if (readContinuously === browsing) {
       if (browsing) waitForLayout();
       applyLayout?.();
@@ -969,8 +1070,15 @@ export function mountFiles(root, {
     schedule();
   }
 
+  function cancelJump() {
+    pendingJump?.abort();
+    pendingJump = undefined;
+    probing = undefined;
+  }
+
   // Scroll and controls inside a neighbor can make it current without any jump.
-  function follow(index, target = null) {
+  function follow(index, target = null, resolveRecord) {
+    cancelJump();
     cancelReflow();
     const info = files[index];
     const id = ++request;
@@ -1005,7 +1113,7 @@ export function mountFiles(root, {
       if (scroller) scrollBy(-scrollPosition());
       else root.scrollIntoView({ block: "start" });
     }
-    const entry = load(index);
+    const entry = load(index, resolveRecord);
     showImageTools(entry, former);
     if (browsing && mergedHeader) {
       measureHeader();
@@ -1016,7 +1124,7 @@ export function mountFiles(root, {
     const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : info.changes ? 0 : -1;
     if (!target && handle?.active < 0) handle.activate(current);
     else showChange(target?.change >= 0 ? target.change : current);
-    ready = entry.ready.then((viewer) => {
+    ready = activeRead = entry.ready.then((viewer) => {
       if (id !== request) return null;
       handle = entry.text;
       const complete = afterRead;
@@ -1025,7 +1133,8 @@ export function mountFiles(root, {
       destination = null;
       if (handle) {
         if (target) {
-          handle.goTo(active);
+          const change = target.lastChange ? handle.changes - 1 : active;
+          handle.goTo(change);
           // At the start of the file the center can fall in the trailing
           // context. Keep that fold closed while the first line is visible.
           const { anchor } = target;
@@ -1064,29 +1173,104 @@ export function mountFiles(root, {
     if (!info) return;
     annotation?.beforeSelect();
     afterRead = complete;
-    follow(index, target ?? { change: backwards || !info.changes ? info.changes - 1 : 0 });
+    const count = changesAt(index);
+    const change = backwards ? (count ?? 0) - 1 : count === 0 ? -1 : 0;
+    follow(index, target ?? { change, lastChange: backwards && count === undefined });
   }
 
   function step(direction) {
+    cancelJump();
     cancelReflow();
     afterRead = null;
+    if (directRecord && changesAt(selected) === undefined && !live.get(selected)?.loaded) {
+      queueJump((task) => stepAfterLoad(activeRead, direction, task.signal));
+      return;
+    }
     const target = active + direction;
-    if (active >= 0 && target >= 0 && target < files[selected].changes) {
+    if (active >= 0 && target >= 0 && target < changesAt(selected)) {
       if (handle && !destination) {
         handle.goTo(target);
         pin();
       } else if (destination) {
         destination.anchor = null;
         destination.start = false;
+        destination.lastChange = false;
         showChange(target);
       } else {
         follow(selected, { change: target });
       }
       return;
     }
-    let index = selected + direction;
-    while (files[index] && !files[index].changes) index += direction;
-    selectFile(index, direction < 0);
+    const index = nextChanged(selected + direction, direction);
+    if (index < 0) return;
+    if (!directRecord || changesAt(index) !== undefined) {
+      selectFile(index, direction < 0);
+    } else {
+      queueJump((task) => resolveNeighbor(index, direction, task));
+    }
+  }
+
+  function queueJump(run) {
+    const task = new AbortController();
+    pendingJump = task;
+    jumpScroll = scrollPosition();
+    ready = run(task);
+  }
+
+  async function stepAfterLoad(load, direction, signal) {
+    await untilAborted(signal, () => load);
+    if (signal.aborted) return null;
+    cancelJump();
+    ready = load;
+    if (!live.get(selected)?.failed) step(direction);
+    return ready;
+  }
+
+  async function resolveNeighbor(first, direction, task) {
+    const { signal } = task;
+    const target = { change: direction < 0 ? -1 : 0, lastChange: direction < 0 };
+    try {
+      for (let index = first; index >= 0; index = nextChanged(index + direction, direction)) {
+        const entry = live.get(index);
+        if (entry) {
+          await untilAborted(signal, () => entry.ready);
+          if (signal.aborted) return null;
+          if (skippable(index)) continue;
+          if (live.has(index)) {
+            follow(index, target);
+            return ready;
+          }
+        }
+        if (changesAt(index) !== undefined) {
+          follow(index, target);
+          return ready;
+        }
+        let result;
+        try {
+          probing = index;
+          result = await directRecord(files[index], signal);
+        } catch (error) {
+          if (signal.aborted) return null;
+          follow(index, target, () => { throw error; });
+          return ready;
+        }
+        if (signal.aborted) return null;
+        if (result.reason) {
+          if (result.unchanged) rememberCount(files[index], 0);
+          else unavailable.add(files[index].id);
+          showChange(active);
+          continue;
+        }
+        follow(index, target, () => result);
+        return ready;
+      }
+      return null;
+    } finally {
+      if (pendingJump === task) {
+        cancelJump();
+        schedule();
+      }
+    }
   }
 
   function keydown(event) {
@@ -1125,6 +1309,7 @@ export function mountFiles(root, {
   }
   function click(node, fn) {
     listen(node, "click", (event) => {
+      cancelJump();
       fn();
       if (event.detail > 0 && doc.activeElement !== area) area.focus({ preventScroll: true });
     });
@@ -1151,7 +1336,10 @@ export function mountFiles(root, {
   header.append(bar);
 
   if (!onClosePanel) click(filesButton, toggleFiles);
-  listen(scroller ?? win, "scroll", schedule);
+  listen(scroller ?? win, "scroll", () => {
+    if (pendingJump && !adjustingScroll && Math.abs(scrollPosition() - jumpScroll) >= 0.5) cancelJump();
+    schedule();
+  });
   function resizeReader() {
     if (disposed) return;
     if (scroller) root.style.setProperty("--ribbon-viewport-height", viewportHeight() + "px");
@@ -1193,7 +1381,7 @@ export function mountFiles(root, {
     listen(area, "pointerdown", imageControl);
   }
   listen(area, "click", imageControl);
-  if (fetchRecord) {
+  if (fetchRecord || directRecord) {
     listen(area, "click", (event) => {
       if (!event.target.closest(".ribbon-retry-file")) return;
       const section = event.target.closest(".ribbon-section");
@@ -1239,7 +1427,7 @@ export function mountFiles(root, {
   function retryFile(index) {
     const entry = live.get(index);
     if (!entry?.failed) return ready;
-    const target = index === selected && readingPosition();
+    const target = index === selected && { ...entry.restoreTarget, ...readingPosition() };
     release(entry);
     if (!target) return load(index).ready;
     follow(selected, target);
@@ -1263,6 +1451,7 @@ export function mountFiles(root, {
       if (disposed) return;
       request++;
       disposed = true;
+      cancelJump();
       viewportObserver.disconnect();
       annotation?.dispose();
       for (const remove of listeners) remove();
