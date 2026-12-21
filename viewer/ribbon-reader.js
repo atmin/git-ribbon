@@ -1,5 +1,5 @@
 // Settle a read when the reader cancels it, even if the source ignores its signal.
-async function untilAborted(signal, read) {
+export async function untilAborted(signal, read) {
   if (signal.aborted) return;
   let abort;
   const cancelled = new Promise((resolve) => { abort = () => resolve(); });
@@ -267,7 +267,7 @@ export function restoreComparisonPosition(position, files) {
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, binary, filesOpen = true, scroller = null, attachReview,
   initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange, onLayout, treePanel,
-  treePreference = { width: 225, fitting: false }, onHideDivider, terms, readText, prepareText,
+  treePreference = { width: 225, fitting: false }, onHideDivider, terms, readText, prepareText, notice,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView || globalThis;
@@ -1186,7 +1186,7 @@ export function mountFiles(root, {
     }
     handle = entry.text;
     showView(entry.view, !!entry.canSplit);
-    const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : info.changes ? 0 : -1;
+    const current = entry.loaded && !entry.viewer ? -1 : handle?.active >= 0 ? handle.active : changesAt(index) ? 0 : -1;
     if (!target && handle?.active < 0) handle.activate(current);
     else showChange(target?.change >= 0 ? target.change : current);
     // A previous item can stay in the nearby window after its active wait ends.
@@ -1397,6 +1397,11 @@ export function mountFiles(root, {
     },
   });
   header.append(bar);
+  if (notice) {
+    const message = element("div", "gr-notice", notice);
+    message.setAttribute("role", "status");
+    header.append(message);
+  }
 
   if (!onClosePanel) click(filesButton, toggleFiles);
   listen(scroller ?? win, "scroll", () => {

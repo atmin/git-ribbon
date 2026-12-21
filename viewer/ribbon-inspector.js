@@ -1,6 +1,7 @@
-import { mount as mountViewer } from "./viewer.js";
+import { mount as mountViewer, prepareTextComparison } from "./viewer.js";
 import { mountTimeline, mountCommitList } from "./ribbon-history.js";
-import { resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "./ribbon-reader.js";
+import { comparisonIndex, mountFiles, resizeSidebarKey, restoreComparisonPosition, sidebarMinimum, sidebarWidthLimit, untilAborted } from "./ribbon-reader.js";
+import { reportMarkdown } from "./ribbon-markdown.js";
 
 const touchDelay = 110;
 const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -112,9 +113,123 @@ function inspectorElements(container, { entry, entries, entryTitle, entriesTitle
   return { root, get: (name) => parts.get(name) };
 }
 
+function readInspectorModel(model) {
+  if (typeof model?.key !== "string" || !Array.isArray(model.entries)) throw new TypeError("expected a history key and entries");
+  const order = new Map();
+  const entries = Array.from(model.entries, (entry, index) => {
+    if (typeof entry?.id !== "string" || !entry.id || order.has(entry.id)) throw new TypeError("expected a unique entry ID");
+    const date = typeof entry.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.day) ? new Date(entry.day) : null;
+    if (!date || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== entry.day ||
+        typeof entry.label !== "string" || typeof entry.subject !== "string") {
+      throw new TypeError("expected an entry day, label and subject");
+    }
+    order.set(entry.id, index);
+    const { id, day, label, subject, committer, additions, removals } = entry;
+    return { id, day, label, subject, committer, additions, removals };
+  });
+  const { range, focus = null } = model;
+  const first = order.get(range?.first);
+  const last = order.get(range?.last);
+  const inspected = order.get(focus);
+  if (range !== null && (first === undefined || last === undefined || first > last)) throw new TypeError("expected an ordered history range");
+  if (focus !== null && (range === null || inspected === undefined || inspected < first || inspected > last)) {
+    throw new TypeError("expected focus inside the history range");
+  }
+  return {
+    key: model.key, entries, range: range && { first: range.first, last: range.last }, focus,
+    hasEarlier: model.hasEarlier === true, canLoadEarlier: model.canLoadEarlier === true,
+  };
+}
+
+function comparisonQuery(key, range, focus) {
+  return { key, range: range && { first: range.first, last: range.last }, focus };
+}
+
+function positionKey({ key, range, focus }) {
+  return JSON.stringify([key, range?.first, range?.last, focus]);
+}
+
+export function mountInspector(container, model, options) {
+  const initialModel = readInspectorModel(model);
+  if (typeof options?.compare !== "function") throw new TypeError("expected a comparison callback");
+  const { compare, details, highlights, onEarlier, onItem, onSelection, allowSelection, prism, terms, initialPosition } = options;
+  if ([details, highlights, onEarlier, onItem, onSelection, allowSelection]
+    .some(callback => callback !== undefined && typeof callback !== "function")) throw new TypeError("expected optional callbacks to be functions");
+  const data = {
+    hostData: true,
+    id: (file) => file.id,
+    path: (file) => file.path,
+    createLoader(root, layout) {
+      return createComparisonLoader(root, {
+        ...layout,
+        itemID: data.id,
+        openScope(query) {
+          const controller = new AbortController();
+          let source;
+          return {
+            async index() {
+              source = await untilAborted(controller.signal, () => compare(
+                comparisonQuery(query.key, query.range, query.focus), controller.signal,
+              ));
+              controller.signal.throwIfAborted();
+              return comparisonIndex(source);
+            },
+            read(id, signal) { return source.read(id, signal); },
+            watchTouches: highlights && ((file, range, notify) => {
+              const lookup = new AbortController();
+              const signal = AbortSignal.any([controller.signal, lookup.signal]);
+              notify({ phase: "pending" });
+              void (async () => {
+                try {
+                  const ids = await untilAborted(signal, () => highlights(
+                    comparisonQuery(query.key, range, query.focus), file.id, signal,
+                  ));
+                  if (signal.aborted) return;
+                  if (Array.isArray(ids) && ids.every(id => typeof id === "string")) notify({ phase: "ready", ids });
+                  else notify({ phase: "unavailable" });
+                } catch {
+                  if (!signal.aborted) notify({ phase: "unavailable" });
+                }
+              })();
+              return () => lookup.abort();
+            }),
+            dispose() { controller.abort(); },
+          };
+        },
+        openReader(node, index, config, task) {
+          return mountFiles(node, {
+            ...config, files: index.files, notice: index.notice,
+            initialPosition: restoreComparisonPosition(config.initialPosition, index.files),
+            readText: task.read, prepareText: prepareTextComparison,
+            mount: (area, record, settings) => mountViewer(area, record, {
+              ...settings, prism, formatter: reportMarkdown,
+            }),
+          });
+        },
+      });
+    },
+    hasHighlights: !!highlights,
+    selectionDetails: details && ((query, signal) =>
+      untilAborted(signal, () => details(comparisonQuery(query.key, query.range, query.focus), signal))),
+    readPage: onEarlier && (async (signal, boundary) => {
+      const result = await untilAborted(signal, () => onEarlier({ ...boundary }, signal));
+      signal.throwIfAborted();
+      return readInspectorModel({ ...result, key: boundary.key, range: null, focus: null });
+    }),
+  };
+  const host = mountHistoryInspector(container, data, { initialModel, initialPosition, terms, onItem, allowSelection, onSelection });
+  return {
+    get ready() { return host.ready.then(() => undefined); },
+    update(next) { return host.update(readInspectorModel(next)).then(() => undefined); },
+    position: host.position,
+    dispose: host.dispose,
+  };
+}
+
 // The private adapter supplies history data and optional host behaviors.
 export function mountHistoryInspector(container, data, {
   mount = mountViewer, mountTimeline: timelineMount = mountTimeline, mountCommitList: listMount = mountCommitList, terms,
+  initialModel, initialPosition, onItem, allowSelection, onSelection,
 } = {}) {
   const entry = terms?.entry ?? "commit";
   const entries = terms?.entries ?? "commits";
@@ -126,6 +241,7 @@ export function mountHistoryInspector(container, data, {
   const itemTitle = titleCase(item);
   const itemsTitle = titleCase(items);
   const allowCopy = typeof data.copy === "function";
+  const saved = initialModel && initialPosition?.key === initialModel.key ? initialPosition : null;
   const { root, get } = inspectorElements(container, { entry, entries, entryTitle, entriesTitle, itemTitle, itemsTitle, allowCopy });
   const doc = root.ownerDocument;
   const win = doc.defaultView || globalThis;
@@ -164,18 +280,24 @@ export function mountHistoryInspector(container, data, {
   const captionCount = get("touch-count");
 
   const listeners = [];
-  let model = { entries: [], range: null, focus: null, hasEarlier: false };
-  let sidebar = compact ? null : "files";
-  let lastSidebar = "files";
+  let model = initialModel ? { ...initialModel, canLoadEarlier: !!data.readPage && initialModel.canLoadEarlier }
+    : { entries: [], range: null, focus: null, hasEarlier: false };
+  const panels = ["files", "commits"];
+  let sidebar = saved?.panel === null || panels.includes(saved?.panel) ? saved.panel : compact ? null : "files";
+  let lastSidebar = panels.includes(saved?.lastPanel) ? saved.lastPanel : "files";
   const defaultCommitsWidth = 270;
-  let preferredCommitsWidth = defaultCommitsWidth;
+  let preferredCommitsWidth = Number.isFinite(saved?.commitsWidth) ? saved.commitsWidth : defaultCommitsWidth;
+  const treePreference = {
+    width: Number.isFinite(saved?.filesWidth) ? saved.filesWidth : 225,
+    fitting: saved?.fitFiles === true,
+  };
   let commitsWidth = defaultCommitsWidth;
   let dividerDrag;
-  let dataKey;
+  let dataKey = initialModel?.key;
   let detailState;
   let detailTimer;
   let hoverRequested = false;
-  let canLoadEarlier = true;
+  let canLoadEarlier = initialModel ? model.canLoadEarlier : true;
   let pageTask;
   let pendingStep;
   let touchFile;
@@ -183,18 +305,41 @@ export function mountHistoryInspector(container, data, {
   let touchTimer;
   let stopTouches;
   let disposed = false;
+  let currentItem;
+  const query = () => comparisonQuery(dataKey, model.range, model.focus);
+
+  function publishItem(id) {
+    if (id === currentItem) return;
+    currentItem = id;
+    onItem?.(id);
+  }
+
+  function allowed(range, focus) {
+    return allowSelection?.(comparisonQuery(dataKey, range, focus)) !== false;
+  }
+
+  function cancelPage() {
+    pageTask?.abort();
+    pageTask = undefined;
+    pendingStep = undefined;
+    retryHistory.disabled = false;
+  }
 
   function listen(node, type, fn, capture = false) {
     node.addEventListener(type, fn, capture);
     listeners.push(() => node.removeEventListener(type, fn, capture));
   }
 
-  function select(range, reveal = false) {
-    if (model.range?.first === range.first && model.range.last === range.last && !model.focus) return;
+  function select(range, reveal = false, approved = false) {
+    if (model.range?.first === range.first && model.range.last === range.last && !model.focus) return false;
+    if (!approved && !allowed(range, null)) return false;
     pendingStep = undefined;
     model = { ...model, range, focus: null };
+    const accepted = query();
     compare();
-    if (reveal && !track.hidden) timeline.locate();
+    if (reveal && !track.hidden && !disposed) timeline.locate();
+    if (!disposed) onSelection?.(accepted);
+    return true;
   }
 
   function inspect(focus) {
@@ -202,10 +347,12 @@ export function mountHistoryInspector(container, data, {
       if (!detailState?.pinned) void showDetails(true);
       return;
     }
-    if (model.focus === focus) return;
+    if (model.focus === focus || !allowed(model.range, focus)) return;
     pendingStep = undefined;
     model = { ...model, focus };
+    const accepted = query();
     compare();
+    if (!disposed) onSelection?.(accepted);
   }
 
   function rangeIndices() {
@@ -239,7 +386,12 @@ export function mountHistoryInspector(container, data, {
     updateList();
     showCountRetry();
   });
-  const timeline = timelineMount(track, model, { onSelect: select, onEarlier: () => void loadPage(), caption, terms });
+  const timeline = timelineMount(track, model, {
+    onSelect: (range) => select(range, false, true),
+    allowSelection: allowSelection && ((range) => allowed(range, null)),
+    onEarlier: data.readPage && (() => void loadPage()),
+    caption, terms,
+  });
   const list = listMount(commitList, model, {
     onInspect: inspect, terms,
     onVisible(ids) {
@@ -248,7 +400,7 @@ export function mountHistoryInspector(container, data, {
     },
   });
   const loader = data.createLoader(get("diff"), {
-    mount, scroller, onChange: showComparison, terms,
+    mount, scroller, onChange: showComparison, terms, treePreference,
     onClosePanel: closeSidebar, treePanel: filesPanel,
     onHideDivider: () => (sidebar === "files" ? filesToggle : sidebar === "commits" ? commitsToggle : sidebarToggle)
       .focus({ preventScroll: true }),
@@ -358,7 +510,7 @@ export function mountHistoryInspector(container, data, {
     }
     inspectionPosition.hidden = focus < 0;
     inspectionPosition.replaceChildren(focus < 0 ? "" : focus - first + 1 + " of " + count);
-    titleButton.disabled = !count;
+    titleButton.disabled = !count || data.hostData && !data.selectionDetails;
     let nextTitle = data.title ?? "History";
     if (active) {
       nextTitle = active.subject?.trim() || entryTitle + " " + active.label;
@@ -373,8 +525,8 @@ export function mountHistoryInspector(container, data, {
   function compare() {
     closeDetails(details.contains(doc.activeElement));
     // Capture the current reading position before changing the toolbar height.
-    void loader.loadScope({ key: dataKey, range: model.range, focus: model.focus });
-    updateSelection();
+    void loader.loadScope(query());
+    if (!disposed) updateSelection();
   }
 
   function showTimeline(visible) {
@@ -399,7 +551,7 @@ export function mountHistoryInspector(container, data, {
 
   async function showDetails(pinned) {
     clearTimeout(detailTimer);
-    if (!model.range) return;
+    if (!model.range || data.hostData && !data.selectionDetails) return;
     if (detailState) {
       if (pinned && detailState.pinned) closeDetails(true);
       else if (pinned) {
@@ -421,6 +573,21 @@ export function mountHistoryInspector(container, data, {
       copyIDButton.hidden = !id;
     }
     if (pinned) closeDetailsButton.focus({ preventScroll: true });
+    if (data.selectionDetails) {
+      const subject = title.textContent;
+      detailsText.replaceChildren(subject);
+      detailsStatus.replaceChildren("Loading details…");
+      try {
+        const content = await data.selectionDetails(query(), state.controller.signal);
+        if (detailState !== state) return;
+        if (content !== undefined && typeof content !== "string") throw new TypeError("expected plain details");
+        detailsText.replaceChildren(subject, content ? "\n\n" + content : "");
+        detailsStatus.replaceChildren();
+      } catch {
+        if (detailState === state) detailsStatus.replaceChildren("Could not load comparison details. Reopen to retry.");
+      }
+      return;
+    }
     const heading = data.detailsHeading();
     if (!id) {
       const start = model.entries.find((entry) => entry.id === first);
@@ -486,14 +653,14 @@ export function mountHistoryInspector(container, data, {
     stopTouches = undefined;
   }
 
-  function multipleCommits() {
-    return model.range && model.range.first !== model.range.last;
+  function canHighlightRange() {
+    return model.range && (data.hostData || model.range.first !== model.range.last);
   }
 
   function beginTouches() {
     stopTouchLookup();
     const file = touchFile;
-    if (!file || !multipleCommits() || touchResult?.terminal) return;
+    if (data.hasHighlights === false || !file || !canHighlightRange() || touchResult?.terminal) return;
     const label = data.path(file);
     stopTouches = loader.watchTouches(file, model.range, (result) => {
       if (disposed || touchFile !== file) return;
@@ -511,7 +678,7 @@ export function mountHistoryInspector(container, data, {
     caption.setAttribute("aria-expanded", "false");
     showHighlights(null);
     showTouchCaption();
-    if (file && multipleCommits() && !track.hidden) queueTouches();
+    if (file && canHighlightRange() && !track.hidden) queueTouches();
   }
 
   function queueTouches() {
@@ -520,7 +687,7 @@ export function mountHistoryInspector(container, data, {
   }
 
   function showTouchCaption() {
-    caption.hidden = !touchFile || !multipleCommits();
+    caption.hidden = data.hasHighlights === false || !touchFile || !canHighlightRange();
     if (caption.hidden) {
       captionPath.replaceChildren();
       captionCount.replaceChildren();
@@ -533,7 +700,8 @@ export function mountHistoryInspector(container, data, {
       const { first, last } = rangeIndices();
       const matches = new Set(touchResult.ids);
       const count = model.entries.slice(first, last + 1).filter(({ id }) => matches.has(id)).length;
-      message = count + " of " + (last - first + 1) + " " + entries;
+      const total = last - first + 1;
+      message = count + " of " + total + " " + (total === 1 ? entry : entries);
     } else if (touchResult?.notice) {
       message = touchResult.notice;
     } else {
@@ -546,7 +714,9 @@ export function mountHistoryInspector(container, data, {
   }
 
   function showComparison(state) {
-    followTouchFile(state.file);
+    const target = state.file && state.phase === "ready" ? data.id(state.file) : null;
+    const keepsItem = state.phase === "loading-file" && state.file && data.id(state.file) === currentItem;
+    if (!data.hostData || !keepsItem) followTouchFile(data.hostData && !target ? null : state.file);
     setTabCount(filesToggle, "files-count", itemsTitle, state.files.length);
     retryFile.hidden = state.phase !== "error" || !!state.file || state.canRetry === false;
     const totals = get("net-counts");
@@ -565,6 +735,8 @@ export function mountHistoryInspector(container, data, {
     } else if (state.phase === "ready" || state.phase === "empty") {
       totals.append("Line totals unavailable");
     }
+    if (data.hostData && !keepsItem && (target !== null || currentItem !== undefined ||
+        ["empty", "no-selection", "error"].includes(state.phase))) publishItem(target);
   }
 
   function showCountRetry() {
@@ -572,23 +744,32 @@ export function mountHistoryInspector(container, data, {
   }
 
   async function loadPage(retry = false) {
-    if (disposed || pageTask || !canLoadEarlier || !retry && !retryHistory.hidden && dataKey) return;
+    if (disposed || pageTask || !canLoadEarlier || !data.readPage ||
+        data.hostData && !model.entries.length || !retry && !retryHistory.hidden && dataKey !== undefined) return;
     const task = new AbortController();
     pageTask = task;
     retryHistory.disabled = true;
-    if (!dataKey) {
+    const boundary = { key: dataKey, before: model.entries[0]?.id };
+    if (dataKey === undefined) {
       feedback.hidden = false;
       notice.replaceChildren("Loading " + entries + "…");
     }
     try {
-      const page = await data.readPage(task.signal);
+      const page = await data.readPage(task.signal, boundary);
       if (pageTask !== task) return;
       const { entries } = page;
-      const initial = !dataKey;
+      if (data.hostData) {
+        const known = new Set(model.entries.map(({ id }) => id));
+        if (page.key !== dataKey || model.entries[0]?.id !== boundary.before ||
+            entries.some(({ id }) => known.has(id)) || !entries.length && page.canLoadEarlier) {
+          throw new Error("The earlier page did not advance history.");
+        }
+      }
+      const initial = dataKey === undefined;
       dataKey = page.key;
       canLoadEarlier = page.canLoadEarlier;
       model = { ...model, entries: [...entries, ...model.entries], hasEarlier: page.hasEarlier, canLoadEarlier };
-      notice.replaceChildren(page.notice);
+      notice.replaceChildren(page.notice ?? "");
       feedback.hidden = !page.notice;
       retryHistory.hidden = true;
       if (initial) {
@@ -598,18 +779,17 @@ export function mountHistoryInspector(container, data, {
         const source = pendingStep;
         pendingStep = undefined;
         const previous = source === model.range?.first && source === model.range?.last && entries.at(-1)?.id;
-        if (previous) select({ first: previous, last: previous }, true);
-        else updateSelection();
+        if (!previous || !select({ first: previous, last: previous }, true)) updateSelection();
       }
     } catch {
       if (pageTask !== task) return;
       pendingStep = undefined;
       model = { ...model, canLoadEarlier: false };
       updateSelection();
-      notice.replaceChildren(dataKey ? "Could not load earlier " + entries + "." : data.pageFailure ?? "Could not load history.");
+      notice.replaceChildren(dataKey !== undefined ? "Could not load earlier " + entries + "." : data.pageFailure ?? "Could not load history.");
       feedback.hidden = false;
       retryHistory.hidden = false;
-      retryHistory.replaceChildren(dataKey ? "Retry earlier " + entries : "Retry loading " + entries);
+      retryHistory.replaceChildren(dataKey !== undefined ? "Retry earlier " + entries : "Retry loading " + entries);
     } finally {
       if (pageTask === task) {
         pageTask = undefined;
@@ -731,9 +911,47 @@ export function mountHistoryInspector(container, data, {
   });
 
   showSidebar(sidebar);
-  const ready = loadPage();
+  if (saved?.timelineVisible === false) showTimeline(false);
+  let startup;
+  if (initialModel) {
+    const combined = { ...query(), focus: null };
+    if (saved && saved.range?.first === model.range?.first && saved.range?.last === model.range?.last) {
+      if (saved.combined) loader.rememberPosition(combined, saved.combined);
+      if (saved.comparison && saved.focus === model.focus) loader.rememberPosition(query(), saved.comparison);
+    }
+    compare();
+  } else {
+    startup = loadPage();
+  }
   return {
-    ready,
+    get ready() { return initialModel ? loader.ready ?? Promise.resolve() : startup; },
+    update(next) {
+      if (disposed) return Promise.resolve();
+      const previous = query();
+      const newQuery = comparisonQuery(next.key, next.range, next.focus);
+      const changed = positionKey(previous) !== positionKey(newQuery);
+      const boundaryChanged = next.key !== dataKey || next.entries[0]?.id !== model.entries[0]?.id;
+      if (boundaryChanged) {
+        cancelPage();
+        retryHistory.hidden = true;
+        feedback.hidden = true;
+      }
+      if (changed) pendingStep = undefined;
+      dataKey = next.key;
+      canLoadEarlier = !!data.readPage && next.canLoadEarlier;
+      model = { ...next, canLoadEarlier, highlights: changed ? null : model.highlights };
+      if (changed) compare();
+      else updateSelection();
+      return loader.ready ?? Promise.resolve();
+    },
+    position() {
+      if (disposed) return null;
+      return {
+        ...query(), panel: sidebar, lastPanel: lastSidebar, timelineVisible: !track.hidden,
+        filesWidth: treePreference.width, fitFiles: treePreference.fitting, commitsWidth: preferredCommitsWidth,
+        comparison: loader.positionFor(query()), combined: loader.positionFor({ ...query(), focus: null }),
+      };
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -741,8 +959,7 @@ export function mountHistoryInspector(container, data, {
       endDividerDrag();
       dividerObserver?.disconnect();
       closeDetails();
-      pageTask?.abort();
-      pageTask = undefined;
+      cancelPage();
       pendingStep = undefined;
       counts?.dispose();
       for (const remove of listeners) remove();
@@ -750,18 +967,19 @@ export function mountHistoryInspector(container, data, {
       timeline.dispose();
       list.dispose();
       root.remove();
+      if (data.hostData) publishItem(null);
     },
   };
 }
 
 // Keep comparison lifetime and reading positions independent of the source.
 export function createComparisonLoader(container, {
-  openScope, openReader, itemID, itemPath = itemID, retryable, scroller, onChange, onClosePanel, onLayout, treePanel, onHideDivider, terms,
+  openScope, openReader, itemID, itemPath = itemID, retryable, scroller, onChange, onClosePanel, onLayout, treePanel, onHideDivider, terms, treePreference = { width: 225, fitting: false },
 }) {
   const positions = new Map();
-  const treePreference = { width: 225, fitting: false };
   let scope;
   let scopeKey;
+  let loadReady;
   let comparison;
   let index;
   let reader;
@@ -805,19 +1023,32 @@ export function createComparisonLoader(container, {
     if (scroller) scroller.scrollTop = 0;
   }
 
-  async function loadScope(next) {
+  function loadScope(next) {
+    // Set readiness before callbacks from this generation can start another load.
+    const ready = Promise.withResolvers();
+    loadReady = ready.promise;
+    void runScope(next).then(ready.resolve, ready.reject);
+    return ready.promise;
+  }
+
+  async function runScope(next) {
     if (disposed) return;
     release();
-    if (scope?.key !== next.key) {
+    if (scope && scope.key !== next.key) {
       positions.clear();
       activePath = undefined;
     }
-    scope = { key: next.key, range: { ...next.range }, focus: next.focus ?? null };
-    scopeKey = JSON.stringify([scope.key, scope.range.first, scope.range.last, scope.focus]);
+    scope = comparisonQuery(next.key, next.range, next.focus ?? null);
+    scopeKey = positionKey(scope);
+    index = undefined;
+    if (!scope.range) {
+      note("No comparison selected.");
+      notify("no-selection");
+      return;
+    }
     const generation = { task: null };
     comparison = generation;
     const current = () => !disposed && comparison === generation;
-    index = undefined;
     note("Loading comparison…");
     notify("loading-index");
     if (!current()) return;
@@ -832,7 +1063,7 @@ export function createComparisonLoader(container, {
       if (!current()) return;
       index = loaded;
       if (!index.files.length) {
-        note("No changes in this comparison.");
+        note(index.notice || "No changes in this comparison.");
         notify("empty");
         return;
       }
@@ -869,6 +1100,12 @@ export function createComparisonLoader(container, {
 
   return {
     loadScope,
+    get ready() { return reader?.ready ?? loadReady; },
+    rememberPosition(query, position) { positions.set(positionKey(query), position); },
+    positionFor(query) {
+      const key = positionKey(query);
+      return key === scopeKey && reader ? reader.position() : positions.get(key) ?? null;
+    },
     watchTouches(file, range, notify, snapshot) {
       return comparison?.task?.watchTouches?.(file, range, notify, snapshot);
     },

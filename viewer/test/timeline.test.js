@@ -683,3 +683,42 @@ test("host terms label the timeline and buckets without changing zoom values", (
   assert.equal(select.getAttribute("data-host-terms"), "");
   assert.equal(git.byTag("select")[0].getAttribute("data-host-terms"), null);
 });
+
+test("a veto preserves the Shift-click anchor and current highlights", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const root = env.container();
+  const all = [...entries, { id: "end", day: "2026-02-02", label: "End", subject: "End" }];
+  const events = [];
+  const timeline = mountTimeline(root, {
+    entries: all, range: { first: entries[0].id, last: entries[0].id },
+    highlights: { ids: [entries[0].id], label: "guide" },
+  }, {
+    allowSelection: (range) => range.first !== "end",
+    onSelect: range => events.push(range),
+  });
+  t.after(timeline.dispose);
+  const marks = root.byClass("gr-timeline-mark");
+  marks[2].click();
+  assert.deepEqual(events, []);
+  assert.equal(marks[0].getAttribute("data-touched"), "");
+  marks[1].fire("click", { shiftKey: true });
+  assert.deepEqual(events, [{ first: entries[0].id, last: entries[1].id }]);
+});
+
+test("a vetoed ArrowLeft does not reveal the neighbor or request an earlier page", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const c = env.container();
+  let earlier = 0;
+  const timeline = mountTimeline(c, { entries, range: null, canLoadEarlier: true }, {
+    allowSelection: () => false, onEarlier: () => earlier++,
+  });
+  t.after(timeline.dispose);
+  const viewport = c.byClass("gr-timeline-scroll")[0];
+  Object.assign(viewport, { clientWidth: 250, scrollWidth: 400, scrollLeft: 0 });
+  const marks = c.byClass("gr-timeline-mark");
+  marks[1].fire("keydown", { key: "ArrowLeft" });
+  assert.equal(earlier, 0);
+  assert.equal(marks[0].focused, 0);
+});

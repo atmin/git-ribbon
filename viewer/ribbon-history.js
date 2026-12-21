@@ -78,7 +78,7 @@ function copyHighlights(value) {
 }
 
 // The host supplies ordered entries and owns the selection.
-export function mountTimeline(container, initial, { onSelect, onEarlier, caption, terms } = {}) {
+export function mountTimeline(container, initial, { onSelect, onEarlier, caption, terms, allowSelection } = {}) {
   const entry = terms?.entry ?? "commit";
   const entries = terms?.entries ?? "commits";
   const defaultEntryTerms = entry === "commit" && entries === "commits";
@@ -141,7 +141,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
   }
 
   function approachEarlier(wheel = false) {
-    if (suspended) return;
+    if (suspended || allowSelection && gesture?.start) return;
     const activeWheel = wheel && Date.now() - wheelTime < 160;
     if (activeWheel && wheelRequested) return;
     if (!deferred && model.canLoadEarlier && viewport.scrollLeft <= Math.min(96, viewport.clientWidth / 4)) {
@@ -280,8 +280,13 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
   }
 
   function choose(start, end) {
+    const range = toIDs({ first: Math.min(start.first, end.first), last: Math.max(start.last, end.last) });
+    if (allowSelection?.(range) === false) {
+      highlight();
+      return false;
+    }
     anchor = toIDs(start);
-    emitted = toIDs({ first: Math.min(start.first, end.first), last: Math.max(start.last, end.last) });
+    emitted = range;
     if (onSelect && !sameRange(emitted, model.range)) {
       if (deferred) deferred[1] = null;
       if (model.highlights) {
@@ -290,6 +295,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
       }
     }
     onSelect?.(emitted);
+    return true;
   }
 
   function bounds(range) {
@@ -410,7 +416,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
         return;
       }
       const id = model.entries[neighbor.first].id;
-      choose(event.shiftKey ? startFor(mark, true) : neighbor, neighbor);
+      if (!choose(event.shiftKey ? startFor(mark, true) : neighbor, neighbor)) return;
       const next = slotFor(id);
       next?.node.focus({ preventScroll: true });
       reveal(next);
@@ -640,12 +646,14 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
   listen(cleanMount, viewport, "pointerup", (event) => {
     if (gesture?.pointer !== event.pointerId) return;
     if (gesture.dragging) showGestureAt(event.clientX);
-    const { start, end } = gesture;
+    const { start, end, dragging, origin } = gesture;
     cancelGesture();
     if (start) {
       const id = model.entries[end.first].id;
-      choose(start, end);
-      slotFor(id)?.node.focus({ preventScroll: true });
+      if (choose(start, end)) {
+        slotFor(id)?.node.focus({ preventScroll: true });
+        if (allowSelection && dragging && event.clientX < origin) approachEarlier();
+      }
     }
     applyDeferred();
   });
