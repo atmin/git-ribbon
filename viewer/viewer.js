@@ -365,6 +365,7 @@ function displayBytes(limit, ...sides) {
 const syntaxExtensions = new Map(Object.entries({
   sh: "bash", bash: "bash", zsh: "bash", go: "go", py: "python", rs: "rust",
   js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript",
+  jsx: "jsx", tsx: "tsx",
   json: "json", yaml: "yaml", yml: "yaml", toml: "toml", html: "markup", xml: "markup",
   svg: "markup", css: "css", md: "markdown", sql: "sql", diff: "diff", patch: "diff",
 }));
@@ -449,7 +450,7 @@ function syntaxLines(text, tokens) {
 // Count consecutive UTF-16 units once, including non-ASCII and dollar signs.
 function slowSyntaxInput(language, text) {
   const limit = 4096;
-  if (text.length <= limit || !["javascript", "typescript", "markdown"].includes(language)) return false;
+  if (text.length <= limit || !["javascript", "typescript", "jsx", "tsx", "markdown"].includes(language)) return false;
   const part = /[\w$\u0080-\uffff]/;
   let length = 0;
   for (let i = 0; i < text.length; i++) {

@@ -80,7 +80,7 @@ func TestWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := fmt.Sprintf("%x", sha256.Sum256(prism)); got != "841bc83e972ea9037ce1a76e1dbf5046f19019db0241c36845d9b565ed730bd1" {
+			if got := fmt.Sprintf("%x", sha256.Sum256(prism)); got != "bac9ff47267f687b8f78c28d62cbfba4d9628ca65d169c9b38223843bd420f46" {
 				t.Errorf("unexpected Prism tokenizer hash %s", got)
 			}
 			if strings.Count(html, string(prism)) != 1 || strings.Count(html, "export const reportPrism") != 1 ||

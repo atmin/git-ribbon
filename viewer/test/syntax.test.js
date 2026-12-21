@@ -11,7 +11,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 test("the pinned tokenizer has the Prism license and is safe inside an inline module", () => {
   const source = readFileSync(new URL("../../internal/report/prism.js", import.meta.url), "utf8");
-  assert.equal(sha256(source), "841bc83e972ea9037ce1a76e1dbf5046f19019db0241c36845d9b565ed730bd1");
+  assert.equal(sha256(source), "bac9ff47267f687b8f78c28d62cbfba4d9628ca65d169c9b38223843bd420f46");
   const notice = source.match(/\/\*\n(MIT LICENSE\n[\s\S]*?)\*\//);
   assert.ok(notice);
   assert.equal(sha256(notice[1]), "2b947f0901a7ffcf08a89957da9783c0e9c6e72cb6ce8e959f501ab5409e4d2b");
@@ -68,6 +68,8 @@ test("each shipped grammar tokenizes without a DOM", () => {
     ["sql", "SELECT 1;", "keyword"],
     ["toml", '[settings]\nuser = "x"\n', "table"],
     ["typescript", "interface Pet { name: string }", "class-name"],
+    ["jsx", '<Panel title="Hello" />', "tag"],
+    ["tsx", "const panel: JSX.Element = <Panel />;", "tag"],
     ["rust", "fn main() {}", "keyword"],
   ]) {
     const grammar = reportPrism.languages[name];
@@ -137,11 +139,35 @@ test("a rename can change the language", () => {
   }
 });
 
+test("JSX and TSX color tags, attributes and code together", () => {
+  for (const [file, grammar, declaration, keywords] of [
+    ["Panel.JSX", "jsx", "const title", ["const"]],
+    ["Panel.TSX", "tsx", "const title: string", ["const", "string"]],
+  ]) {
+    const source = declaration + ' = "Hello";\r\n<Panel title={title} count={2} />;\r\n';
+    const prism = { languages: { [grammar]: reportPrism.languages[grammar] }, tokenize: reportPrism.tokenize };
+    const [code, jsx] = checked(file, source, prism);
+    assert.deepEqual(code.filter(({ role }) => role === "keyword").map(({ text }) => text), keywords);
+    assert.ok(jsx.some(({ text, role }) => text.includes("Panel") && role === "keyword"));
+    assert.deepEqual(jsx.filter(({ role }) => role === "function"), [run("title", "function"), run("count", "function")]);
+    assert.ok(jsx.some(({ text, role }) => text === "2" && role === "literal"));
+  }
+});
+
+test("JSX and TSX leave child text plain and color expressions", () => {
+  const source = "<p>Return for 20 people {n + 1}</p>";
+  for (const file of ["a.jsx", "a.tsx"]) {
+    const [row] = checked(file, source);
+    assert.ok(row.some(({ text, role }) => role === null && text.includes("Return for 20 people ")), file);
+    assert.deepEqual(row.filter(({ role }) => role === "literal"), [run("1", "literal")], file);
+  }
+});
+
 test("only the final extension or a complete shebang executable selects a grammar", () => {
   const seen = [];
   const languages = Object.fromEntries(["bash", "go", "python", "javascript"].map((name) => [name, { name }]));
   const prism = { languages, tokenize(text, grammar) { seen.push([text, grammar.name]); return [text]; } };
-  for (const file of ["go", ".go", "dir/.go", "dir.go/noext", "a.go/", "a.go.", "a.go ", "a.go\n", "a.tsx", "a.toString", "a.__proto__", "a.constructor"]) {
+  for (const file of ["go", ".go", "dir/.go", "dir.go/noext", "a.go/", "a.go.", "a.go ", "a.go\n", "a.tsx.txt", "a.toString", "a.__proto__", "a.constructor"]) {
     assert.equal(syntaxRuns(file, "plain", prism), null, file);
   }
   const boundary = "#!" + " ".repeat(250) + "node";
@@ -281,12 +307,12 @@ test("check both size limits before tokenization", () => {
 test("long identifiers skip only the affected grammars and preserve exact word runs", () => {
   const calls = [];
   const prism = {
-    languages: { javascript: {}, typescript: {}, markdown: {}, go: {} },
+    languages: { javascript: {}, typescript: {}, jsx: {}, tsx: {}, markdown: {}, go: {} },
     tokenize(text) { calls.push(text); return [text]; },
   };
   const limit = "x".repeat(4096);
   const ordinary = "const name = 1; ".repeat(1024);
-  for (const file of ["a.js", "a.ts", "a.md"]) {
+  for (const file of ["a.js", "a.ts", "a.jsx", "a.tsx", "a.md"]) {
     checked(file, limit, prism);
     checked(file, ordinary, prism);
     checked(file, limit + "." + limit, prism);

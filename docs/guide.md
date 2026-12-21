@@ -138,13 +138,13 @@ Unsupported binary files, invalid UTF-8, symlinks, submodules, type changes, pur
 <summary>Why are syntax colors missing?</summary>
 
 Git Ribbon checks the final extension on each side, ignoring case. It recognizes
-`.sh .bash .zsh`, `.go .py .rs`, `.js .mjs .cjs .ts`, `.json .yaml .yml .toml`,
+`.sh .bash .zsh`, `.go .py .rs`, `.js .mjs .cjs .jsx .ts .tsx`, `.json .yaml .yml .toml`,
 `.html .xml .svg .css`, `.md`, `.sql` and `.diff .patch`.
 If the extension gives no match, Git Ribbon checks for a shell, Python or Node.js shebang.
 
 If either side exceeds 256 KiB, both sides keep change marks without syntax colors.
 Excerpts and unknown languages also skip syntax colors.
-In JavaScript, TypeScript and Markdown, a word longer than 4,096 UTF-16 code units disables syntax colors on that side.
+For JavaScript, TypeScript, JSX, TSX and Markdown, a word over 4,096 UTF-16 code units disables syntax colors on that side.
 
 </details>
 

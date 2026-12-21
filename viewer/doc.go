@@ -31,8 +31,9 @@
 //
 // The viewer reads prism.languages and calls prism.tokenize(text, grammar).
 // Supply grammar objects as own properties of languages. The supported keys
-// are bash, go, python, rust, javascript, typescript, json, yaml, toml, markup,
-// css, markdown, sql and diff. Each side uses its own filename extension.
+// are bash, go, python, rust, javascript, jsx, typescript, tsx, json, yaml,
+// toml, markup, css, markdown, sql and diff. Each side uses its own filename
+// extension.
 // If the extension is unknown, the viewer checks the first 256 characters
 // for a shell, Python or Node shebang.
 //
@@ -41,9 +42,10 @@
 // array of strings). The token text must reproduce the source exactly.
 // The viewer calls the tokenizer at most once per side per mount. Missing
 // grammars, exceptions and mismatches leave that side without syntax colors.
-// To avoid slow tokenization in JavaScript, TypeScript and Markdown, it also
-// skips a side with a run longer than 4,096 UTF-16 units made up of letters,
-// digits, underscores, dollar signs or non-ASCII characters.
+// The viewer also guards against slow tokenization in JavaScript, TypeScript,
+// JSX, TSX and Markdown. It skips a side with a run longer than 4,096 UTF-16
+// units made up of letters, digits, underscores, dollar signs or non-ASCII
+// characters.
 //
 // Split allows up to 1 MiB of UTF-8 text and 10,000 lines per side.
 // Each side counts one line plus each LF. Larger inputs use Unified.

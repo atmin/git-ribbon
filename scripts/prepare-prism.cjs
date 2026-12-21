@@ -9,13 +9,13 @@ const read = (file) => readFileSync(join(process.argv[2], file), "utf8");
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const names = [
   "core", "markup", "clike", "javascript", "bash", "shell-session", "go", "python",
-  "json", "yaml", "markdown", "css", "diff", "sql", "toml", "typescript", "rust",
+  "json", "yaml", "markdown", "css", "diff", "sql", "toml", "typescript", "jsx", "tsx", "rust",
 ];
 const license = read("LICENSE");
 const parts = Object.fromEntries(names.map((name) => [name, read("components/prism-" + name + ".min.js")]));
 const joined = () => names.map((name) => parts[name] + "\n").join("");
 const input = joined();
-if (Buffer.byteLength(input) !== 43159 || sha256(input) !== "0ec63980902c47d7a7e6bc6060bbb6d664dcbc29f3e47a3a432b6adc1bc54b7e") {
+if (Buffer.byteLength(input) !== 45854 || sha256(input) !== "e00f203101b6aa2c7d35af81f53f0f0ee545466a4b207e69904cf5ed4ee62556") {
   throw new Error("unexpected Prism 1.30.0 components");
 }
 if (sha256(license) !== "2b947f0901a7ffcf08a89957da9783c0e9c6e72cb6ce8e959f501ab5409e4d2b") {
@@ -38,7 +38,7 @@ function section(source, from, until) {
 
 // Keep only the grammar utilities, registry, tokenizer, token constructor
 // and matching/list functions. The original host and renderer stay out.
-const { core, markup, markdown } = parts;
+const { core, markup, markdown, jsx } = parts;
 parts.core = [
   "const Prism = (() => {",
   "var t=0,r={},a={util:{" + section(core, "type:function(", ",getLanguage:") + "},",
@@ -54,6 +54,14 @@ parts.core = [
 parts.markup = markup.replace(section(markup, 'Prism.hooks.add("wrap"', 'Object.defineProperty(Prism.languages.markup.tag,"addInlined"'), "");
 parts.markdown = markdown.replace(section(markdown, ',n.hooks.add("after-tokenize"', ";n.languages.md=n.languages.markdown"), "");
 
+// Keep the plain-text classification from Prism's JSX postprocessor.
+const jsxHook = section(jsx, ';t.hooks.add("after-tokenize"', "}(Prism);");
+parts.jsx = jsx.replace(jsxHook, ";classifyJSXText=g;");
+// Replace each text token in place. The viewer already joins neighboring
+// text runs, so the walker can avoid repeated array splices.
+const jsxMerge = section(parts.jsx, "var r=s(o);", "}o.content&&");
+parts.jsx = parts.jsx.replace(jsxMerge, "n[a]=s(o)");
+
 // A literal HTML comment opener affects the parser of an inline script,
 // even inside a regular expression. Escape only its first character.
 if (parts.markup.split("<!--").length !== 4) throw new Error("expected three markup comment patterns");
@@ -63,7 +71,15 @@ const output = [
   "// Generated from Prism 1.30.0 by scripts/prepare-prism.cjs.",
   "/*\n" + license + "*/",
   "export const reportPrism = (() => {",
-  joined() + "return { languages: Prism.languages, tokenize: Prism.tokenize };",
+  "let classifyJSXText;",
+  joined() + [
+    "function tokenize(text, grammar) {",
+    "  const tokens = Prism.tokenize(text, grammar);",
+    "  if (grammar === Prism.languages.jsx || grammar === Prism.languages.tsx) classifyJSXText(tokens);",
+    "  return tokens;",
+    "}",
+    "return { languages: Prism.languages, tokenize };",
+  ].join("\n"),
   "})();",
   "",
 ].join("\n");

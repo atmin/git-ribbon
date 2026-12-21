@@ -77,19 +77,24 @@ From the checkout root, verify the archive before extraction, then compare the g
 [The preparation script](scripts/prepare-prism.cjs) reads `components/prism-<name>.min.js` in this order and adds one LF after each file.
 
 ```text
-core markup clike javascript bash shell-session go python json yaml markdown css diff sql toml typescript rust
+core markup clike javascript bash shell-session go python json yaml markdown css diff sql toml typescript jsx tsx rust
 ```
 
 | File | SHA-256 |
 | --- | --- |
-| Joined input (43,159 bytes) | `0ec63980902c47d7a7e6bc6060bbb6d664dcbc29f3e47a3a432b6adc1bc54b7e` |
+| Joined input (45,854 bytes) | `e00f203101b6aa2c7d35af81f53f0f0ee545466a4b207e69904cf5ed4ee62556` |
 | Package `LICENSE` | `2b947f0901a7ffcf08a89957da9783c0e9c6e72cb6ce8e959f501ab5409e4d2b` |
-| Generated `prism.js` (38,559 bytes) | `841bc83e972ea9037ce1a76e1dbf5046f19019db0241c36845d9b565ed730bd1` |
+| Generated `prism.js` (41,145 bytes) | `bac9ff47267f687b8f78c28d62cbfba4d9628ca65d169c9b38223843bd420f46` |
 
 The script verifies the input and license, keeps the tokenizer and grammars, and includes the full license.
-It removes browser startup, global assignments, worker code, HTML rendering and the Markup and Markdown hooks.
+It removes browser startup, global assignments, worker code, HTML rendering and hook registration.
+The exported tokenizer runs Prism's JSX text classifier for JSX and TSX.
+It returns plain strings for child text and leaves adjacent text runs for the viewer to join.
 In three Markup patterns it writes `\x3c` for the opening angle bracket of an HTML comment so the inline script parses safely.
-When updating Prism, review the extraction boundaries, compare the tokens with the upstream release and update the hashes here, in the script and in [the tests](viewer/test/syntax.test.js).
+When updating Prism, review the extraction boundaries and compare tokens with the upstream release.
+For JSX and TSX, run the upstream `after-tokenize` hook before comparing.
+Treat its plain-text tokens and adjacent strings as one text run.
+Update the hashes here, in the script and in the [viewer tests](viewer/test/syntax.test.js) and [report tests](internal/report/html_test.go).
 
 ## Record the README demos
 
