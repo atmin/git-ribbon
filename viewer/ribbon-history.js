@@ -752,7 +752,7 @@ export function mountTimeline(container, initial, { onSelect, onEarlier, caption
 }
 
 // The list inspects one entry without changing the host's range.
-export function mountCommitList(container, initial, { onInspect, onVisible, terms } = {}) {
+export function mountCommitList(container, initial, { onInspect, onVisible, terms, details } = {}) {
   const doc = container.ownerDocument;
   const win = doc.defaultView || globalThis;
   const root = element(doc, "div", "gr-commit-list");
@@ -769,6 +769,7 @@ export function mountCommitList(container, initial, { onInspect, onVisible, term
   let disposed = false;
   const cleanup = [];
   let rowCleanup = [];
+  let detailsHost;
 
   function measure() {
     frame = undefined;
@@ -802,8 +803,8 @@ export function mountCommitList(container, initial, { onInspect, onVisible, term
     if (!row) return;
     const rect = root.getBoundingClientRect();
     if (rect.bottom <= rect.top) return;
-    const item = row.node.getBoundingClientRect();
-    if (item.top < rect.top) root.scrollTop += item.top - rect.top;
+    const item = (detailsHost === row.item ? row.item : row.node).getBoundingClientRect();
+    if (item.top < rect.top || item.bottom - item.top > rect.bottom - rect.top) root.scrollTop += item.top - rect.top;
     else if (item.bottom > rect.bottom) root.scrollTop += item.bottom - rect.bottom;
   }
 
@@ -840,10 +841,10 @@ export function mountCommitList(container, initial, { onInspect, onVisible, term
     list.replaceChildren();
   }
 
-  function fill(row, { label, day, subject, committer, additions, removals }, inspected) {
+  function fill(row, { label, day, subject, message, committer, additions, removals }, inspected) {
     if (inspected) row.node.setAttribute("aria-current", "true");
     else row.node.removeAttribute("aria-current");
-    const data = [label, day, subject, committer, additions, removals];
+    const data = [label, day, subject, message, committer, additions, removals];
     if (row.data && data.every((value, i) => value === row.data[i])) return;
     row.data = data;
     const details = element(doc, "span", "gr-commit-details");
@@ -868,6 +869,7 @@ export function mountCommitList(container, initial, { onInspect, onVisible, term
       details.append(totals);
     }
     row.node.replaceChildren(details, element(doc, "span", "gr-commit-subject", subject));
+    if (message) row.node.append(element(doc, "span", "gr-commit-message", message));
   }
 
   function update(model) {
@@ -886,12 +888,21 @@ export function mountCommitList(container, initial, { onInspect, onVisible, term
       rows = entries.map(makeRow);
       for (const { item } of rows) list.append(item);
     }
-    rows.forEach((row, i) => fill(row, entries[i], row.id === model.focus));
+    const selected = model.focus ?? (rows.length === 1 ? rows[0].id : null);
+    rows.forEach((row, i) => fill(row, entries[i], row.id === selected));
+    // Keep focus on the same action when only the counts change. A range
+    // without an inspected row keeps its own details after the list.
+    const host = rows.find(row => row.id === selected)?.item ?? root;
+    if (details && detailsHost !== host) {
+      detailsHost = host;
+      details.remove();
+      host.append(details);
+    }
     const retained = firstVisible && rows.find(({ id }) => id === firstVisible.id);
     root.scrollTop = retained ? root.scrollTop + retained.node.getBoundingClientRect().top - oldTop : offset;
     if (active !== undefined) rows.find(({ id }) => id === active)?.node.focus({ preventScroll: true });
-    if (focus !== model.focus) {
-      focus = model.focus;
+    if (focus !== selected) {
+      focus = selected;
       pendingReveal = focus != null;
     }
     revealPending();
@@ -901,6 +912,9 @@ export function mountCommitList(container, initial, { onInspect, onVisible, term
   update(initial);
   return {
     update,
+    revealDetails() {
+      if (!disposed) reveal(rows.find(row => row.item === detailsHost));
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

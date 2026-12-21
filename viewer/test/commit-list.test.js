@@ -134,3 +134,47 @@ test("host terms label one list while Git labels and keyboard inspection stay in
   assert.equal(second.focused, 1);
   assert.equal(git.byTag("button")[1].focused, 0);
 });
+
+test("details follow the inspected row and remain mounted during a count refresh", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container();
+  const details = env.doc.createElement("section");
+  const action = env.doc.createElement("button");
+  details.append(action);
+  const list = mountCommitList(container, { entries, range }, { details });
+  t.after(list.dispose);
+  const focus = entries[3].id;
+  list.update({ entries, range, focus });
+  const selected = container.byClass("gr-commit-row")[1];
+  assert.equal(details.parent, selected.parent);
+  env.doc.activeElement = action;
+  let removed = 0;
+  const remove = details.remove.bind(details);
+  details.remove = () => { removed++; remove(); };
+  list.update({ entries: entries.map(entry => ({ ...entry, additions: 4 })), range, focus });
+  assert.equal(removed, 0);
+  assert.equal(details.parent, selected.parent);
+  list.update({ entries, range, focus: null });
+  assert.ok(details.parent === container.byClass("gr-commit-list")[0]);
+});
+
+test("a narrow sidebar shows the inspected row with the start of its details", (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const container = env.container(180);
+  const details = env.doc.createElement("section");
+  const list = mountCommitList(container, { entries, range }, { details });
+  t.after(list.dispose);
+  const root = container.byClass("gr-commit-list")[0];
+  const rows = container.byClass("gr-commit-row");
+  root.scrollTop = 0;
+  env.doc.rectOf = node => {
+    if (node === root) return { top: 0, bottom: 120 };
+    const index = rows.findIndex(row => row === node || row.parent === node);
+    const top = index * 40 - root.scrollTop;
+    return { top, bottom: top + (node.contains?.(details) ? 250 : 40) };
+  };
+  list.update({ entries, range, focus: entries[32].id });
+  assert.equal(root.scrollTop, 1200);
+});

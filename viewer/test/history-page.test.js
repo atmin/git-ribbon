@@ -86,15 +86,19 @@ test("the title and selectable details remain available with the timeline folded
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(ui["scope-title"].textContent, "<tag> version 4");
   assert.equal(ui["all-commits"].hidden, true);
-  ui["scope-details-toggle"].fire("click", { detail: 0 });
+  assert.equal(ui["scope-details-toggle"], undefined);
+  assert.equal(ui["details-locate"], undefined);
+  assert.equal(ui["scope-title"].tag, "span");
+  ui["show-commits"].click();
   assert.equal(ui["scope-details"].hidden, false);
-  assert.equal(ui["details-close"].focused, 1);
-  request.resolve({ id: "c4", message: "literal <em>\n\nBody\n", author: { name: "Author", email: "author@example.invalid",
+  assert.equal(ui["scope-details"].parent, ui["commit-list"].byClass("gr-commit-row")[0].parent);
+  request.resolve({ id: "c4", parents: ["c3", "side"], message: "literal <em>\n\nBody\n", author: { name: "Author", email: "author@example.invalid",
     date: "2025-03-04T09:00:00+02:00" }, committer: { name: "Committer" } });
   await until(() => ui["details-text"].textContent.includes("literal <em>\n\nBody"));
-  assert.match(ui["details-text"].textContent, /fixture <repo>.*Pinned tip c4/s);
+  assert.match(ui["details-text"].textContent, /fixture <repo>.*Pinned tip.*c4/s);
   assert.match(ui["details-text"].textContent, /author@example.invalid.*09:00:00\+02:00/s);
   assert.equal(ui["details-text"].byTag("em").length, 0);
+  assert.match(ui["details-text"].textContent, /c3.*side/s);
   let copied;
   env.win.navigator = { clipboard: { writeText: async (value) => { copied = value; } } };
   ui["details-copy-id"].click();
@@ -107,17 +111,17 @@ test("the title and selectable details remain available with the timeline folded
   await until(() => selection.range?.node.textContent === "c4");
   ui["details-copy"].click();
   await until(() => selection.range?.node === ui["details-text"]);
-  const escape = ui["history-app"].fire("keydown", { key: "Escape" });
+  const escape = ui["history-app"].fire("keydown", { key: "Escape", target: ui["details-copy"] });
   assert.equal(escape.defaultPrevented, true);
   assert.equal(ui["scope-details"].hidden, true);
-  assert.equal(ui["scope-details-toggle"].focused, 1);
+  assert.equal(ui["toggle-sidebar"].focused, 1);
   assert.equal(ui.timeline.hidden, true);
   toggle.click();
   assert.equal(ui.timeline.byClass("gr-timeline-scroll")[0].scrollLeft, 21);
 
   select({ first: "c2", last: "c4" });
   assert.match(ui["scope-title"].textContent, /^3 commits/);
-  ui["scope-details-toggle"].fire("click", { pointerType: "touch", detail: 1 });
+  ui["toggle-sidebar"].click();
   assert.match(ui["details-text"].textContent, /c2.*c4.*first parent/s);
   assert.equal(calls.filter(({ route }) => route === "details").length, 1);
 });
@@ -130,7 +134,7 @@ test("folding while a page arrives preserves scope and a late detail stays close
     commits: ({ cursor }) => cursor ? earlier.promise : initialPage,
   });
   await page.ready;
-  ui["scope-details-toggle"].click();
+  ui["show-commits"].click();
   const pending = calls.find(({ route }) => route === "details");
   ui.timeline.byClass("gr-timeline-pager")[0].children[0].click();
   ui["toggle-timeline"].click();
@@ -140,7 +144,7 @@ test("folding while a page arrives preserves scope and a late detail stays close
   assert.equal(pending.signal.aborted, true);
   details.resolve({ id: "c4", message: "Stale detail" });
   await new Promise(setImmediate);
-  assert.equal(ui["scope-details"].hidden, true);
+  assert.match(ui["details-text"].textContent, /c1.*c2/s);
   assert.doesNotMatch(ui["details-text"].textContent, /Stale detail/);
   assert.match(ui["scope-title"].textContent, /^2 commits/);
   ui["toggle-timeline"].click();
@@ -148,32 +152,26 @@ test("folding while a page arrives preserves scope and a late detail stays close
   assert.match(ui["commit-list"].textContent, /Older committer/);
 });
 
-test("details handle hover, failed requests, empty messages and disposal", async (t) => {
+test("inline details handle failed requests, empty messages, closure and disposal", async (t) => {
   const pending = Promise.withResolvers();
   let response = () => Promise.reject(new Error("offline"));
-  const { page, ui, env, calls } = setup(t, { details: () => response() });
+  const { page, ui, calls } = setup(t, { details: () => response() });
   await page.ready;
-  const title = ui["scope-details-toggle"];
+  ui["show-commits"].click();
   const details = ui["scope-details"];
-  title.fire("pointerenter", { pointerType: "mouse" });
-  await new Promise((resolve) => setTimeout(resolve, 270));
-  assert.equal(details.hidden, true, "layout can move the title under a stationary pointer");
-  title.fire("pointermove", { pointerType: "mouse" });
-  await new Promise((resolve) => setTimeout(resolve, 270));
-  assert.equal(details.hidden, false);
-  assert.match(ui["details-text"].textContent, /<tag> version 4.*Could not load/s);
-  title.fire("pointerleave", { relatedTarget: details });
-  details.fire("pointerenter");
-  assert.equal(details.hidden, false);
-  ui["history-app"].fire("pointerdown", { target: ui["diff-scroll"] });
-  assert.equal(details.hidden, true);
-
+  await until(() => !ui["retry-details"].hidden);
+  assert.match(ui["details-status"].textContent, /Could not load/);
   response = () => ({ id: "c4", message: "\n" });
-  title.click();
+  ui["retry-details"].click();
   await until(() => ui["details-text"].textContent.includes("No commit message."));
-  ui["details-close"].click();
+  ui["show-files"].click();
+  assert.equal(details.hidden, true);
   response = () => pending.promise;
-  title.click();
+  ui["show-commits"].click();
+  const first = calls.findLast(({ route }) => route === "details");
+  ui["show-files"].click();
+  assert.equal(first.signal.aborted, true);
+  ui["show-commits"].click();
   const request = calls.findLast(({ route }) => route === "details");
   page.dispose();
   assert.equal(request.signal.aborted, true);
@@ -204,13 +202,13 @@ test("range and row selections restore the same file and line after successive i
   ui.diff.byClass("ribbon-leaf")[2].click();
   await until(() => ui.diff.textContent.includes("now"));
   ui["show-commits"].click();
-  ui["commit-list"].byTag("button")[0].click();
+  ui["commit-list"].byClass("gr-commit-row")[0].click();
   await until(() => activePath(ui) === "long.txt");
   ui["show-files"].click();
   ui.diff.byClass("ribbon-leaf")[0].click();
   await until(() => ui.diff.textContent.includes("new 世界"));
   ui["show-commits"].click();
-  ui["commit-list"].byTag("button")[1].click();
+  ui["commit-list"].byClass("gr-commit-row")[1].click();
   await until(() => ui.diff.textContent.includes("new 世界"));
   ui["all-commits"].click();
   await until(() => ui.diff.textContent.includes("now"));
@@ -248,7 +246,7 @@ test("earlier pages preserve selection, and a stale page can be retried", async 
   assert.equal(ui["diff-scroll"].scrollTop, 73);
   assert.equal(ui.timeline.byClass("gr-timeline-mark")[2].focused, 1);
   assert.match(ui["history-notice"].textContent, /Earlier commits are unavailable/i);
-  assert.equal(ui["commit-list"].byTag("button").length, 3);
+  assert.equal(ui["commit-list"].byClass("gr-commit-row").length, 3);
   assert.deepEqual(ui.timeline.byClass("gr-timeline-mark").map((node) => node.getAttribute("aria-pressed")),
     ["false", "true", "true", "true"]);
   assert.equal(calls.filter(({ route }) => route === "comparison").length, 2);
@@ -338,7 +336,7 @@ test("visible count requests settle even when a row has no totals", async (t) =>
   visible(["c2", "c3"]);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.filter(({ route }) => route === "counts").length, 1);
-  assert.equal(ui["commit-list"].byTag("button")[1].byClass("gr-commit-totals").length, 0);
+  assert.equal(ui["commit-list"].byClass("gr-commit-row")[1].byClass("gr-commit-totals").length, 0);
   assert.equal(ui["retry-counts"].hidden, true);
 });
 
@@ -367,13 +365,13 @@ test("compact selection keeps either bounded panel open and the diff interactive
   ui["show-commits"].click();
   assert.equal(ui.sidebar.hidden, false);
   assert.notEqual(ui.comparison.inert, true);
-  ui["commit-list"].byTag("button")[0].click();
+  ui["commit-list"].byClass("gr-commit-row")[0].click();
   await until(() => ui.diff.textContent.includes("first parent is unavailable"));
   assert.equal(ui.sidebar.hidden, false);
-  ui["history-app"].fire("keydown", { key: "Escape", target: ui["commit-list"].byTag("button")[0] });
+  ui["history-app"].fire("keydown", { key: "Escape", target: ui["commit-list"].byClass("gr-commit-row")[0] });
   assert.equal(ui.sidebar.hidden, true);
   assert.equal(ui["toggle-sidebar"].focused, 2);
-  assert.equal(ui["commit-list"].byTag("button").length, 3);
+  assert.equal(ui["commit-list"].byClass("gr-commit-row").length, 3);
 });
 
 test("desktop Files stays open on a second click and the toggle remembers the last tab", async (t) => {
@@ -645,7 +643,7 @@ test("history Files uses the shared tree, reader and divider without reloading t
   ui.diff.byClass("ribbon-leaf")[2].click();
   await until(() => ui.diff.textContent.includes("edit 2"));
   ui["show-commits"].click();
-  ui["commit-list"].byTag("button")[0].click();
+  ui["commit-list"].byClass("gr-commit-row")[0].click();
   await until(() => ui.diff.textContent.includes("edit 2"));
   ui["show-files"].click();
   assert.equal(ui.diff.byClass("ribbon-leaf")[2].getAttribute("aria-current"), "true");
@@ -700,7 +698,7 @@ test("the only row opens commit details while leaving the active file alone", as
   ui.diff.byClass("ribbon-leaf")[1].click();
   await until(() => activePath(ui) === "a.bin");
   ui["show-commits"].click();
-  ui["commit-list"].byTag("button")[0].click();
+  ui["commit-list"].byClass("gr-commit-row")[0].click();
   await until(() => ui["details-text"].textContent.includes("Selected commit"));
   assert.equal(activePath(ui), "a.bin");
   assert.equal(ui["all-commits"].hidden, true);
@@ -902,7 +900,7 @@ test("scroll, picker and keyboard marks, row inspection, and unavailable compari
   assert.deepEqual(lookups().map(({ args }) => args.ordinal), [0, 2, 1, 0]);
 
   ui["show-commits"].click();
-  const rows = ui["commit-list"].byTag("button");
+  const rows = ui["commit-list"].byClass("gr-commit-row");
   rows[1].click();
   inspected = true;
   await until(() => ui.diff.textContent.includes("No changes"));
@@ -1095,4 +1093,35 @@ test("a single Git file shows its line counts once", async (t) => {
   await until(() => ui.diff.byClass("ribbon-delta").length > 0);
   assert.equal(ui.diff.byClass("ribbon-delta")[0].textContent, "+1−1");
   assert.equal(ui["net-counts"].textContent, "");
+});
+
+test("loading keeps the selected ID and suppresses only a matching subject and tip in the sidebar", async (t) => {
+  const request = Promise.withResolvers();
+  const { page, ui, env } = setup(t, { details: () => request.promise });
+  await page.ready;
+  ui["show-commits"].click();
+  const before = ui["details-text"].byTag("code")[0];
+  const selection = { range: null, removeAllRanges() {}, addRange(range) { this.range = range; } };
+  env.doc.getSelection = () => selection;
+  env.doc.createRange = () => ({ selectNodeContents(node) { this.node = node; } });
+  env.win.navigator = { clipboard: { writeText: async () => { throw Error("blocked"); } } };
+  ui["details-copy-id"].click();
+  await until(() => selection.range?.node === before);
+  const changes = [];
+  const original = ui["details-text"].replaceChildren.bind(ui["details-text"]);
+  ui["details-text"].replaceChildren = (...nodes) => { changes.push(nodes); original(...nodes); };
+  const message = "<tag> version 4\n\nBody line\n";
+  request.resolve({ id: "c4", parents: ["c3"], message });
+  await until(() => !ui["details-copy"].hidden);
+  assert.equal(changes.length, 0);
+  assert.ok(ui["details-text"].contains(before));
+  assert.equal(ui["scope-details"].getAttribute("data-shows-subject"), "");
+  assert.equal(ui["details-text"].textContent.split("c4").length, 2);
+  assert.match(ui["details-text"].textContent, /^<tag> version 4\nBody line\n\nfixture/);
+  let copied;
+  env.win.navigator.clipboard.writeText = async value => { copied = value; };
+  ui["details-copy"].click();
+  await until(() => copied);
+  assert.match(copied, /Pinned tip c4\n\nCommit c4\nParent c3/);
+  assert.ok(copied.endsWith(message));
 });

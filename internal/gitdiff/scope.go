@@ -221,7 +221,7 @@ func (s *Scope) setEmptyLeft(ctx context.Context) error {
 // is kept. The rest of the line is read and dropped.
 const maxHeaderLine = 4096
 
-// readCommit streams the raw commit and keeps only the first parent and the
+// readCommit streams the raw commit and uses the first parent and the
 // first line of the message. The first parent must exist in this repository,
 // so a shallow boundary is an error and not a root. A commit with no parent
 // line compares with the empty tree.
@@ -231,10 +231,10 @@ func (s *Scope) readCommit(ctx context.Context) error {
 		return err
 	}
 	s.Subject = strings.ToValidUTF8(commit.subject, "�")
-	if commit.parent == "" {
+	if len(commit.parents) == 0 {
 		return s.setEmptyLeft(ctx)
 	}
-	id, err := s.commitID(ctx, commit.parent)
+	id, err := s.commitID(ctx, commit.parents[0])
 	if err != nil {
 		return fmt.Errorf("parent of %s is unavailable (shallow history?): %w", s.Right[:7], err)
 	}
@@ -243,7 +243,8 @@ func (s *Scope) readCommit(ctx context.Context) error {
 }
 
 type commitObject struct {
-	parent, subject                           string
+	parents                                   []string
+	subject                                   string
 	authorNegativeZero, committerNegativeZero bool
 }
 
@@ -273,9 +274,9 @@ func readCommitObject(ctx context.Context, runner Runner, id string) (commitObje
 	return object, parseErr
 }
 
-// scanCommit retains the first parent, subject and sign of any zero offset.
+// scanCommit retains the parents in order, the subject and the sign of any zero offset.
 func scanCommit(r *bufio.Reader) (commitObject, error) {
-	var object commitObject
+	object := commitObject{parents: []string{}}
 	for {
 		line, suffix, err := readBounded(r)
 		switch {
@@ -290,8 +291,12 @@ func scanCommit(r *bufio.Reader) (commitObject, error) {
 				err = nil
 			}
 			return object, err
-		case object.parent == "" && strings.HasPrefix(line, "parent "):
-			object.parent = strings.TrimSpace(line[len("parent "):])
+		case strings.HasPrefix(line, "parent "):
+			parent := strings.TrimSpace(line[len("parent "):])
+			if !validID(parent) {
+				return commitObject{}, fmt.Errorf("%w: invalid parent ID", ErrMismatch)
+			}
+			object.parents = append(object.parents, parent)
 		case strings.HasPrefix(line, "author "):
 			object.authorNegativeZero = string(suffix[:]) == " -0000"
 		case strings.HasPrefix(line, "committer "):

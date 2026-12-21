@@ -47,6 +47,7 @@ type HistoryIdentity struct {
 // before UTF-8 normalization.
 type HistoryDetails struct {
 	ID               string          `json:"id"`
+	Parents          []string        `json:"parents"`
 	Author           HistoryIdentity `json:"author"`
 	Committer        HistoryIdentity `json:"committer"`
 	Message          string          `json:"message"`
@@ -108,7 +109,7 @@ func (h *History) Tip() string { return h.tip }
 // Root returns the absolute top of the selected working tree.
 func (h *History) Root() string { return h.base.Root }
 
-// Details reads the full ID, identities and bounded message of one loaded commit.
+// Details reads the full ID, parents, identities and bounded message of one loaded commit.
 func (h *History) Details(ctx context.Context, id string) (HistoryDetails, error) {
 	if err := ctx.Err(); err != nil {
 		return HistoryDetails{}, err
@@ -146,14 +147,15 @@ func (h *History) Details(ctx context.Context, id string) (HistoryDetails, error
 	if waitErr != nil && !details.MessageTruncated {
 		return HistoryDetails{}, waitErr
 	}
-	if strings.HasSuffix(details.Author.Date, "Z") || strings.HasSuffix(details.Committer.Date, "Z") {
-		object, err := readCommitObject(ctx, h.base.Runner, id)
-		if err != nil {
-			return HistoryDetails{}, err
-		}
-		details.Author.Date = restoreZeroOffset(details.Author.Date, object.authorNegativeZero)
-		details.Committer.Date = restoreZeroOffset(details.Committer.Date, object.committerNegativeZero)
+	// A shallow walk hides the boundary commit's parents. The raw object
+	// still names them, even when their objects are missing.
+	object, err := readCommitObject(ctx, h.base.Runner, id)
+	if err != nil {
+		return HistoryDetails{}, err
 	}
+	details.Parents = object.parents
+	details.Author.Date = restoreZeroOffset(details.Author.Date, object.authorNegativeZero)
+	details.Committer.Date = restoreZeroOffset(details.Committer.Date, object.committerNegativeZero)
 	return details, nil
 }
 
@@ -269,7 +271,7 @@ func (h *History) readPage(ctx context.Context, start string) (HistoryPage, erro
 		if err != nil {
 			return HistoryPage{}, err
 		}
-		if object.parent != "" {
+		if len(object.parents) != 0 {
 			boundary = last
 		}
 	}
@@ -388,18 +390,19 @@ func (h *History) recoverPage(ctx context.Context, start string, walkErr error) 
 		if len(ids) > historyPageSize {
 			break
 		}
-		if !validID(object.parent) {
+		if len(object.parents) == 0 {
 			return HistoryPage{}, walkErr
 		}
-		out, err := runner.Output(ctx, strings.NewReader(object.parent+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+		parent := object.parents[0]
+		out, err := runner.Output(ctx, strings.NewReader(parent+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
 		if err != nil {
 			return HistoryPage{}, err
 		}
 		switch strings.TrimSpace(string(out)) {
-		case object.parent + " missing":
+		case parent + " missing":
 			boundary = id
-		case object.parent + " commit":
-			id = object.parent
+		case parent + " commit":
+			id = parent
 			continue
 		default:
 			return HistoryPage{}, walkErr

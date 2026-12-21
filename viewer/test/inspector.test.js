@@ -73,11 +73,11 @@ test("external inspection preserves the outer range and a document position acro
   assert.match(get("show-files").getAttribute("aria-label"), /^Documents/);
   assert.deepEqual(active, ["guide"]);
 
-  get("scope-details-toggle").click();
+  get("show-commits").click();
   await until(() => get("details-text").textContent.includes("<Selection>"));
   assert.equal(get("details-text").byTag("selection").length, 0);
   assert.equal(get("details-copy"), undefined);
-  get("details-close").click();
+  get("show-files").click();
   get("previous-commit").click();
   await handle.ready;
   assert.equal(calls.at(-1)[0].focus, "c");
@@ -189,11 +189,11 @@ test("late comparisons, details and mark lookups cannot update a new baseline or
       if (query.key === "empty") return { items: [], read: () => assert.fail("empty body"), notice: "No document changes" };
       return comparison(query);
     },
-    details(_, signal) { detailSignal = signal; return detail.promise; },
+    details(_, signal) { detailSignal ??= signal; return detail.promise; },
     highlights(_, __, signal) { markSignal = signal; return marks.promise; },
   });
   await handle.ready;
-  get("scope-details-toggle").click();
+  get("show-commits").click();
   await until(() => markSignal);
   handle.update({ ...model, key: "obsolete" });
   assert.equal(detailSignal.aborted, true);
@@ -227,7 +227,7 @@ test("public mounts with different nouns have independent marks and optional fea
   await Promise.all([a.handle.ready, b.handle.ready]);
   assert.match(a.get("show-commits").getAttribute("aria-label"), /^Versions/);
   assert.match(b.get("show-commits").getAttribute("aria-label"), /^Commits/);
-  assert.equal(a.get("scope-details-toggle").disabled, true);
+  assert.equal(a.get("scope-details-toggle"), undefined);
   assert.equal(a.get("touch-caption").hidden, true);
   a.get("previous-commit").click();
   await a.handle.ready;
@@ -316,12 +316,19 @@ test("ready belongs to a baseline selected synchronously from onItem", async (t)
   assert.equal(handle.position().comparison.id, "guide");
 });
 
-test("hosts can highlight the one selected version", async (t) => {
+test("the highlight callback skips single versions and marks each matching version on one day", async (t) => {
+  const calls = [];
   const { handle, get } = open(t, { ...model, range: { first: "c", last: "c" } }, {
-    highlights: () => ["c", "outside"],
+    highlights(query) { calls.push(query); return ["a,1", "c", "outside"]; },
   });
   await handle.ready;
-  await until(() => get("touch-count").textContent === "1 of 1 version");
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.deepEqual(calls, []);
+  assert.equal(get("touch-caption").hidden, true);
+  await handle.update({ ...model, focus: "b:2" });
+  await until(() => get("touch-count").textContent === "2 of 3 versions");
+  assert.equal(calls[0].focus, "b:2");
+  assert.equal(get("timeline").byClass("gr-timeline-mark").filter(node => node.getAttribute("data-touched") !== null).length, 2);
 });
 
 test("reopening the timeline clears its marks while a refresh is pending", async (t) => {
@@ -362,4 +369,49 @@ test("a delayed neighbor completes the net counts without changing the active it
   await until(() => get("net-counts").textContent === "+3−2");
   assert.deepEqual(active, ["guide"]);
   assert.equal(handle.position().comparison.id, "guide");
+});
+
+test("host actions survive updates and details follow the inspected row with the outer range", async (t) => {
+  const env = fakeDom();
+  const actions = env.doc.createElement("button");
+  const calls = [];
+  const changed = entries.map(e => ({ ...e, message: "Reason <img> " + e.label }));
+  const { root, handle, get } = open(t, { ...model, entries: changed }, {
+    actions, details(query) { calls.push(query); return "Parents <id> " + query.focus; },
+  }, env);
+  await handle.ready;
+  const header = root.byClass("history-header")[0];
+  assert.ok(header.contains(actions));
+  assert.deepEqual(calls, []);
+  get("show-commits").click();
+  const rows = root.byClass("gr-commit-row");
+  assert.match(rows[1].textContent, /Reason <img> B/);
+  assert.equal(rows[1].byTag("img").length, 0);
+  rows[0].fire("keydown", { key: "ArrowDown" });
+  await handle.ready;
+  await until(() => get("details-text").textContent.includes("Parents <id> b:2"));
+  assert.deepEqual(calls.at(-1), { key: model.key, range, focus: "b:2" });
+  assert.equal(get("scope-details").parent, rows[1].parent);
+  assert.match(get("details-text").textContent, /^Reason <img> B/);
+  assert.equal(rows[1].contains(get("scope-details")), false);
+  assert.equal(rows[1].focused, 1);
+  assert.equal(get("details-text").byTag("id").length, 0);
+  get("all-commits").click();
+  await handle.ready;
+  assert.equal(handle.position().focus, null);
+  await handle.update({ ...model, key: "new" });
+  assert.ok(header.contains(actions));
+  assert.throws(() => handle.update({ ...model, entries: [{ ...entries[0], message: 9 }] }), /message/);
+  handle.dispose();
+  assert.equal(actions.parent, null);
+});
+
+test("a saved open version list reads only the selected details once", async (t) => {
+  const calls = [];
+  const { handle } = open(t, model, {
+    initialPosition: { key: model.key, panel: "commits" },
+    details(query) { calls.push(query); return "Details"; },
+  });
+  await handle.ready;
+  assert.equal(calls.length, 1);
 });

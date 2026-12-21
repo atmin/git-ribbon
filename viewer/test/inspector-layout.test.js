@@ -43,7 +43,7 @@ test("constructed inspectors own their controls, layout and focus", async (t) =>
   await Promise.all([host.ready, git.ready]);
   const l = parts(a), r = parts(b);
   assert.notEqual(l["scope-details"].getAttribute("id"), r["scope-details"].getAttribute("id"));
-  assert.equal(l["scope-details-toggle"].getAttribute("aria-controls"), l["scope-details"].getAttribute("id"));
+  assert.equal(l["scope-details-toggle"], undefined);
   assert.match(l["show-files"].getAttribute("aria-label"), /^Documents/);
   assert.match(r["show-files"].getAttribute("aria-label"), /^Files/);
   assert.equal(l["previous-commit"].getAttribute("aria-label"), "Previous version");
@@ -52,15 +52,17 @@ test("constructed inspectors own their controls, layout and focus", async (t) =>
   assert.equal(l["sidebar-tabs"].hidden, false);
   assert.equal(r["sidebar-tabs"].hidden, true);
 
-  l["scope-details-toggle"].click();
-  r["scope-details-toggle"].click();
+  l["show-commits"].click();
+  r["toggle-sidebar"].click();
+  r["show-commits"].click();
   assert.equal(l["scope-details"].hidden, false);
   assert.equal(r["scope-details"].hidden, false);
-  l["history-app"].fire("keydown", { key: "Escape", target: l["details-close"] });
+  l["history-app"].fire("keydown", { key: "Escape", target: l["details-copy-id"] });
   assert.equal(l["scope-details"].hidden, true);
-  assert.equal(l["scope-details-toggle"].focused, 1);
+  assert.equal(l["toggle-sidebar"].focused, 1);
   assert.equal(r["scope-details"].hidden, false);
   assert.equal(toolbar.focused, 0);
+  l["toggle-sidebar"].click();
   l["show-commits"].click();
   assert.equal(l["commits-divider"].hidden, false);
   env.resize(l.layout, 390);

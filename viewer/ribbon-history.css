@@ -120,9 +120,9 @@
 .gr-timeline .gr-timeline-levels {
   padding: 3px;
   gap: 1px;
-  border-radius: 7px;
-  background: var(--timeline-bar);
-  box-shadow: inset 0 0 0 1px var(--timeline-edge);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .gr-timeline .gr-timeline-levels button {
@@ -143,10 +143,11 @@
   inline-size: 85px;
   min-block-size: 29px;
   padding-inline: 5px;
-  border: 1px solid var(--timeline-edge);
+  border: 0;
   border-radius: 4px;
   color: var(--timeline-ink);
-  background: var(--timeline-page);
+  background: transparent;
+  box-shadow: none;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -158,6 +159,12 @@
   max-inline-size: max(85px, 42cqi);
 }
 
+.gr-timeline .gr-timeline-scale option {
+  color: var(--timeline-ink);
+  background: var(--timeline-page);
+}
+
+.gr-timeline .gr-timeline-scale:hover,
 .gr-timeline .gr-timeline-pager > button:enabled:hover,
 .gr-timeline .gr-timeline-levels button:enabled:hover,
 .gr-timeline .gr-timeline-locate:hover {
@@ -571,4 +578,18 @@
 
 .gr-commit-list .gr-commit-subject {
   overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.gr-commit-list .gr-commit-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.gr-commit-list .gr-commit-row:not([aria-current]) .gr-commit-message {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }

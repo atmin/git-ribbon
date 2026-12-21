@@ -8,7 +8,7 @@ const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 let inspectorSequence = 0;
 
-function inspectorElements(container, { entry, entries, entryTitle, entriesTitle, itemTitle, itemsTitle, allowCopy }) {
+function inspectorElements(container, { entry, entries, entryTitle, entriesTitle, itemTitle, itemsTitle, allowCopy, actions }) {
   const doc = container.ownerDocument;
   const parts = new Map();
   let prefix;
@@ -32,6 +32,17 @@ function inspectorElements(container, { entry, entries, entryTitle, entriesTitle
   const graphic = (tag, attributes, ...children) =>
     build(doc.createElementNS("http://www.w3.org/2000/svg", tag), attributes, children);
 
+  const details = element("section", { id: "scope-details", class: "history-details", "aria-label": "Comparison details", hidden: true },
+    element("pre", { id: "details-text" }),
+    element("div", { class: "history-controls" },
+      ...(allowCopy ? [
+        element("button", { id: "details-copy-id", type: "button", class: "history-button", hidden: true }, "Copy ID"),
+        element("button", { id: "details-copy", type: "button", class: "history-button", hidden: true }, "Copy details"),
+      ] : []),
+      element("span", { id: "details-status", role: "status" }),
+      element("button", { id: "retry-details", type: "button", class: "history-button", hidden: true }, "Retry details"),
+    ),
+  );
   const root = element("section", { id: "history-app", class: "gr-theme gr-inspector" },
     element("header", { class: "history-header" },
       element("button", { id: "toggle-timeline", type: "button", class: "history-button", "aria-expanded": "true", "aria-controls": "timeline" }, "Timeline"),
@@ -39,25 +50,12 @@ function inspectorElements(container, { entry, entries, entryTitle, entriesTitle
         element("button", { id: "previous-commit", type: "button", class: "history-button", "aria-label": "Previous " + entry, title: "Previous " + entry, disabled: true }, "‹"),
         element("button", { id: "next-commit", type: "button", class: "history-button", "aria-label": "Next " + entry, title: "Next " + entry, disabled: true }, "›"),
       ),
-      element("button", { id: "scope-details-toggle", type: "button", class: "history-title", "aria-haspopup": "dialog", "aria-controls": "scope-details", "aria-expanded": "false", disabled: true },
-        element("span", { id: "scope-title", "aria-live": "polite" }, "Loading history…"),
-      ),
+      element("span", { id: "scope-title", class: "history-title", "aria-live": "polite" }, "Loading history…"),
       element("span", { id: "scope-position", class: "history-position", hidden: true }),
       element("button", { id: "all-commits", type: "button", class: "history-button", hidden: true }, "All " + entries),
       element("span", { id: "net-counts" }),
       element("button", { id: "retry-file", type: "button", class: "history-button", hidden: true }, "Retry comparison"),
-      element("section", { id: "scope-details", class: "history-details", role: "dialog", "aria-label": "Comparison details", hidden: true },
-        element("button", { id: "details-close", type: "button", class: "history-button", "aria-label": "Close comparison details" }, "×"),
-        element("pre", { id: "details-text" }),
-        element("div", { class: "history-controls" },
-          ...(allowCopy ? [
-            element("button", { id: "details-copy-id", type: "button", class: "history-button", hidden: true }, "Copy ID"),
-            element("button", { id: "details-copy", type: "button", class: "history-button", hidden: true }, "Copy details"),
-          ] : []),
-          element("button", { id: "details-locate", type: "button", class: "history-button" }, "Show selection"),
-          element("span", { id: "details-status", role: "status" }),
-        ),
-      ),
+      ...(actions ? [element("div", { class: "history-actions" }, actions)] : []),
     ),
     element("section", { class: "history-track", "aria-label": "Select " + entries },
       element("div", { id: "history-feedback", class: "history-feedback", hidden: true },
@@ -99,6 +97,7 @@ function inspectorElements(container, { entry, entries, entryTitle, entriesTitle
       element("nav", { id: "history-files-panel", class: "ribbon-tree", role: "tabpanel", "aria-labelledby": "show-files", hidden: true }),
       element("aside", { id: "sidebar", class: "history-sidebar", role: "tabpanel", "aria-labelledby": "show-commits", hidden: true },
         element("div", { id: "commit-list" }),
+        details,
         element("button", { id: "retry-counts", type: "button", class: "history-button", hidden: true }, "Retry " + entry + " totals"),
       ),
       element("div", { id: "commits-divider", "data-resize-panel": true, class: "ribbon-divider history-divider", role: "separator", "aria-controls": "sidebar", "aria-orientation": "vertical", "aria-label": entriesTitle + " width", "aria-keyshortcuts": "ArrowLeft ArrowRight Home End Enter Space", title: "Drag to resize " + entriesTitle + ". Double-click or press Enter to reset.", tabindex: "0", hidden: true }),
@@ -123,9 +122,10 @@ function readInspectorModel(model) {
         typeof entry.label !== "string" || typeof entry.subject !== "string") {
       throw new TypeError("expected an entry day, label and subject");
     }
+    if (entry.message !== undefined && typeof entry.message !== "string") throw new TypeError("expected a plain message");
     order.set(entry.id, index);
-    const { id, day, label, subject, committer, additions, removals } = entry;
-    return { id, day, label, subject, committer, additions, removals };
+    const { id, day, label, subject, message, committer, additions, removals } = entry;
+    return { id, day, label, subject, message, committer, additions, removals };
   });
   const { range, focus = null } = model;
   const first = order.get(range?.first);
@@ -152,9 +152,12 @@ function positionKey({ key, range, focus }) {
 export function mountInspector(container, model, options) {
   const initialModel = readInspectorModel(model);
   if (typeof options?.compare !== "function") throw new TypeError("expected a comparison callback");
-  const { compare, details, highlights, onEarlier, onItem, onSelection, allowSelection, prism, terms, initialPosition } = options;
+  const { compare, details, actions, highlights, onEarlier, onItem, onSelection, allowSelection, prism, terms, initialPosition } = options;
   if ([details, highlights, onEarlier, onItem, onSelection, allowSelection]
     .some(callback => callback !== undefined && typeof callback !== "function")) throw new TypeError("expected optional callbacks to be functions");
+  if (actions !== undefined && (actions?.nodeType !== 1 || actions.contains(container))) {
+    throw new TypeError("expected a separate actions element");
+  }
   const data = {
     hostData: true,
     id: (file) => file.id,
@@ -217,7 +220,7 @@ export function mountInspector(container, model, options) {
       return readInspectorModel({ ...result, key: boundary.key, range: null, focus: null });
     }),
   };
-  const host = mountHistoryInspector(container, data, { initialModel, initialPosition, terms, onItem, allowSelection, onSelection });
+  const host = mountHistoryInspector(container, data, { initialModel, initialPosition, terms, actions, onItem, allowSelection, onSelection });
   return {
     get ready() { return host.ready.then(() => undefined); },
     update(next) { return host.update(readInspectorModel(next)).then(() => undefined); },
@@ -229,7 +232,7 @@ export function mountInspector(container, model, options) {
 // The private adapter supplies history data and optional host behaviors.
 export function mountHistoryInspector(container, data, {
   mount = mountViewer, mountTimeline: timelineMount = mountTimeline, mountCommitList: listMount = mountCommitList, terms,
-  initialModel, initialPosition, onItem, allowSelection, onSelection,
+  initialModel, initialPosition, actions, onItem, allowSelection, onSelection,
 } = {}) {
   const entry = terms?.entry ?? "commit";
   const entries = terms?.entries ?? "commits";
@@ -242,7 +245,7 @@ export function mountHistoryInspector(container, data, {
   const itemsTitle = titleCase(items);
   const allowCopy = typeof data.copy === "function";
   const saved = initialModel && initialPosition?.key === initialModel.key ? initialPosition : null;
-  const { root, get } = inspectorElements(container, { entry, entries, entryTitle, entriesTitle, itemTitle, itemsTitle, allowCopy });
+  const { root, get } = inspectorElements(container, { entry, entries, entryTitle, entriesTitle, itemTitle, itemsTitle, allowCopy, actions });
   const doc = root.ownerDocument;
   const win = doc.defaultView || globalThis;
   const width = root.clientWidth || container.clientWidth;
@@ -268,11 +271,10 @@ export function mountHistoryInspector(container, data, {
   const nextCommit = get("next-commit");
   const inspectionPosition = get("scope-position");
   const title = get("scope-title");
-  const titleButton = get("scope-details-toggle");
   const details = get("scope-details");
   const detailsText = get("details-text");
   const detailsStatus = get("details-status");
-  const closeDetailsButton = get("details-close");
+  const retryDetails = get("retry-details");
   const copyDetailsButton = get("details-copy");
   const copyIDButton = get("details-copy-id");
   const caption = get("touch-caption");
@@ -295,8 +297,6 @@ export function mountHistoryInspector(container, data, {
   let dividerDrag;
   let dataKey = initialModel?.key;
   let detailState;
-  let detailTimer;
-  let hoverRequested = false;
   let canLoadEarlier = initialModel ? model.canLoadEarlier : true;
   let pageTask;
   let pendingStep;
@@ -343,10 +343,7 @@ export function mountHistoryInspector(container, data, {
   }
 
   function inspect(focus) {
-    if (model.range?.first === model.range?.last) {
-      if (!detailState?.pinned) void showDetails(true);
-      return;
-    }
+    if (model.range?.first === model.range?.last) return;
     if (model.focus === focus || !allowed(model.range, focus)) return;
     pendingStep = undefined;
     model = { ...model, focus };
@@ -393,7 +390,7 @@ export function mountHistoryInspector(container, data, {
     caption, terms,
   });
   const list = listMount(commitList, model, {
-    onInspect: inspect, terms,
+    onInspect: inspect, terms, details,
     onVisible(ids) {
       counts?.visible(ids);
       showCountRetry();
@@ -446,7 +443,7 @@ export function mountHistoryInspector(container, data, {
     loader.showPanel(sidebar, () => sizeCommits(width));
   }
 
-  function showSidebar(nextSidebar) {
+  function showSidebar(nextSidebar, initial = false) {
     const commits = nextSidebar === "commits";
     const files = nextSidebar === "files";
     loader.showPanel(nextSidebar, () => {
@@ -465,7 +462,10 @@ export function mountHistoryInspector(container, data, {
         tab.setAttribute("tabindex", selected ? "0" : "-1");
       }
     });
-    if (commits) updateList();
+    if (commits) {
+      updateList();
+      if (!initial) void showDetails();
+    } else closeDetails();
     counts?.show(commits);
     showCountRetry();
   }
@@ -504,13 +504,12 @@ export function mountHistoryInspector(container, data, {
     else previousCommit.removeAttribute("aria-disabled");
     nextCommit.disabled = !count || (count === 1 ? last === model.entries.length - 1 : focus === last);
     if (focusedStep === previousCommit && previousCommit.disabled) {
-      (nextCommit.disabled ? titleButton : nextCommit).focus({ preventScroll: true });
+      (nextCommit.disabled ? timelineToggle : nextCommit).focus({ preventScroll: true });
     } else if (focusedStep === nextCommit && nextCommit.disabled) {
-      (previousCommit.disabled ? titleButton : previousCommit).focus({ preventScroll: true });
+      (previousCommit.disabled ? timelineToggle : previousCommit).focus({ preventScroll: true });
     }
     inspectionPosition.hidden = focus < 0;
     inspectionPosition.replaceChildren(focus < 0 ? "" : focus - first + 1 + " of " + count);
-    titleButton.disabled = !count || data.hostData && !data.selectionDetails;
     let nextTitle = data.title ?? "History";
     if (active) {
       nextTitle = active.subject?.trim() || entryTitle + " " + active.label;
@@ -520,10 +519,12 @@ export function mountHistoryInspector(container, data, {
       nextTitle = count + " " + entries + " · " + (start === end ? start : start + " – " + end);
     }
     if (title.textContent !== nextTitle) title.replaceChildren(nextTitle);
+    void showDetails();
   }
 
   function compare() {
-    closeDetails(details.contains(doc.activeElement));
+    if (details.contains(doc.activeElement)) commitsToggle.focus({ preventScroll: true });
+    closeDetails();
     // Capture the current reading position before changing the toolbar height.
     void loader.loadScope(query());
     if (!disposed) updateSelection();
@@ -539,98 +540,100 @@ export function mountHistoryInspector(container, data, {
     });
   }
 
-  function closeDetails(returnFocus = false) {
-    clearTimeout(detailTimer);
-    hoverRequested = false;
+  function closeDetails() {
     detailState?.controller.abort();
     detailState = undefined;
     details.hidden = true;
-    titleButton.setAttribute("aria-expanded", "false");
-    if (returnFocus) titleButton.focus({ preventScroll: true });
+    details.removeAttribute("data-shows-subject");
+    details.removeAttribute("data-shows-message");
+    detailsText.replaceChildren();
+    detailsStatus.replaceChildren();
+    retryDetails.hidden = true;
   }
 
-  async function showDetails(pinned) {
-    clearTimeout(detailTimer);
-    if (!model.range || data.hostData && !data.selectionDetails) return;
-    if (detailState) {
-      if (pinned && detailState.pinned) closeDetails(true);
-      else if (pinned) {
-        detailState.pinned = true;
-        closeDetailsButton.focus({ preventScroll: true });
-      }
-      return;
-    }
-
+  async function showDetails() {
+    if (disposed || sidebar !== "commits" || !model.range || detailState) return;
     const { first, last } = model.range;
     const id = model.focus ?? (first === last ? first : null);
-    const state = { pinned, id, controller: new AbortController() };
+    if (data.hostData && !id && !data.selectionDetails) return;
+    const selected = id && model.entries.find(entry => entry.id === id);
+    const state = { id, message: selected?.message, controller: new AbortController() };
     detailState = state;
     details.hidden = false;
-    titleButton.setAttribute("aria-expanded", "true");
-    detailsStatus.replaceChildren();
     if (allowCopy) {
       copyDetailsButton.hidden = true;
       copyIDButton.hidden = !id;
     }
-    if (pinned) closeDetailsButton.focus({ preventScroll: true });
-    if (data.selectionDetails) {
-      const subject = title.textContent;
-      detailsText.replaceChildren(subject);
-      detailsStatus.replaceChildren("Loading details…");
-      try {
+    const heading = data.detailsHeading?.() ?? "";
+    const text = doc.createElement("span");
+    if (id) {
+      state.idNode = doc.createElement("code");
+      state.idNode.append(id);
+      text.setAttribute("class", "history-message");
+      if (selected.message) {
+        text.append(selected.message, "\n\n");
+        details.setAttribute("data-shows-message", "");
+      }
+      detailsText.append(text, data.detailsHeading?.(id) ?? "", entryTitle + " ", state.idNode);
+      list.revealDetails();
+    } else if (data.rangeDetails) {
+      const start = model.entries.find(entry => entry.id === first);
+      const end = model.entries.find(entry => entry.id === last);
+      detailsText.append(heading, data.rangeDetails(start, end));
+      if (allowCopy) copyDetailsButton.hidden = false;
+      return;
+    }
+    if (!data.selectionDetails && !data.details) return;
+    detailsStatus.replaceChildren("Loading details…");
+    try {
+      if (data.selectionDetails) {
         const content = await data.selectionDetails(query(), state.controller.signal);
         if (detailState !== state) return;
         if (content !== undefined && typeof content !== "string") throw new TypeError("expected plain details");
-        detailsText.replaceChildren(subject, content ? "\n\n" + content : "");
-        detailsStatus.replaceChildren();
-      } catch {
-        if (detailState === state) detailsStatus.replaceChildren("Could not load comparison details. Reopen to retry.");
+        if (content) detailsText.append(id ? "\n\n" : "", content);
+        else if (!id) details.hidden = true;
+      } else {
+        const { message, fields } = await data.details(id, state.controller.signal);
+        if (detailState !== state) return;
+        // Keep the entire message selectable outside the button. Suppress
+        // the repeated subject only when the first line matches exactly.
+        const firstLine = message.split("\n", 1)[0].replace(/\r$/, "");
+        if (firstLine && firstLine === selected.subject) {
+          details.setAttribute("data-shows-subject", "");
+          const subject = doc.createElement("strong");
+          subject.append(firstLine);
+          text.append(subject);
+          const body = message.slice(firstLine.length).replace(/^(?:\r?\n)+/, "").trimEnd();
+          if (body) text.append("\n", body);
+        } else text.append(message.trimEnd());
+        text.append("\n\n");
+        state.prefix = heading + entryTitle + " ";
+        state.suffix = "\n" + fields.map(([name, value]) => name + " " + value).join("\n") + "\n\n" + message;
+        for (const [name, value] of fields) {
+          const label = doc.createElement("strong");
+          label.append(name);
+          detailsText.append("\n", label, " ", value);
+        }
+        if (allowCopy) copyDetailsButton.hidden = false;
       }
-      return;
-    }
-    const heading = data.detailsHeading();
-    if (!id) {
-      const start = model.entries.find((entry) => entry.id === first);
-      const end = model.entries.find((entry) => entry.id === last);
-      detailsText.replaceChildren(heading + data.rangeDetails(start, end));
-      if (allowCopy) copyDetailsButton.hidden = false;
-      return;
-    }
-    const idNode = doc.createElement("code");
-    idNode.append(id);
-    state.idNode = idNode;
-    const subject = model.entries.find((entry) => entry.id === id)?.subject?.trim() || "";
-    function renderCommit(body) {
-      detailsText.replaceChildren(heading, entryTitle + " ", idNode, body);
-    }
-    renderCommit("\n\n" + (subject ? subject + "\n\n" : "") + "Loading details…");
-    try {
-      const body = await data.details(id, state.controller.signal);
-      if (detailState !== state) return;
-      renderCommit(body);
-      if (allowCopy) copyDetailsButton.hidden = false;
+      detailsStatus.replaceChildren();
     } catch {
       if (detailState !== state) return;
-      renderCommit("\n\n" + (subject ? subject + "\n\n" : "") + "Could not load " + entry + " details.");
+      detailsStatus.replaceChildren("Could not load comparison details.");
+      retryDetails.hidden = false;
     }
-  }
-
-  function leaveDetails(event) {
-    clearTimeout(detailTimer);
-    if (detailState?.pinned || details.contains(event.relatedTarget) || titleButton.contains(event.relatedTarget)) return;
-    detailTimer = setTimeout(() => {
-      if (doc.getSelection()?.isCollapsed !== false && !details.contains(doc.activeElement)) closeDetails();
-    }, 220);
   }
 
   async function copyDetails(idOnly) {
     const state = detailState;
     if (!state) return;
+    const full = state.prefix ? state.prefix + state.id + state.suffix : detailsText.textContent;
     try {
-      await data.copy(idOnly ? state.id : detailsText.textContent);
+      await data.copy(idOnly ? state.id : full);
       if (detailState === state) detailsStatus.replaceChildren("Copied.");
     } catch {
       if (detailState !== state) return;
+      if (!idOnly && state.prefix) detailsText.replaceChildren(state.prefix, state.idNode, state.suffix);
       const range = doc.createRange();
       range.selectNodeContents(idOnly ? state.idNode : detailsText);
       const selection = doc.getSelection();
@@ -654,7 +657,7 @@ export function mountHistoryInspector(container, data, {
   }
 
   function canHighlightRange() {
-    return model.range && (data.hostData || model.range.first !== model.range.last);
+    return model.range && model.range.first !== model.range.last;
   }
 
   function beginTouches() {
@@ -857,29 +860,15 @@ export function mountHistoryInspector(container, data, {
   });
   listen(previousCommit, "click", () => step(-1));
   listen(nextCommit, "click", () => step(1));
-  listen(titleButton, "click", () => void showDetails(true));
-  listen(titleButton, "pointermove", (event) => {
-    if (event.pointerType === "touch" || detailState || hoverRequested) return;
-    hoverRequested = true;
-    clearTimeout(detailTimer);
-    detailTimer = setTimeout(() => void showDetails(false), 250);
+  listen(retryDetails, "click", () => {
+    commitsToggle.focus({ preventScroll: true });
+    closeDetails();
+    void showDetails();
   });
-  listen(titleButton, "pointerleave", (event) => {
-    hoverRequested = false;
-    leaveDetails(event);
-  });
-  listen(details, "pointerenter", () => clearTimeout(detailTimer));
-  listen(details, "pointerleave", leaveDetails);
-  listen(closeDetailsButton, "click", () => closeDetails(true));
   if (allowCopy) {
     listen(copyDetailsButton, "click", () => void copyDetails(false));
     listen(copyIDButton, "click", () => void copyDetails(true));
   }
-  listen(get("details-locate"), "click", () => {
-    if (track.hidden) showTimeline(true);
-    timeline.locate();
-    closeDetails(true);
-  });
   listen(all, "click", () => {
     if (!model.focus) return;
     select(model.range);
@@ -893,15 +882,13 @@ export function mountHistoryInspector(container, data, {
   });
   listen(root, "keydown", (event) => {
     if (event.key !== "Escape" || event.target?.closest?.(".gr-inspector") !== root) return;
-    if (detailState) closeDetails(true);
-    else if (caption.getAttribute("aria-expanded") === "true") caption.setAttribute("aria-expanded", "false");
+    if (caption.getAttribute("aria-expanded") === "true") caption.setAttribute("aria-expanded", "false");
     else return;
     event.preventDefault();
     event.stopPropagation?.();
   }, true);
   listen(root, "pointerdown", (event) => {
     if (event.target?.closest?.(".gr-inspector") !== root) return;
-    if (detailState && !details.contains(event.target) && !titleButton.contains(event.target)) closeDetails();
     if (!caption.contains(event.target)) caption.setAttribute("aria-expanded", "false");
   }, true);
   listen(get("history-app"), "keydown", (event) => {
@@ -915,7 +902,7 @@ export function mountHistoryInspector(container, data, {
     }
   });
 
-  showSidebar(sidebar);
+  showSidebar(sidebar, true);
   if (saved?.timelineVisible === false) showTimeline(false);
   let startup;
   if (initialModel) {
@@ -946,7 +933,10 @@ export function mountHistoryInspector(container, data, {
       canLoadEarlier = !!data.readPage && next.canLoadEarlier;
       model = { ...next, canLoadEarlier, highlights: changed ? null : model.highlights };
       if (changed) compare();
-      else updateSelection();
+      else {
+        if (detailState?.id && detailState.message !== model.entries.find(e => e.id === detailState.id)?.message) closeDetails();
+        updateSelection();
+      }
       return loader.ready ?? Promise.resolve();
     },
     position() {
@@ -971,6 +961,7 @@ export function mountHistoryInspector(container, data, {
       loader.dispose();
       timeline.dispose();
       list.dispose();
+      actions?.remove();
       root.remove();
       if (data.hostData) publishItem(null);
     },

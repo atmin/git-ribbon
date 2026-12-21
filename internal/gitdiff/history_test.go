@@ -238,7 +238,7 @@ func TestHistoryBoundary(t *testing.T) {
 				t.Fatalf("readable history: %+v", page.Entries)
 			}
 			details, err := history.Details(ctx, b)
-			if err != nil || details.Committer.Name != "Test Committer" || details.Message != "boundary line one\nline two\n" {
+			if err != nil || !slices.Equal(details.Parents, []string{a}) || details.Committer.Name != "Test Committer" || details.Message != "boundary line one\nline two\n" {
 				t.Fatalf("boundary details: %+v, %v", details, err)
 			}
 
@@ -296,6 +296,12 @@ func TestHistoryScope(t *testing.T) {
 	}
 	if _, err := history.Page(ctx, ""); err != nil {
 		t.Fatal(err)
+	}
+	for id, want := range map[string][]string{a: {}, merge: {d, side}} {
+		details, err := history.Details(ctx, id)
+		if err != nil || !slices.Equal(details.Parents, want) {
+			t.Fatalf("parents of %s: %v, %v, want %v", id, details.Parents, err, want)
+		}
 	}
 	for _, tc := range []struct {
 		first, last, before string

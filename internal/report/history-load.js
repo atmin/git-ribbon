@@ -309,8 +309,9 @@ export function createGitHistoryData(doc, request = readHistory) {
     createCounts(onUpdate) {
       return createGitHistoryCounts(request, onUpdate);
     },
-    detailsHeading() {
-      return (repository || "Repository history") + "\nPinned tip " + key + "\n\n";
+    detailsHeading(id) {
+      const prefix = (repository || "Repository history") + "\nPinned tip";
+      return id === key ? prefix + " · " : prefix + " " + key + (id ? "\n" : "\n\n");
     },
     rangeDetails(first, last) {
       return "First commit " + first.id + " · " + first.day + "\nLast commit " + last.id + " · " + last.day +
@@ -320,9 +321,14 @@ export function createGitHistoryData(doc, request = readHistory) {
       const record = await request("details", { id }, signal);
       if (record?.id !== id) throw new Error("Missing commit details.");
       const message = record.message?.trim() ? record.message : "No commit message.";
-      return "\nAuthor " + identityText(record.author) +
-        "\nCommitter " + identityText(record.committer) + "\n\n" + message +
-        (record.messageTruncated ? "\n\nMessage truncated at 64 KiB." : "");
+      return {
+        message: message + (record.messageTruncated ? "\n\nMessage truncated at 64 KiB." : ""),
+        fields: [
+          ...(record.parents ?? []).map(parent => ["Parent", parent]),
+          ["Author", identityText(record.author)],
+          ["Committer", identityText(record.committer)],
+        ],
+      };
     },
     copy(text) {
       return (doc.defaultView || globalThis).navigator.clipboard.writeText(text);
