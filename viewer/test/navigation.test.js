@@ -153,7 +153,7 @@ test("the header, arrows and picker agree across files and skip summaries only f
   key("ArrowRight");
   await page.ready;
   assert.deepEqual(state(), ["1", "5 changes"]);
-  assert.match(get("bar").textContent, /counts unavailable/i);
+  assert.doesNotMatch(get("bar").textContent, /counts unavailable/i);
   assert.equal(previous.disabled || next.disabled, false);
   key("ArrowRight");
   await page.ready;

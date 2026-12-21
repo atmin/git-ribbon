@@ -1083,3 +1083,16 @@ test("the history header owns the active path, picker, totals and view controls 
   assert.equal(ui.diff.byClass("ribbon-header")[0], header);
   assert.equal(header.byClass("ribbon-picker")[0].value, "0");
 });
+
+test("a single Git file shows its line counts once", async (t) => {
+  const decoded = JSON.parse(Buffer.from(packed.Index, "base64"));
+  decoded.files.length = 1;
+  const index = Buffer.from(JSON.stringify(decoded)).toString("base64");
+  const { page, ui } = setup(t, {
+    comparison: () => ({ key: "key", index, empty: false, counts: decoded.files[0].counts }),
+  });
+  await page.ready;
+  await until(() => ui.diff.byClass("ribbon-delta").length > 0);
+  assert.equal(ui.diff.byClass("ribbon-delta")[0].textContent, "+1−1");
+  assert.equal(ui["net-counts"].textContent, "");
+});

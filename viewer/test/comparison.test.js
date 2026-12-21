@@ -85,6 +85,7 @@ test("invalid sources fail before any body is requested", (t) => {
   const read = () => assert.fail("invalid source read");
   for (const source of [
     { items: null, read },
+    { items: [], aggregate: 0, read },
     { items: Array(1), read },
     { items: [items[0], items[0]], read },
     { items: [{ path: "no ID" }], read },
@@ -296,4 +297,69 @@ test("disposing during a scroll-driven active target transition releases the fra
   assert.deepEqual(events, ["page,one", null]);
   assert.equal(root.children.length, 0);
   assert.equal(scroll.listenerCount(), 0);
+});
+
+test("totals wait for every item and count each ID once across evictions and a retry", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const root = env.container(390);
+  const reads = [];
+  let failed = false;
+  const source = {
+    items: [items[0], items[2], items[3], { id: "last", path: items[0].path }],
+    read(id) {
+      reads.push(id);
+      if (id === "equal") return { ...raw, newText: raw.oldText };
+      if (id === "last") {
+        const remove = failed ? 1 : 7;
+        failed = true;
+        return { oldName: "old", newName: "new", original: "one\n", edits: [[0, remove, "two\nthree"]] };
+      }
+      return raw;
+    },
+  };
+  const comparison = mountComparison(root, source);
+  t.after(comparison.dispose);
+  const get = name => root.byClass("ribbon-" + name)[0];
+  await comparison.ready;
+  assert.deepEqual(reads, ["page,one"]);
+  assert.doesNotMatch(root.textContent, /counts unavailable/);
+  assert.equal(get("delta").textContent, "+1−1");
+  await comparison.select("bad");
+  assert.equal(get("delta").textContent, "+2−1");
+  await comparison.select("page,one");
+  await comparison.select("equal");
+  assert.equal(get("delta").textContent, "+0−0");
+  assert.ok(get("comparison-summary").hidden);
+  await comparison.select("last");
+  assert.ok(get("retry-file"));
+  assert.equal(get("delta").textContent, "");
+  assert.ok(get("comparison-summary").hidden);
+  await comparison.retry();
+  assert.equal(get("delta").textContent, "+2−1");
+  assert.equal(get("comparison-totals").textContent, "+5−3");
+  assert.equal(get("comparison-summary").hidden, false);
+  assert.deepEqual(get("picker").byTag("option").map(option => option.textContent.split(" · ").at(-1)),
+    ["+1 −1", "+0 −0", "+2 −1", "+2 −1"]);
+  assert.equal(source.items[0].counts, undefined);
+});
+
+test("comparison totals honor supplied counts, unavailable items, opt-out and single items", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const counts = { additions: 20, removals: 9 };
+  for (const [options, expected] of [
+    [{ items: [items[0]] }, undefined],
+    [{ items: [items[0], items[1]] }, undefined],
+    [{ items: [items[0], items[3]], aggregate: false }, undefined],
+    [{ items: [items[0], items[3]], aggregate: false, counts }, "+20−9"],
+    [{ items: [items[3], { ...items[1], counts }] }, "+22−10"],
+    [{ items: [items[3], { ...items[1], counts: { ...counts, additions: Number.MAX_SAFE_INTEGER } }] }, undefined],
+  ]) {
+    const root = env.container(390);
+    const comparison = mountComparison(root, { ...options, read: () => raw });
+    await comparison.ready;
+    assert.equal(root.byClass("ribbon-comparison-totals")[0]?.textContent, expected);
+    comparison.dispose();
+  }
 });

@@ -76,7 +76,9 @@ test("the text reader keeps unavailable and unchanged bodies distinct from failu
   await reader.ready;
   assert.deepEqual(reads, ["doc:0"]);
   assert.match(root.textContent, /Parent <purged>/);
-  assert.equal(get("counter").textContent, "Changes unavailable");
+  assert.equal(get("counter").textContent, "");
+  assert.equal(get("counter").getAttribute("aria-label"), null);
+  assert.equal(get("counter").hidden, true);
   assert.equal(get("retry-file"), undefined);
   assert.deepEqual(phases.at(-1), ["doc:0", "ready"]);
   await reader.select("doc:1");
@@ -274,4 +276,20 @@ test("Next waits for the selected body before looking for a neighboring change",
   assert.equal(reader.position().change, 1);
   assert.equal(get("counter").textContent, "2 / 2");
   assert.deepEqual(reads, ["doc:0"]);
+});
+
+test("the section, picker and toolbar use the prepared runs including a skipped equal pair", async (t) => {
+  const bodies = [raw("", "a\nb"), raw("", ""), raw("a\nb\n", ""), raw("a\n", "a"), twoChanges];
+  const { reader, get, root, key } = open(t, id => bodies[Number(id.at(-1))]);
+  await reader.ready;
+  assert.equal(get("delta").textContent, "+2−0");
+  key("ArrowDown");
+  await reader.ready;
+  assert.equal(get("delta").textContent, "+0−2");
+  assert.match(get("picker").byTag("option")[1].textContent, /\+0 −0/);
+  await reader.select("doc:3");
+  assert.equal(get("delta").textContent, "+1−1");
+  reader.showPanel("files");
+  await reader.select("doc:4");
+  assert.equal(root.byClass("ribbon-current")[0].byClass("ribbon-delta")[0].textContent, "+2−2");
 });

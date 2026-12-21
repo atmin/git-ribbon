@@ -198,7 +198,7 @@ export function mountInspector(container, model, options) {
         },
         openReader(node, index, config, task) {
           return mountFiles(node, {
-            ...config, files: index.files, notice: index.notice,
+            ...config, files: index.files, notice: index.notice, aggregate: index.aggregate,
             initialPosition: restoreComparisonPosition(config.initialPosition, index.files),
             readText: task.read, prepareText: prepareTextComparison,
             mount: (area, record, settings) => mountViewer(area, record, {
@@ -714,17 +714,26 @@ export function mountHistoryInspector(container, data, {
   }
 
   function showComparison(state) {
+    showTotals(state.counts, state.files);
+    if (state.phase === "counts") return;
     const target = state.file && state.phase === "ready" ? data.id(state.file) : null;
     const keepsItem = state.phase === "loading-file" && state.file && data.id(state.file) === currentItem;
     if (!data.hostData || !keepsItem) followTouchFile(data.hostData && !target ? null : state.file);
     setTabCount(filesToggle, "files-count", itemsTitle, state.files.length);
     retryFile.hidden = state.phase !== "error" || !!state.file || state.canRetry === false;
+    if (data.hostData && !keepsItem && (target !== null || currentItem !== undefined ||
+        ["empty", "no-selection", "error"].includes(state.phase))) publishItem(target);
+  }
+
+  function showTotals(counts, files) {
     const totals = get("net-counts");
     totals.replaceChildren();
-    if (validCount(state.counts?.additions) && validCount(state.counts?.removals)) {
+    const single = files.length === 1 && files[0].counts;
+    if (single && single.additions === counts?.additions && single.removals === counts?.removals) return;
+    if (validCount(counts?.additions) && validCount(counts?.removals)) {
       for (const [value, label, sign, role] of [
-        [state.counts.additions, "additions", "+", "ribbon-added"],
-        [state.counts.removals, "removals", "−", "ribbon-removed"],
+        [counts.additions, "additions", "+", "ribbon-added"],
+        [counts.removals, "removals", "−", "ribbon-removed"],
       ]) {
         const node = doc.createElement("span");
         node.setAttribute("class", role);
@@ -732,11 +741,7 @@ export function mountHistoryInspector(container, data, {
         node.append(sign + value.toLocaleString());
         totals.append(node);
       }
-    } else if (state.phase === "ready" || state.phase === "empty") {
-      totals.append("Line totals unavailable");
     }
-    if (data.hostData && !keepsItem && (target !== null || currentItem !== undefined ||
-        ["empty", "no-selection", "error"].includes(state.phase))) publishItem(target);
   }
 
   function showCountRetry() {
@@ -1075,6 +1080,11 @@ export function createComparisonLoader(container, {
       const mounted = openReader(container, index, {
         scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
         onLayout, treePanel, treePreference, onHideDivider, initialPosition, terms,
+        onCounts(counts) {
+          if (!current()) return;
+          index.counts = counts;
+          if (!mounting) notify("counts");
+        },
         onFileChange(file, phase) {
           if (mounting) notifications.push({ file, phase });
           else if (current()) notify(phase, file);

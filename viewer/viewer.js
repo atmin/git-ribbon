@@ -2202,6 +2202,16 @@ export function mount(container, comparison, options = {}) {
     get view() {
       return view;
     },
+    get lineCounts() {
+      if (!prepared) return;
+      let additions = 0;
+      let removals = 0;
+      for (const block of model.blocks) {
+        additions += block.new.to - block.new.from;
+        removals += block.old.to - block.old.from;
+      }
+      return { additions, removals };
+    },
     get changes() {
       return split ? split.built.blocks.length : uni ? uni.changed.length : 0;
     },

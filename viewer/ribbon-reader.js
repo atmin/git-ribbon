@@ -230,6 +230,7 @@ export function comparisonIndex(source) {
     throw new TypeError("expected comparison items and a read callback");
   }
   if (source.notice !== undefined && typeof source.notice !== "string") throw new TypeError("expected a plain notice");
+  if (source.aggregate !== undefined && typeof source.aggregate !== "boolean") throw new TypeError("expected a boolean aggregate option");
   const seen = new Set();
   const files = Array.from(source.items, (item, ordinal) => {
     if (typeof item?.id !== "string" || !item.id || seen.has(item.id)) throw new TypeError("expected a unique item ID");
@@ -244,7 +245,15 @@ export function comparisonIndex(source) {
       counts: comparisonCounts(counts), reason, kind: reason?.trim() ? "summary" : "full",
     };
   });
-  return { files, counts: comparisonCounts(source.counts), notice: source.notice };
+  const counts = comparisonCounts(source.counts);
+  // A single item's header can carry the total on its own.
+  if (files.length === 1 && counts) {
+    files[0].counts ??= counts;
+    if (files[0].counts.additions === counts.additions && files[0].counts.removals === counts.removals) {
+      return { files, notice: source.notice };
+    }
+  }
+  return { files, counts, notice: source.notice, aggregate: !counts && files.length > 1 && source.aggregate !== false };
 }
 
 // Close over the selected source's IDs and accept only serializable reading state.
@@ -267,7 +276,7 @@ export function restoreComparisonPosition(position, files) {
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, binary, filesOpen = true, scroller = null, attachReview,
   initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange, onLayout, treePanel,
-  treePreference = { width: 225, fitting: false }, onHideDivider, terms, readText, prepareText, notice,
+  treePreference = { width: 225, fitting: false }, onHideDivider, terms, readText, prepareText, notice, aggregate, onCounts,
 }) {
   const doc = root.ownerDocument;
   const win = doc.defaultView || globalThis;
@@ -358,10 +367,12 @@ export function mountFiles(root, {
   const path = element("span", "path");
   const picker = element("select", "picker");
   picker.setAttribute("aria-label", `Choose a changed ${item}`);
+  function optionLabel(info) {
+    const counts = info.counts && `+${info.counts.additions} −${info.counts.removals}`;
+    return [`${info.ordinal + 1}. ${fileLabel(info)}`, info.statusText, info.note, counts].filter(Boolean).join(" · ");
+  }
   for (const info of files) {
-    const counts = info.counts ? `+${info.counts.additions} −${info.counts.removals}` : "Line counts unavailable";
-    const label = [`${info.ordinal + 1}. ${fileLabel(info)}`, info.statusText, info.note, counts].filter(Boolean).join(" · ");
-    const option = element("option", "option", label);
+    const option = element("option", "option", optionLabel(info));
     option.setAttribute("value", String(info.ordinal));
     picker.append(option);
   }
@@ -642,14 +653,44 @@ export function mountFiles(root, {
     mode.replaceChildren(info.mode ?? "");
     note.hidden = !info.note;
     note.replaceChildren(info.note ?? "");
+    showDelta(info, delta);
+  }
+
+  function showDelta(info, delta) {
+    delta.hidden = !info.binary && !info.counts;
     delta.classList.toggle("ribbon-binary", !!info.binary);
     if (info.binary) {
       delta.replaceChildren(binary?.label(info.binary) ?? "");
     } else if (info.counts) {
       delta.replaceChildren(element("span", "added", "+" + info.counts.additions), element("span", "removed", "−" + info.counts.removals));
     } else {
-      delta.replaceChildren("Line counts unavailable");
+      delta.replaceChildren();
     }
+  }
+
+  // The index owns one entry per ID for the lifetime of the comparison, even
+  // when its section leaves the reading window. Sum the index once, when complete.
+  let missing = aggregate ? files.filter(info => !info.counts).length : 0;
+  function publishTotal() {
+    let additions = 0;
+    let removals = 0;
+    for (const info of files) {
+      additions += info.counts.additions;
+      removals += info.counts.removals;
+    }
+    if (Number.isSafeInteger(additions) && Number.isSafeInteger(removals)) onCounts?.({ additions, removals });
+  }
+  if (aggregate && !missing) publishTotal();
+
+  function rememberLines(info, viewer) {
+    if (info.counts) return;
+    info.counts = viewer ? viewer.lineCounts : { additions: 0, removals: 0 };
+    if (!info.counts) return;
+    picker.children[info.ordinal].replaceChildren(optionLabel(info));
+    const sectionDelta = live.get(info.ordinal)?.delta;
+    if (sectionDelta) showDelta(info, sectionDelta);
+    if (info.ordinal === selected && (!browsing || mergedHeader)) showDelta(info, delta);
+    if (aggregate && --missing === 0) publishTotal();
   }
 
   function showFile(info) {
@@ -720,10 +761,15 @@ export function mountFiles(root, {
     const before = starts?.[selected] ?? 0;
     const local = changesAt(selected);
     const count = starts ? total : local;
-    const label = count === undefined ? "Changes unavailable"
-      : active < 0 ? `${count} ${count === 1 ? "change" : "changes"}` : `${before + active + 1} / ${count}`;
-    counter.replaceChildren(label);
-    counter.setAttribute("aria-label", count === undefined || active < 0 ? label : `Change ${before + active + 1} of ${count}`);
+    counter.hidden = count === undefined;
+    if (counter.hidden) {
+      counter.replaceChildren();
+      counter.removeAttribute("aria-label");
+    } else {
+      const label = active < 0 ? `${count} ${count === 1 ? "change" : "changes"}` : `${before + active + 1} / ${count}`;
+      counter.replaceChildren(label);
+      counter.setAttribute("aria-label", active < 0 ? label : `Change ${before + active + 1} of ${count}`);
+    }
     const atStart = starts ? before + Math.max(active, 0) === 0
       : active <= 0 && nextChanged(selected - 1, -1) < 0;
     const countPending = local === undefined && !skippable(selected) && !live.get(selected)?.loaded;
@@ -825,6 +871,7 @@ export function mountFiles(root, {
     const mode = element("span", "mode");
     const note = element("span", "note");
     const delta = element("span", "delta");
+    entry.delta = delta;
     describeFile(info, path, status, mode, note, delta);
     head.append(element("span", "ordinal", String(info.ordinal + 1)), path, status, mode, note, delta);
     if (info.binary && annotation) {
@@ -928,6 +975,7 @@ export function mountFiles(root, {
       entry.viewer = viewer;
       const { outcome } = entry.loader;
       entry.failed = !viewer && !outcome && info.kind !== "summary";
+      if (directRecord && (viewer || outcome === "unchanged")) rememberLines(info, viewer);
       if (outcome === "unavailable") {
         unavailable.add(info.id);
         showChange(active);
@@ -1319,8 +1367,10 @@ export function mountFiles(root, {
         }
         if (signal.aborted) return null;
         if (result.reason) {
-          if (result.unchanged) rememberCount(files[index], 0);
-          else unavailable.add(files[index].id);
+          if (result.unchanged) {
+            rememberLines(files[index]);
+            rememberCount(files[index], 0);
+          } else unavailable.add(files[index].id);
           showChange(active);
           continue;
         }

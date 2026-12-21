@@ -4,7 +4,7 @@ import { reportMarkdown } from "./ribbon-markdown.js";
 
 // Mount an immutable read-only comparison. The source resolves each body by ID.
 export function mountComparison(container, source, options = {}) {
-  const { files, counts, notice } = comparisonIndex(source);
+  const { files, counts, notice, aggregate } = comparisonIndex(source);
   const doc = container.ownerDocument;
   const win = doc.defaultView || globalThis;
   const element = (tag, className) => {
@@ -23,7 +23,8 @@ export function mountComparison(container, source, options = {}) {
     note.append(notice);
     summary.append(note);
   }
-  if (counts) {
+  function showCounts(counts) {
+    summary.hidden = false;
     const totals = element("div", "ribbon-comparison-totals");
     totals.setAttribute("aria-label", `${counts.additions} additions, ${counts.removals} removals`);
     for (const [part, text] of [["added", "+" + counts.additions], ["removed", "−" + counts.removals]]) {
@@ -33,6 +34,7 @@ export function mountComparison(container, source, options = {}) {
     }
     summary.append(totals);
   }
+  if (counts) showCounts(counts);
   const scroller = element("div", "ribbon-comparison-scroll");
   scroller.setAttribute("tabindex", "0");
   scroller.setAttribute("role", "region");
@@ -62,7 +64,7 @@ export function mountComparison(container, source, options = {}) {
     const availableWidth = root.clientWidth || container.clientWidth;
     const desktop = availableWidth > 0 ? availableWidth > 700 : !win.matchMedia?.("(max-width: 700px)").matches;
     reader = mountFiles(body, {
-      files, scroller, filesOpen: options.filesOpen ?? desktop, terms: options.terms,
+      files, scroller, aggregate, onCounts: showCounts, filesOpen: options.filesOpen ?? desktop, terms: options.terms,
       initialPosition: restoreComparisonPosition(options.initialPosition, files),
       readText: (id, signal) => source.read(id, signal), prepareText: prepareTextComparison,
       mount: (node, record, settings) => mount(node, record, { ...settings, prism: options.prism, formatter: reportMarkdown }),

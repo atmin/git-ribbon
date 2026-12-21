@@ -16,6 +16,7 @@
 :where(.ribbon-reader) .ribbon-note { color: var(--gr-theme-muted); font-size: 12px; overflow-wrap: anywhere; }
 :where(.ribbon-reader) .ribbon-mode, :where(.ribbon-reader) .ribbon-delta { font-family: var(--gr-theme-mono); }
 :where(.ribbon-reader) .ribbon-delta { gap: 8px; }
+:where(.ribbon-reader) .ribbon-delta[hidden] { display: none; }
 :where(.ribbon-reader) .ribbon-added { color: var(--gr-theme-added); }
 :where(.ribbon-reader) .ribbon-removed { color: var(--gr-theme-removed); }
 :where(.ribbon-reader) .ribbon-header button { display: flex; justify-content: center; align-items: center; gap: 5px; min-width: 30px; min-height: 30px; background: transparent; padding: 0 6px; border: 0; border-radius: 5px; font: 500 12px var(--gr-theme-sans); color: inherit; cursor: pointer; }

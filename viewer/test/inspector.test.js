@@ -341,3 +341,25 @@ test("reopening the timeline clears its marks while a refresh is pending", async
   delayed.resolve([]);
   await until(() => get("touch-count").textContent === "0 of 3 versions");
 });
+
+test("a delayed neighbor completes the net counts without changing the active item", async (t) => {
+  const late = Promise.withResolvers();
+  const ids = [];
+  const { handle, get, active, env } = open(t, model, {
+    compare: () => ({
+      items: comparison(model).items.slice(0, 2),
+      read(id) {
+        ids.push(id);
+        return id === "guide" ? raw("one") : late.promise;
+      },
+    }),
+  });
+  await handle.ready;
+  env.flush();
+  assert.deepEqual(ids, ["guide", "new-guide"]);
+  assert.equal(get("net-counts").textContent, "");
+  late.resolve(raw("two\nthree"));
+  await until(() => get("net-counts").textContent === "+3−2");
+  assert.deepEqual(active, ["guide"]);
+  assert.equal(handle.position().comparison.id, "guide");
+});
