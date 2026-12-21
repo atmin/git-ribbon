@@ -121,6 +121,33 @@ function binaryBreakdown({ old, new: added }) {
 
 export const reportBinary = { label: binaryText, details: binaryBreakdown };
 
+export function fileIdentity(file) {
+  return JSON.stringify([file.oldName, file.newName, file.status]);
+}
+
+const gitStatusNames = { A: "Added", C: "Copied", D: "Deleted", R: "Renamed", M: "Modified", T: "Type changed" };
+
+function gitModeLabel(info) {
+  if (info.status === "A") return `Mode ${info.newMode}`;
+  if (info.status === "D") return `Mode ${info.oldMode}`;
+  if (info.oldMode !== info.newMode) return `Mode ${info.oldMode} to ${info.newMode}`;
+  return info.kind === "summary" ? `Mode ${info.newMode}` : "";
+}
+
+export function gitReaderFile(file) {
+  return {
+    ...file,
+    id: fileIdentity(file),
+    path: file.newName,
+    previousPath: file.oldName !== file.newName ? file.oldName : undefined,
+    statusText: gitStatusNames[file.status],
+    statusCode: file.status,
+    mode: gitModeLabel(file),
+    leftPresent: file.status !== "A",
+    rightPresent: file.status !== "D",
+  };
+}
+
 // The report host owns its embedded records and review controls.
 export function startReport(doc, mountFiles, mount, review = createReview(), images = null, { filesOpen = true } = {}) {
   const root = doc.getElementById("ribbon");
@@ -136,7 +163,7 @@ export function startReport(doc, mountFiles, mount, review = createReview(), ima
     return null;
   }
   return mountFiles(root, {
-    files: index.files, mount, images, filesOpen, inflate: inflateRecord, binary: reportBinary,
+    files: index.files.map(gitReaderFile), mount, images, filesOpen, inflate: inflateRecord, binary: reportBinary,
     read: (ordinal) => doc.getElementById("ribbon-file-" + ordinal)?.textContent,
     attachReview: (reader) => mountReportControls(reader, index, review),
   });

@@ -19,14 +19,14 @@ function setup(t, overrides = {}) {
   const env = fakeDom();
   env.win.matchMedia = () => ({ matches: !!overrides.compact });
   const ids = [
-    "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "ribbon-tree", "commits-divider", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
+    "history-app", "toggle-sidebar", "sidebar-tabs", "commits-count", "files-count", "history-files-panel", "commits-divider", "comparison", "timeline", "commit-list", "sidebar", "layout", "show-commits", "show-files", "all-commits",
     "toggle-timeline", "previous-commit", "next-commit", "scope-position", "scope-details-toggle", "scope-details", "details-close", "details-text", "details-status",
     "details-copy", "details-copy-id", "details-locate", "touch-caption", "touch-path", "touch-count", "history-feedback", "history-notice", "retry-history", "retry-counts", "scope-title", "net-counts",
     "diff-scroll", "diff", "retry-file",
   ];
   const ui = Object.fromEntries(ids.map((id) => [id, env.container(600)]));
-  ui["ribbon-tree"].setAttribute("class", "ribbon-tree");
-  ui.layout.append(ui["ribbon-tree"]);
+  ui["history-files-panel"].setAttribute("class", "ribbon-tree");
+  ui.layout.append(ui["history-files-panel"]);
   Object.assign(ui["diff-scroll"], { scrollTop: 0, clientTop: 0, clientHeight: 400, scrollBy(_x, y) { this.scrollTop += y; } });
   ui["diff-scroll"].append(ui.diff);
   ui["scope-details"].append(ui["details-text"], ui["details-status"], ui["details-close"]);
@@ -386,7 +386,7 @@ test("desktop Files stays open on a second click and the toggle remembers the la
   assert.equal(ui["show-files"].getAttribute("aria-selected"), "true");
   assert.equal(ui["sidebar-tabs"].hidden, false);
   assert.equal(ui["files-count"].textContent, "3");
-  assert.equal(ui.diff.byClass("ribbon-tree")[0], ui["ribbon-tree"]);
+  assert.equal(ui.diff.byClass("ribbon-tree")[0], ui["history-files-panel"]);
   const section = ui.diff.byClass("ribbon-current")[0];
   ui["show-files"].click();
   assert.equal(ui.diff.byClass("ribbon-current")[0], section);

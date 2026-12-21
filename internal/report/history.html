@@ -58,18 +58,18 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h5m6 0h5"/><circle cx="10" cy="10" r="3"/></svg>
           <span class="history-tab-label">Commits</span><span id="commits-count" class="history-tab-count"></span>
         </button>
-        <button id="show-files" type="button" class="history-button" role="tab" aria-controls="ribbon-tree">
+        <button id="show-files" type="button" class="history-button" role="tab" aria-controls="history-files-panel">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 3h7l3 3v9h-3M5 6h7l3 3v8H5z"/></svg>
           <span class="history-tab-label">Files</span><span id="files-count" class="history-tab-count"></span>
         </button>
       </div>
     </div>
-    <nav id="ribbon-tree" class="ribbon-tree" role="tabpanel" aria-labelledby="show-files" hidden></nav>
+    <nav id="history-files-panel" class="ribbon-tree" role="tabpanel" aria-labelledby="show-files" hidden></nav>
     <aside id="sidebar" class="history-sidebar" role="tabpanel" aria-labelledby="show-commits" hidden>
       <div id="commit-list"></div>
       <button id="retry-counts" type="button" class="history-button" hidden>Retry commit totals</button>
     </aside>
-    <div id="commits-divider" class="ribbon-divider history-divider" role="separator" aria-controls="sidebar" aria-orientation="vertical"
+    <div id="commits-divider" data-resize-panel class="ribbon-divider history-divider" role="separator" aria-controls="sidebar" aria-orientation="vertical"
       aria-label="Commits width" aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter Space"
       title="Drag to resize Commits. Double-click or press Enter to reset." tabindex="0" hidden></div>
     <section id="comparison" class="history-comparison" aria-label="Diff">

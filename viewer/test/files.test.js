@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
-import { reportBinary, startReport } from "../../internal/report/page.js";
+import { gitReaderFile, reportBinary, startReport } from "../../internal/report/page.js";
 import { mountFiles } from "../ribbon-reader.js";
 import { createReview } from "../../internal/report/comments.js";
 import { mount } from "../viewer.js";
@@ -36,7 +36,7 @@ test("the read-only Files mount follows a bounded viewport and releases distant 
     return { top, bottom: top + height, width: 750, height };
   };
   const filesView = mountFiles(root, {
-    files, binary: reportBinary, scroller: panel, filesOpen: true,
+    files: files.map(gitReaderFile), binary: reportBinary, scroller: panel, filesOpen: true,
     read(ordinal) { reads.push(ordinal); return ordinal; },
     async inflate(ordinal) {
       return { oldName: files[ordinal].oldName, newName: files[ordinal].newName, original: "one\n", edits: [[0, 1, "two\n"]] };
@@ -123,7 +123,7 @@ test("the merged history header keeps the current image's tools with its file", 
   }));
   const tools = new Map();
   const view = mountFiles(root, {
-    files, binary: reportBinary, filesOpen: true, mergedHeader: true,
+    files: files.map(gitReaderFile), binary: reportBinary, filesOpen: true, mergedHeader: true,
     read: (ordinal) => ordinal, mount,
     images: {
       inflate: async (ordinal) => ordinal,
@@ -183,7 +183,7 @@ test("the merged header measures its wrapped file before compensating scroll", a
       : node.hasClass("ribbon-section") ? 450 : 0;
     return { top, bottom: top + height, height, width: 390 };
   };
-  const view = mountFiles(root, { files, mount, mergedHeader: true, filesOpen: true, scroller: panel });
+  const view = mountFiles(root, { files: files.map(gitReaderFile), mount, mergedHeader: true, filesOpen: true, scroller: panel });
   t.after(view.dispose);
   await view.ready;
   env.flush();
@@ -275,18 +275,18 @@ async function setup(t, extra, images, options) {
 }
 
 test("closing and reopening Files restores a summary relative to its own section", async (t) => {
-  const { env, page, all, toggle, heights } = await setup(t, [{}, summary, {}]);
+  const { env, page, all, get, toggle, heights } = await setup(t, [{}, summary, {}]);
   all("leaf")[1].click();
   await page.ready;
   env.win.scrollBy(0, 35);
   env.flush();
-  assert.equal(page.position().ordinal, 1);
+  assert.equal(get("picker").value, "1");
   assert.equal(page.position().offset, 35);
   await toggle();
   assert.equal(env.win.scrollY, 35);
   heights[0] += 92;
   await toggle();
-  assert.equal(page.position().ordinal, 1);
+  assert.equal(get("picker").value, "1");
   assert.equal(page.position().offset, 35);
   assert.equal(env.win.scrollY, heights[0] + 35);
 });
@@ -299,7 +299,7 @@ test("retrying a damaged comparison starts at its first change", async (t) => {
   const file = { ordinal: 0, oldName: name, newName: name, status: "M", kind: "full", changes: 2 };
   let fetches = 0;
   const view = mountFiles(root, {
-    files: [file], mount, filesOpen: false,
+    files: [gitReaderFile(file)], mount, filesOpen: false,
     fetchRecord: async (info) => ({ info, encoded: ++fetches }),
     async inflate(record) {
       if (record === 1) throw new Error("Damaged record");
@@ -318,14 +318,13 @@ test("retrying a damaged comparison starts at its first change", async (t) => {
   const other = { ...file, oldName: "summary.bin", newName: "summary.bin", kind: "summary", changes: 0, reason: "binary content" };
   const restored = mountFiles(root, {
     filesOpen: false, initialPosition: saved,
-    files: [other, { ...file, ordinal: 1 }], mount,
+    files: [other, { ...file, ordinal: 1 }].map(gitReaderFile), mount,
     read: () => undefined,
     inflate: async () => ({ oldName: name, newName: name, original: "one\ntwo\nthree\n", edits: [[0, 1, "first\n"], [1, 1, "last\n"]] }),
   });
   t.after(restored.dispose);
   assert.equal((await restored.ready).active, 1);
-  assert.equal(restored.position().ordinal, 1);
-  assert.equal(restored.position().identity, saved.identity);
+  assert.equal(restored.position().id, saved.id);
 });
 
 test("Rendered follows late neighbors, Files switches and a markup button in a different section", async (t) => {
@@ -607,10 +606,9 @@ test("the Files separator adjusts by keyboard, clamps to the workspace and remem
   env.win.fire("resize");
   width(368);
   assert.equal(divider.getAttribute("aria-valuemax"), "368");
-  env.win.matchMedia = () => ({ matches: true });
+  workspace.clientWidth = 390;
   env.win.fire("resize");
   assert.ok(divider.hidden);
-  env.win.matchMedia = () => ({ matches: false });
   workspace.clientWidth = 1600;
   env.win.fire("resize");
   width(520);
@@ -630,8 +628,6 @@ test("stacking and unstacking Files retains the current file and keeps its row i
   leaf.click();
   await page.ready;
   env.flush();
-  let stacked = true;
-  env.win.matchMedia = () => ({ matches: stacked });
   const layout = env.doc.rectOf;
   env.doc.rectOf = (node) => {
     const above = get("workspace").hasClass("ribbon-stacked");
@@ -641,12 +637,13 @@ test("stacking and unstacking Files retains the current file and keeps its row i
     if (above && box && node.closest(".ribbon-section")) return { ...box, top: box.top + 56, bottom: box.bottom + 56 };
     return box;
   };
+  get("workspace").clientWidth = 390;
   env.win.fire("resize");
   env.resize(tree, 390);
   env.flush();
   env.flush();
   assert.equal(leaf.getBoundingClientRect().bottom, tree.getBoundingClientRect().bottom);
-  stacked = false;
+  get("workspace").clientWidth = 1000;
   env.win.fire("resize");
   env.resize(tree, 225);
   env.win.scrollBy(0, -3); // Reflow can round several section heights.
@@ -687,7 +684,6 @@ test("stacking and unstacking Files restores the source line after the preceding
   let stacked = false;
   heights[0] = 2200;
   env.flush();
-  env.win.matchMedia = () => ({ matches: stacked });
   const layout = env.doc.rectOf;
   env.doc.rectOf = (node) => {
     const box = layout(node);
@@ -713,8 +709,8 @@ test("stacking and unstacking Files restores the source line after the preceding
 });
 
 test("a height-only resize while scrolling the stacked view still follows the next file", async (t) => {
-  const { env, selected } = await setup(t, [{}, {}, {}]);
-  env.win.matchMedia = () => ({ matches: true });
+  const { env, get, selected } = await setup(t, [{}, {}, {}]);
+  get("workspace").clientWidth = 390;
   env.win.fire("resize");
   env.flush();
   env.flush();
@@ -1105,7 +1101,7 @@ test("a section growing above a clamped Split jump preserves the requested chang
 
 test("Unified jumps and comment visits center below the stacked tree and headers", async (t) => {
   const { env, page, get, toggle, key, review } = await setup(t, [{ changes: 4 }], null, { filesOpen: false });
-  env.win.matchMedia = () => ({ matches: true });
+  get("workspace").clientWidth = 390;
   const layout = env.doc.rectOf;
   env.doc.rectOf = (e) => {
     if (e.hasClass("ribbon-tree")) return { top: 50, bottom: 150, height: 100 };
@@ -1140,4 +1136,89 @@ test("Git Ribbon hides pane headers in the single-file and continuous modes", as
   check();
   await toggle();
   check();
+});
+
+test("bounded readers keep independent controls and restore opaque IDs across reordered paths", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const items = [
+    { id: "doc,0", path: "notes", statusText: "Moved", previousPath: "archive/notes", note: "<held>" },
+    { id: "doc:1", path: "notes/guide", statusText: "Revised" },
+    { id: "<doc:2>", path: "notes/guide", statusText: "Held" },
+  ].map((item) => ({ ...item, kind: "summary", changes: 0, reason: "Parent unavailable" }));
+  function open(items, options) {
+    const panel = env.container(1100);
+    const root = env.container(1100);
+    panel.append(root);
+    Object.assign(panel, { clientTop: 0, clientHeight: 450, scrollTop: 0, scrollHeight: 900 });
+    const files = items.map((item, ordinal) => ({ ...item, ordinal }));
+    const reader = mountFiles(root, { files, mount, scroller: panel, ...options });
+    const get = (name) => root.byClass("ribbon-" + name)[0];
+    return { reader, get, root, panel };
+  }
+
+  const a = open(items, { terms: { item: "document", items: "documents" } });
+  const b = open(items);
+  t.after(() => { a.reader.dispose(); b.reader.dispose(); });
+  await Promise.all([a.reader.ready, b.reader.ready]);
+  assert.equal(a.get("picker").getAttribute("aria-label"), "Choose a changed document");
+  assert.equal(b.get("picker").getAttribute("aria-label"), "Choose a changed file");
+  assert.notEqual(a.get("tree").getAttribute("id"), b.get("tree").getAttribute("id"));
+  assert.equal(a.get("divider").getAttribute("aria-controls"), a.get("tree").getAttribute("id"));
+  assert.equal(a.get("files").getAttribute("aria-controls"), a.get("tree").getAttribute("id"));
+  assert.match(a.get("section-head").textContent, /notes.*was archive\/notes.*Moved.*<held>/);
+  assert.equal(a.root.byClass("ribbon-folder")[0].textContent, "notes");
+  const leaves = a.root.byClass("ribbon-leaf");
+  leaves[2].click();
+  await a.reader.ready;
+  assert.equal(leaves[2].getAttribute("aria-current"), "true");
+  assert.equal(leaves[1].getAttribute("aria-current"), null);
+  assert.equal(a.reader.position().id, "<doc:2>");
+  assert.equal(b.reader.position().id, "doc,0");
+  assert.equal(b.panel.fire("keydown", { key: "Escape", target: leaves[2] }).defaultPrevented, false);
+
+  env.resize(a.root, 390);
+  assert.ok(a.get("workspace").hasClass("ribbon-stacked"));
+  assert.ok(!b.get("workspace").hasClass("ribbon-stacked"));
+  assert.equal(a.panel.fire("keydown", { key: "Escape", target: leaves[2] }).defaultPrevented, true);
+  assert.equal(a.get("files").focused, 1);
+  assert.equal(b.get("files").getAttribute("aria-expanded"), "true");
+  assert.equal(a.panel.fire("keydown", { key: "ArrowLeft" }).defaultPrevented, true);
+  await a.reader.ready;
+  assert.equal(a.reader.position().id, "doc:1");
+
+  const saved = a.reader.position();
+  a.reader.dispose();
+  assert.equal(a.panel.listenerCount(), 0);
+  assert.ok(!a.root.hasClass("ribbon-reader"));
+  assert.equal(b.root.children.length, 2);
+  const restored = open([items[2], items[0], items[1]], { initialPosition: saved });
+  t.after(restored.reader.dispose);
+  await restored.reader.ready;
+  assert.equal(restored.reader.position().id, "doc:1");
+  assert.equal(restored.get("picker").value, "2");
+  await restored.reader.select("doc,0");
+  assert.equal(restored.reader.position().id, "doc,0");
+});
+
+test("an unbounded reader uses its own width and skips IDs already in the document", async (t) => {
+  const env = fakeDom();
+  t.after(env.restore);
+  const taken = [];
+  env.doc.querySelector = (selector) => {
+    taken.push(selector);
+    return taken.length === 1 ? env.container() : null;
+  };
+  const root = env.container(390);
+  const files = [{ id: "doc", path: "guide", ordinal: 0, kind: "summary", changes: 0, reason: "Parent unavailable" }];
+  const reader = mountFiles(root, { files, mount });
+  t.after(reader.dispose);
+  await reader.ready;
+  const [workspace] = root.byClass("ribbon-workspace");
+  assert.ok(workspace.hasClass("ribbon-stacked"));
+  const [tree] = root.byClass("ribbon-tree");
+  assert.equal(taken.at(-1), "#" + tree.getAttribute("id"));
+  assert.notEqual(taken[0], "#" + tree.getAttribute("id"));
+  env.resize(root, 1100);
+  assert.ok(!workspace.hasClass("ribbon-stacked"));
 });

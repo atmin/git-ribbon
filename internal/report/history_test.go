@@ -67,6 +67,10 @@ func TestHistoryAssets(t *testing.T) {
 		t.Error("history does not mount the shared Files reader with on-demand records")
 	}
 	html := string(assets[""])
+	if !regexp.MustCompile(`id="commits-divider"[^>]+data-resize-panel`).MatchString(html) ||
+		!bytes.Contains(assets["viewer/ribbon-reader.css"], []byte(`.ribbon-divider:where([data-resize-panel]) {`)) {
+		t.Error("the Commits divider must opt in to the shared grip styles")
+	}
 	if strings.Count(html, `href="viewer/ribbon-reader.css"`) != 1 {
 		t.Error("history must link the shared reader styles exactly once")
 	}

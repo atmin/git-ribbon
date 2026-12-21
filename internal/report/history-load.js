@@ -1,5 +1,5 @@
-import { decodeIndex, inflateRecord, reportBinary } from "./page.js";
-import { fileIdentity, mountFiles } from "../../viewer/ribbon-reader.js";
+import { decodeIndex, fileIdentity, gitReaderFile, inflateRecord, reportBinary } from "./page.js";
+import { mountFiles } from "../../viewer/ribbon-reader.js";
 import { reportPrism } from "./prism.js";
 import { reportMarkdown } from "../../viewer/ribbon-markdown.js";
 import { reportImages } from "./images.js";
@@ -190,7 +190,7 @@ export function createHistoryLoader(container, {
     if (reader) {
       const position = reader.position();
       positions.set(scopeKey, position);
-      const file = index.files[position.ordinal];
+      const file = index.files.find((candidate) => fileIdentity(candidate) === position.id);
       activePath = file && comparisonPath(file);
       reader.dispose();
     }
@@ -225,9 +225,9 @@ export function createHistoryLoader(container, {
         return;
       }
       const matches = activePath === undefined ? [] : index.files.filter((file) => comparisonPath(file) === activePath);
-      const initialPosition = positions.get(scopeKey) ?? (matches.length === 1 ? { ordinal: matches[0].ordinal } : undefined);
+      const initialPosition = positions.get(scopeKey) ?? (matches.length === 1 ? { id: fileIdentity(matches[0]) } : undefined);
       reader = mountFiles(container, {
-        files: index.files, scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
+        files: index.files.map(gitReaderFile), scroller, continuous: !!panel, filesOpen: panel === "files", mergedHeader: true, onClosePanel,
         onLayout, treePanel, treePreference, onHideDivider,
         initialPosition,
         mount: (node, record, options) => mount(node, record, {
@@ -252,7 +252,10 @@ export function createHistoryLoader(container, {
     watchTouches(file, range, notify, snapshot) {
       return comparison?.watchTouches(file, range, notify, snapshot);
     },
-    selectFile(ordinal) { return reader?.select(ordinal); },
+    selectFile(ordinal) {
+      const file = index?.files[ordinal];
+      if (file) return reader?.select(fileIdentity(file));
+    },
     showPanel(next, applyLayout) {
       panel = next;
       if (reader) reader.showPanel(panel, applyLayout);

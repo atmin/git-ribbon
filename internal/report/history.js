@@ -1,7 +1,8 @@
+import { fileIdentity } from "./page.js";
 import { mount as mountViewer } from "../../viewer/viewer.js";
 import { mountTimeline, mountCommitList } from "../../viewer/ribbon-history.js";
 import { comparisonPath, createHistoryLoader, readHistory } from "./history-load.js";
-import { fileIdentity, resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "../../viewer/ribbon-reader.js";
+import { resizeSidebarKey, sidebarMinimum, sidebarWidthLimit } from "../../viewer/ribbon-reader.js";
 
 const countBatchSize = 32;
 const touchDelay = 110;
@@ -25,7 +26,7 @@ export function mountHistoryPage(doc, {
   const filesToggle = get("show-files");
   const sidebarToggle = get("toggle-sidebar");
   const sidebarTabs = get("sidebar-tabs");
-  const filesPanel = get("ribbon-tree");
+  const filesPanel = get("history-files-panel");
   const layout = get("layout");
   const scroller = get("diff-scroll");
   const commitsDivider = get("commits-divider");

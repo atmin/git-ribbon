@@ -957,3 +957,38 @@ test("keyStep, nextBlock and shouldFocus are those of memcore", () => {
   assert.equal(shouldFocus({ ...plain, shiftKey: true }, null), false);
   assert.equal(shouldFocus({ ...plain, target: { closest: () => ({}) } }, null), false);
 });
+
+test("bounded Unified and unaligned Split jumps scroll only the supplied scroller", () => {
+  for (const view of ["unified", "split"]) {
+    withEnv((env) => {
+      const panel = env.makeScroller(150, 100);
+      env.top = 320;
+      env.height = 40;
+      panel.scrollTop = 50;
+      env.win.scrollY = 20;
+      const container = env.container(1000);
+      panel.append(container);
+      const rectOf = env.doc.rectOf;
+      env.doc.rectOf = (node) => {
+        if (node.hasClass("gr-urow")) {
+          const top = 260 - panel.scrollTop;
+          return { top, bottom: top + 20, height: 20 };
+        }
+        return rectOf(node);
+      };
+      const handle = mount(container, {
+        oldName: "before", newName: "after", original: "one\ntwo\n",
+        edits: [[0, 1, "first\n"]],
+      }, { view, controls: false, keys: false, scroller: panel, stickyInset: 140 });
+      assert.equal(handle.view, view);
+      const target = container.byClass(view === "unified" ? "gr-urow" : "gr-line");
+      const outerY = env.win.scrollY;
+      const from = panel.scrollTop;
+      assert.equal(handle.goTo(0), true);
+      assert.equal(panel.scrollTop, from + (view === "unified" ? 25 : 20));
+      assert.equal(env.win.scrollY, outerY);
+      assert.ok(target.every(row => row.scrolled.length === 0));
+      handle.dispose();
+    });
+  }
+});

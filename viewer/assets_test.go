@@ -83,6 +83,7 @@ func TestAssets(t *testing.T) {
 func TestStyles(t *testing.T) {
 	t.Run("history", testHistoryStyles)
 	t.Run("theme", testThemeStyles)
+	t.Run("reader", testReaderStyles)
 	data, err := Assets.ReadFile("viewer.css")
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +299,37 @@ func testThemeStyles(t *testing.T) {
 	for _, bad := range []string{"@import", "url(", "@font-face", "\r"} {
 		if strings.Contains(string(data), bad) {
 			t.Errorf("theme styles contain %q", bad)
+		}
+	}
+}
+
+func testReaderStyles(t *testing.T) {
+	data, err := Assets.ReadFile("ribbon-reader.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"@import", "url(", "@font-face", "\r", ".ribbon-copy", ".ribbon-editor"} {
+		if strings.Contains(string(data), bad) {
+			t.Errorf("reader styles contain %q", bad)
+		}
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(data), "")
+	css = regexp.MustCompile(`:is\([^()]*\)`).ReplaceAllString(css, "")
+	rules := regexp.MustCompile(`([^{}]+)\{`).FindAllStringSubmatch(css, -1)
+	if len(rules) == 0 {
+		t.Fatal("ribbon-reader.css has no rules")
+	}
+	for _, rule := range rules {
+		head := strings.TrimSpace(rule[1])
+		if strings.HasPrefix(head, "@media ") {
+			continue
+		}
+		for _, selector := range strings.Split(head, ",") {
+			selector = strings.TrimSpace(selector)
+			if !strings.HasPrefix(selector, ":where(.ribbon-reader)") &&
+				!strings.HasPrefix(selector, ".ribbon-divider:where([data-resize-panel])") {
+				t.Errorf("reader selector %q is not scoped to its mount", selector)
+			}
 		}
 	}
 }

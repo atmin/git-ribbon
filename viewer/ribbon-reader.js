@@ -4,7 +4,7 @@
 // record, and mount(record, info, signal, gif). Mount resolves to a prepared handle
 // with changes, attach(container) and dispose(). Nothing is attached after a
 // newer load, so a late result is disposed.
-export function createFileLoader(container, { mount, read, fetchRecord, inflate, images = null, binary = {} }) {
+export function createFileLoader(container, { mount, read, fetchRecord, inflate, images = null, binary = {}, item = "file" }) {
   let current = null;
   let pending = null;
   let disposed = false;
@@ -36,7 +36,7 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
       message(info.reason, "status", ...known);
       return null;
     }
-    message("Loading file…", "status");
+    message(`Loading ${item}…`, "status");
     const task = new AbortController();
     pending = task;
     try {
@@ -63,7 +63,7 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
       if (task.signal.aborted) return null;
       if (record.oldName !== info.oldName || record.newName !== info.newName ||
           (info.kind === "full" ? !Array.isArray(record.edits) : !Array.isArray(record.excerpts))) {
-        throw new Error("The record does not match the file index.");
+        throw new Error(`The record does not match the ${item} index.`);
       }
       container.replaceChildren();
       current = mount(container, record, options);
@@ -73,9 +73,9 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
       if (task.signal.aborted) return null;
       clear();
       const noGzip = error?.gzipUnavailable;
-      const detail = fetchRecord && (error?.code === "file-unavailable" ? "The file is unavailable in the refreshed comparison."
-        : error?.code === "stale" ? "This comparison expired. Retry the file." : "");
-      message(noGzip ? error.message : detail || `The ${info.kind === "image" ? "preview" : "comparison"} for this file is missing or damaged.`, "alert", ...known);
+      const detail = fetchRecord && (error?.code === "file-unavailable" ? `The ${item} is unavailable in the refreshed comparison.`
+        : error?.code === "stale" ? `This comparison expired. Retry the ${item}.` : "");
+      message(noGzip ? error.message : detail || `The ${info.kind === "image" ? "preview" : "comparison"} for this ${item} is missing or damaged.`, "alert", ...known);
       return null;
     } finally {
       if (pending === task) pending = null;
@@ -91,11 +91,7 @@ export function createFileLoader(container, { mount, read, fetchRecord, inflate,
 }
 
 function fileLabel(info) {
-  return info.oldName === info.newName ? info.newName : `${info.newName} (was ${info.oldName})`;
-}
-
-export function fileIdentity(file) {
-  return JSON.stringify([file.oldName, file.newName, file.status]);
+  return info.previousPath ? `${info.path} (was ${info.previousPath})` : info.path;
 }
 
 export const sidebarMinimum = 164;
@@ -138,12 +134,11 @@ function fileIcon(path) {
   return ["source", "M6 5l-5 5 5 5m8-10 5 5-5 5M12 3 8 17"];
 }
 
-// A rename or copy needs two Markdown paths. Additions and deletions
-// have only one side, even when the index supplies both display names.
-export function markdownFile(info) {
+// Both displayed paths must be Markdown when both sides exist.
+function markdownFile(info) {
   return info.kind === "full" &&
-    (info.status === "A" || fileIcon(info.oldName)[0] === "markdown") &&
-    (info.status === "D" || fileIcon(info.newName)[0] === "markdown");
+    (info.leftPresent === false || fileIcon(info.previousPath ?? info.path)[0] === "markdown") &&
+    (info.rightPresent === false || fileIcon(info.path)[0] === "markdown");
 }
 
 // Sort a copy by reversed name. Each file shares its longest suffix with one
@@ -166,12 +161,7 @@ function distinguishEndings(entries) {
   }
 }
 
-function modeLabel(info) {
-  if (info.status === "A") return `Mode ${info.newMode}`;
-  if (info.status === "D") return `Mode ${info.oldMode}`;
-  if (info.oldMode !== info.newMode) return `Mode ${info.oldMode} to ${info.newMode}`;
-  return info.kind === "summary" ? `Mode ${info.newMode}` : "";
-}
+let readerTreeSequence = 0;
 
 function readerElement(doc, tag, name, text) {
   const node = doc.createElement(tag);
@@ -184,10 +174,21 @@ function readerElement(doc, tag, name, text) {
 export function mountFiles(root, {
   files, mount, read, fetchRecord, images = null, inflate, binary, filesOpen = true, scroller = null, attachReview,
   initialPosition, continuous = filesOpen, mergedHeader = false, onClosePanel, onFileChange, onLayout, treePanel,
-  treePreference = { width: 225, fitting: false }, onHideDivider,
+  treePreference = { width: 225, fitting: false }, onHideDivider, terms,
 }) {
   const doc = root.ownerDocument;
-  const win = doc.defaultView;
+  const win = doc.defaultView || globalThis;
+  const Observer = win.ResizeObserver ?? globalThis.ResizeObserver;
+  const item = terms?.item ?? "file";
+  const items = terms?.items ?? "files";
+  const itemTitle = item.charAt(0).toUpperCase() + item.slice(1);
+  const itemsTitle = items.charAt(0).toUpperCase() + items.slice(1);
+  const indices = new Map(files.map((info, ordinal) => [info.id, ordinal]));
+  let treeID = treePanel?.getAttribute("id");
+  if (!treeID) {
+    do treeID = "ribbon-tree-" + ++readerTreeSequence;
+    while (doc.querySelector?.("#" + treeID));
+  }
   const element = (tag, name, text) => readerElement(doc, tag, name, text);
   const viewportTop = () => scroller ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
   const viewportHeight = () => scroller ? scroller.clientHeight : win.innerHeight;
@@ -201,7 +202,6 @@ export function mountFiles(root, {
   let disposed = false;
   const locked = () => !!annotation?.locked;
 
-  const statusNames = { A: "Added", C: "Copied", D: "Deleted", R: "Renamed", M: "Modified", T: "Type changed" };
   let total = 0;
   const starts = files.map((info) => {
     const start = total;
@@ -222,19 +222,19 @@ export function mountFiles(root, {
 
   const header = element("header", "header");
   const bar = element("div", "bar");
-  const filesButton = button(`Files (${files.length})`, "files", "M2 3h16v14H2zM8 3v14");
-  filesButton.append("Files", element("span", "file-count", String(files.length)));
+  const filesButton = button(`${itemsTitle} (${files.length})`, "files", "M2 3h16v14H2zM8 3v14");
+  filesButton.append(itemsTitle, element("span", "file-count", String(files.length)));
   filesButton.setAttribute("aria-expanded", "false");
-  filesButton.setAttribute("aria-controls", "ribbon-tree");
+  filesButton.setAttribute("aria-controls", treeID);
   const file = element("div", "file");
   const choice = element("label", "choice");
   const ordinal = element("span", "ordinal");
   const path = element("span", "path");
   const picker = element("select", "picker");
-  picker.setAttribute("aria-label", "Choose a changed file");
+  picker.setAttribute("aria-label", `Choose a changed ${item}`);
   for (const info of files) {
     const counts = info.counts ? `+${info.counts.additions} −${info.counts.removals}` : "Line counts unavailable";
-    const label = `${info.ordinal + 1}. ${fileLabel(info)} · ${statusNames[info.status]} · ${counts}`;
+    const label = [`${info.ordinal + 1}. ${fileLabel(info)}`, info.statusText, info.note, counts].filter(Boolean).join(" · ");
     const option = element("option", "option", label);
     option.setAttribute("value", String(info.ordinal));
     picker.append(option);
@@ -243,15 +243,16 @@ export function mountFiles(root, {
   // Binary entries step between files here, as text entries step between changes.
   const fileNav = element("div", "filenav");
   fileNav.hidden = true;
-  const previousFile = button("Previous file", "previous-file", "m12 5-5 5 5 5");
-  const nextFile = button("Next file", "next-file", "m8 5 5 5-5 5");
+  const previousFile = button(`Previous ${item}`, "previous-file", "m12 5-5 5 5 5");
+  const nextFile = button(`Next ${item}`, "next-file", "m8 5 5 5-5 5");
   previousFile.setAttribute("aria-keyshortcuts", "ArrowLeft");
   nextFile.setAttribute("aria-keyshortcuts", "ArrowRight");
   fileNav.append(previousFile, nextFile);
   const status = element("span", "status");
   const mode = element("span", "mode");
+  const note = element("span", "note");
   const delta = element("span", "delta");
-  file.append(choice, fileNav, status, mode, delta);
+  file.append(choice, fileNav, status, mode, note, delta);
 
   const formatNote = element("span", "format-note");
   formatNote.setAttribute("role", "status");
@@ -278,12 +279,12 @@ export function mountFiles(root, {
   bar.append(file, formatNote, rendered, views, slot, steps);
   const area = element("section", "comparison");
   area.setAttribute("tabindex", "-1");
-  area.setAttribute("aria-label", "File comparison");
+  area.setAttribute("aria-label", `${itemTitle} comparison`);
   area.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
   const workspace = element("div", "workspace");
   const tree = treePanel ?? element("nav", "tree");
-  tree.setAttribute("id", "ribbon-tree");
-  tree.setAttribute("aria-label", "Changed files");
+  tree.setAttribute("id", treeID);
+  tree.setAttribute("aria-label", `Changed ${items}`);
   tree.hidden = true;
   const paths = element("div", "paths");
   tree.replaceChildren(paths);
@@ -291,14 +292,15 @@ export function mountFiles(root, {
   divider.setAttribute("role", "separator");
   divider.setAttribute("tabindex", "0");
   divider.setAttribute("aria-orientation", "vertical");
-  divider.setAttribute("aria-controls", "ribbon-tree");
-  divider.setAttribute("aria-label", "Files width");
-  divider.setAttribute("title", "Drag to resize Files. Double-click or press Enter to fit or restore.");
+  divider.setAttribute("aria-controls", treeID);
+  divider.setAttribute("aria-label", `${itemsTitle} width`);
+  divider.setAttribute("title", `Drag to resize ${itemsTitle}. Double-click or press Enter to fit or restore.`);
   divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space");
   if (treePanel) tree.remove();
   workspace.append(tree, divider);
   if (mergedHeader) workspace.append(header);
   workspace.append(area);
+  root.classList.add("ribbon-reader");
   root.classList.toggle("ribbon-bounded", !!scroller);
   if (scroller) root.style.setProperty("--ribbon-viewport-height", viewportHeight() + "px");
   root.replaceChildren(...(mergedHeader ? [] : [header]), workspace);
@@ -314,13 +316,13 @@ export function mountFiles(root, {
 
   // Group adjacent paths in report order. A file and a folder can share a name
   // when a comparison replaces one with the other.
-  const leaves = [];
+  const leaves = new Map();
   function buildTree() {
     const entries = [];
     const segmenter = Intl.Segmenter && new Intl.Segmenter();
     const characters = (name) => segmenter ? Array.from(segmenter.segment(name), (part) => part.segment) : [name];
     for (const info of files) {
-      const parts = info.newName.split("/");
+      const parts = info.path.split("/");
       const name = parts.pop();
       let items = entries;
       for (const part of parts) {
@@ -344,15 +346,19 @@ export function mountFiles(root, {
       distinguishEndings(entries);
       for (let { name, items, info, chars, keep } of entries) {
         if (info) {
-          const label = fileLabel(info) + " · " + statusNames[info.status];
-          const [type, shape] = fileIcon(info.newName);
+          const label = [fileLabel(info), info.statusText, info.note].filter(Boolean).join(" · ");
+          const [type, shape] = fileIcon(info.path);
           const leaf = button(label, "leaf", shape);
           leaf.setAttribute("data-type", type);
-          const code = element("span", "code", info.status);
-          code.setAttribute("data-status", info.status);
-          leaf.append(basename(chars, keep), code);
-          click(leaf, () => selectFile(info.ordinal));
-          leaves[info.ordinal] = { leaf, ancestors };
+          leaf.setAttribute("data-id", info.id);
+          leaf.append(basename(chars, keep));
+          if (info.statusCode || info.statusText) {
+            const code = element("span", "code", info.statusCode ?? info.statusText);
+            if (info.statusCode) code.setAttribute("data-status", info.statusCode);
+            leaf.append(code);
+          }
+          click(leaf, () => selectFile(indices.get(info.id)));
+          leaves.set(info.id, { leaf, ancestors });
           parent.append(leaf);
           continue;
         }
@@ -423,7 +429,7 @@ export function mountFiles(root, {
   }
 
   function stackedLayout(available = workspace.clientWidth || root.clientWidth) {
-    return scroller && available > 0 ? available <= 700 : win.matchMedia("(max-width: 700px)").matches;
+    return available > 0 ? available <= 700 : win.matchMedia("(max-width: 700px)").matches;
   }
 
   function sizeTree(width) {
@@ -482,7 +488,7 @@ export function mountFiles(root, {
   }
 
   function showLeaf(index) {
-    const { leaf, ancestors } = leaves[index];
+    const { leaf, ancestors } = leaves.get(files[index].id);
     for (const expand of ancestors) expand(true);
     leaf.setAttribute("aria-current", "true");
     scrollLeaf(leaf);
@@ -496,18 +502,20 @@ export function mountFiles(root, {
     else if (row.bottom > box.bottom) tree.scrollTop += row.bottom - box.bottom;
   }
 
-  function describeFile(info, path, status, mode, delta) {
-    const slash = info.newName.lastIndexOf("/") + 1;
-    path.replaceChildren(element("span", "directory", info.newName.slice(0, slash)), element("strong", "name", info.newName.slice(slash)));
-    if (info.oldName !== info.newName) {
-      const former = ` (was ${info.oldName})`;
+  function describeFile(info, path, status, mode, note, delta) {
+    const slash = info.path.lastIndexOf("/") + 1;
+    path.replaceChildren(element("span", "directory", info.path.slice(0, slash)), element("strong", "name", info.path.slice(slash)));
+    if (info.previousPath) {
+      const former = ` (was ${info.previousPath})`;
       path.append(mergedHeader ? element("span", "former-path", former) : former);
     }
     path.setAttribute("title", fileLabel(info));
-    status.replaceChildren(statusNames[info.status]);
-    const label = modeLabel(info);
-    mode.hidden = !label;
-    mode.replaceChildren(label);
+    status.hidden = !info.statusText;
+    status.replaceChildren(info.statusText ?? "");
+    mode.hidden = !info.mode;
+    mode.replaceChildren(info.mode ?? "");
+    note.hidden = !info.note;
+    note.replaceChildren(info.note ?? "");
     delta.classList.toggle("ribbon-binary", !!info.binary);
     if (info.binary) {
       delta.replaceChildren(binary?.label(info.binary) ?? "");
@@ -525,7 +533,7 @@ export function mountFiles(root, {
     if (browsing && !mergedHeader) return;
     ordinal.replaceChildren(`${info.ordinal + 1} / ${files.length}`);
     file.classList.toggle("ribbon-file-binary", !!info.binary);
-    describeFile(info, path, status, mode, delta);
+    describeFile(info, path, status, mode, note, delta);
   }
 
   function showView(view, canSplit) {
@@ -675,9 +683,10 @@ export function mountFiles(root, {
     const path = element("span", "path");
     const status = element("span", "status");
     const mode = element("span", "mode");
+    const note = element("span", "note");
     const delta = element("span", "delta");
-    describeFile(info, path, status, mode, delta);
-    head.append(element("span", "ordinal", String(info.ordinal + 1)), path, status, mode, delta);
+    describeFile(info, path, status, mode, note, delta);
+    head.append(element("span", "ordinal", String(info.ordinal + 1)), path, status, mode, note, delta);
     if (info.binary && annotation) {
       entry.comment = annotation.fileButton();
       head.append(entry.comment);
@@ -736,6 +745,7 @@ export function mountFiles(root, {
       fetchRecord,
       inflate,
       binary,
+      item,
     });
     entry.ready = entry.loader.loadFile(info, {
       view: wantedView, controls: false, keys: false, paneHeaders: false, trackScroll: true,
@@ -777,7 +787,7 @@ export function mountFiles(root, {
       entry.viewer = viewer;
       entry.failed = !viewer && info.kind !== "summary";
       if (entry.failed && fetchRecord) {
-        const retry = element("button", "retry-file", "Retry file");
+        const retry = element("button", "retry-file", `Retry ${item}`);
         retry.setAttribute("type", "button");
         body.append(retry);
       }
@@ -894,7 +904,7 @@ export function mountFiles(root, {
     const offset = saved?.offset ?? (browsing ? Math.max(0, inset - sectionTop(selected)) : scrollPosition());
     const imageView = files[selected].kind === "image" ? entry?.viewer?.view ?? saved?.imageView : undefined;
     return {
-      ordinal: selected, identity: fileIdentity(files[selected]), anchor, offset,
+      id: files[selected].id, anchor, offset,
       change: active >= 0 ? active : saved?.change ?? active, view: wantedView, rendered: wantRendered, imageView,
     };
   }
@@ -910,7 +920,7 @@ export function mountFiles(root, {
     filesButton.setAttribute("aria-expanded", String(treeOpen));
     workspace.classList.toggle("ribbon-tree-open", treeOpen);
     tree.hidden = !treeOpen;
-    if (treeOpen && !leaves.length) buildTree();
+    if (treeOpen && !leaves.size) buildTree();
   }
 
   function setReadingMode(open, showTree) {
@@ -928,12 +938,12 @@ export function mountFiles(root, {
         return node;
       });
       let treeHeight = tree.getBoundingClientRect().height;
-      observer = new ResizeObserver((entries) => {
+      observer = new Observer((entries) => {
         if (disposed || !browsing) return;
         measureHeader();
         if (entries.some((entry) => entry.target === tree)) {
           const height = tree.getBoundingClientRect().height;
-          if (treeOpen && height !== treeHeight) scrollLeaf(leaves[selected].leaf);
+          if (treeOpen && height !== treeHeight) scrollLeaf(leaves.get(files[selected].id).leaf);
           treeHeight = height;
         }
         compensate();
@@ -969,7 +979,7 @@ export function mountFiles(root, {
       former?.viewer?.pause?.();
       annotation?.leaveFile(former);
     }
-    leaves[selected]?.leaf.removeAttribute("aria-current");
+    leaves.get(files[selected].id)?.leaf.removeAttribute("aria-current");
     sections[selected]?.classList.remove("ribbon-current");
     selected = index;
     sections[selected]?.classList.add("ribbon-current");
@@ -1081,9 +1091,11 @@ export function mountFiles(root, {
 
   function keydown(event) {
     if (event.defaultPrevented || event.isComposing) return;
+    const target = event.target;
+    const pageTarget = !scroller && attachReview && (target === doc || target === doc.body || target === doc.documentElement);
+    if (!pageTarget && target !== scroller && !root.contains(target)) return;
     if (annotation?.keydown(event)) return;
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
-    const target = event.target;
     if (browsing && event.key === "Escape" && !target?.isContentEditable && doc.getSelection()?.isCollapsed !== false) {
       if (onClosePanel) onClosePanel();
       else {
@@ -1093,7 +1105,7 @@ export function mountFiles(root, {
       event.preventDefault();
       return;
     }
-    if (target !== area && target !== scroller && (scroller || target !== doc && target !== doc.body && target !== doc.documentElement)) return;
+    if (target !== area && target !== scroller && !pageTarget) return;
     const selection = doc.getSelection();
     if (target?.isContentEditable || (selection && !selection.isCollapsed)) return;
     switch (event.key) {
@@ -1147,8 +1159,9 @@ export function mountFiles(root, {
     schedule();
   }
   listen(win, "resize", resizeReader);
-  const viewportObserver = scroller && new ResizeObserver(resizeReader);
-  viewportObserver?.observe(scroller);
+  const viewportObserver = new Observer(resizeReader);
+  if (scroller) viewportObserver.observe(scroller);
+  viewportObserver.observe(root);
   listen(divider, "keydown", adjustTree);
   listen(divider, "dblclick", toggleFit);
   listen(divider, "pointerdown", (event) => {
@@ -1197,7 +1210,7 @@ export function mountFiles(root, {
     if (pointer) area.focus({ preventScroll: true });
     pointer = false;
   });
-  listen(scroller ?? doc, "keydown", keydown);
+  listen(scroller ?? (attachReview ? doc : root), "keydown", keydown);
   // Keep the focus a slider received directly or from a button being disabled.
   function focusAfterImageClick(event) {
     if (event.target.type === "range" || doc.activeElement?.type === "range") return;
@@ -1220,9 +1233,8 @@ export function mountFiles(root, {
   setReadingMode(continuous, filesOpen);
   wantedView = initialPosition?.view ?? wantedView;
   wantRendered = initialPosition?.rendered ?? wantRendered;
-  const firstFile = initialPosition?.identity === undefined ? files[initialPosition?.ordinal ?? 0]
-    : files.find((info) => fileIdentity(info) === initialPosition.identity);
-  selectFile(firstFile?.ordinal ?? 0, false, null, firstFile ? initialPosition ?? null : null);
+  const first = indices.get(initialPosition?.id);
+  selectFile(first ?? 0, false, null, first === undefined ? null : initialPosition);
 
   function retryFile(index) {
     const entry = live.get(index);
@@ -1239,8 +1251,8 @@ export function mountFiles(root, {
       return ready;
     },
     position: readingPosition,
-    select(ordinal) {
-      selectFile(ordinal);
+    select(id) {
+      if (!disposed) selectFile(indices.get(id));
       return ready;
     },
     retry() { return retryFile(selected); },
@@ -1251,11 +1263,12 @@ export function mountFiles(root, {
       if (disposed) return;
       request++;
       disposed = true;
-      viewportObserver?.disconnect();
+      viewportObserver.disconnect();
       annotation?.dispose();
       for (const remove of listeners) remove();
       clearWindow();
       handle = null;
+      root.classList.remove("ribbon-reader");
       if (treePanel) tree.replaceChildren();
       if (scroller) {
         root.classList.remove("ribbon-bounded");

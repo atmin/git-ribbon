@@ -1495,8 +1495,19 @@ function mountSplit(doc, { element, blocks, groups, sides, gap, body, svg, tail 
     markActive(next);
     const [first, last] = viewport();
     const destination = aligned && layout ? splitDestination(layout, active, last - first) : null;
-    if (destination === null) changedRows[active][0].scrollIntoView({ block: "nearest", inline: "nearest" });
-    else (scroller || win).scrollBy(0, body.getBoundingClientRect().top + destination - first);
+    if (destination !== null) {
+      (scroller || win).scrollBy(0, body.getBoundingClientRect().top + destination - first);
+    } else {
+      const row = changedRows[active][0];
+      if (!scroller) row.scrollIntoView({ block: "nearest", inline: "nearest" });
+      else {
+        const rect = row.getBoundingClientRect();
+        if (rect.height > 0 && last > first) {
+          if (rect.top < first) scroller.scrollBy(0, rect.top - first);
+          else if (rect.bottom > last) scroller.scrollBy(0, rect.bottom - last);
+        }
+      }
+    }
     ctx.remember();
     ctx.changed(active);
   }
@@ -1867,12 +1878,13 @@ export function mount(container, comparison, options = {}) {
   function goToUnified(index) {
     if (!Number.isInteger(index) || index < 0 || index >= uni.changed.length) return false;
     const row = uni.changed[index][0];
-    row.scrollIntoView({ block: "center", inline: "nearest" });
-    // The browser centers against the whole viewport, including the sticky header.
-    if (options.stickyInset) {
+    if (!scroller) row.scrollIntoView({ block: "center", inline: "nearest" });
+    // Center in the visible pane below the sticky header. A bounded jump must
+    // leave all ancestor scroll positions alone.
+    if (scroller || options.stickyInset) {
       const [first, last] = visibleBounds(win, scroller, inset);
       const rect = row.getBoundingClientRect();
-      if (rect.height > 0) (scroller || win).scrollBy(0, (rect.top + rect.bottom - first - last) / 2);
+      if (rect.height > 0 && last > first) (scroller || win).scrollBy(0, (rect.top + rect.bottom - first - last) / 2);
     }
     remember();
     markUnified(index);
