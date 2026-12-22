@@ -16,11 +16,11 @@ import (
 
 // Errors that callers can test with errors.Is.
 var (
-	// ErrUsage marks a request that is not one of the four forms.
+	// ErrUsage marks an unsupported request.
 	ErrUsage = errors.New("unsupported request")
 	// ErrRevision marks a revision that does not name a commit.
 	ErrRevision = errors.New("invalid revision")
-	// ErrMergeBase marks a three-dot request without exactly one merge base.
+	// ErrMergeBase marks a request whose merge base cannot be resolved.
 	ErrMergeBase = errors.New("no single merge base")
 	// ErrRepository marks a directory without a usable working tree.
 	ErrRepository = errors.New("not a Git working tree")
@@ -71,22 +71,30 @@ func (r Runner) Command(ctx context.Context, args ...string) *exec.Cmd {
 // Output runs a short Git call and returns its standard output. A nonzero exit
 // is a *GitError. Use Command for output that can be large.
 func (r Runner) Output(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	out, _, err := r.output(ctx, stdin, args...)
+	return out, err
+}
+
+// output also returns bounded diagnostics from successful Git calls.
+func (r Runner) output(ctx context.Context, stdin io.Reader, args ...string) ([]byte, string, error) {
 	cmd := r.Command(ctx, args...)
 	cmd.Stdin = stdin
 	var out bytes.Buffer
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd.Stdout, cmd.Stderr = &out, stderr
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && ctx.Err() == nil {
-			return out.Bytes(), &GitError{Args: args, ExitCode: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
-		}
+	err := cmd.Run()
+	diagnostics := strings.TrimSpace(stderr.String())
+	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, diagnostics, ctx.Err()
 		}
-		return nil, err
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return out.Bytes(), diagnostics, &GitError{Args: args, ExitCode: exit.ExitCode(), Stderr: diagnostics}
+		}
+		return nil, diagnostics, err
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), diagnostics, nil
 }
 
 // Check requires Git 2.45 or newer with the --no-lazy-fetch option.

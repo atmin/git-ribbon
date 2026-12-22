@@ -178,9 +178,16 @@ function mountReportControls(reader, index, review) {
   const heading = element("div", "heading");
   const title = element("h1", "title");
   const hash = scope.right?.slice(0, 7);
-  const scopeText = hash && scope.title === "Commit " + hash ? hash : scope.title;
+  const scopeText = !scope.kind && hash && scope.title === "Commit " + hash ? hash : scope.title;
   title.append(icon("M1 10h4.5a4.5 4.5 0 1 1 9 0a4.5 4.5 0 1 1-9 0M14.5 10H19"), element("span", "scope", scopeText));
-  if (scope.subject) title.append(element("span", "subject", scope.subject));
+  if (scope.kind === "direct" || scope.kind === "merge-base") {
+    const prefix = scope.kind === "merge-base" ? "Merge base " : "";
+    const detail = element("span", "subject", prefix + scope.left.slice(0, 7) + " to " + hash);
+    detail.setAttribute("title", prefix + scope.left + " to " + scope.right);
+    title.append(detail);
+  } else if (scope.subject) {
+    title.append(element("span", "subject", scope.subject));
+  }
   const tools = element("div", "tools");
   const comments = button("Comments", "comments", "M3 3h14v11H9l-5 3v-3H3z");
   const count = element("span", "count", "0");

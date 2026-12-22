@@ -18,6 +18,7 @@ type Files func(visit func(gitdiff.Prepared) error) error
 
 // Keep the checkout path, the Git executable and its environment out of the report.
 type scopeInfo struct {
+	Kind      string `json:"kind,omitempty"`
 	Title     string `json:"title"`
 	Subject   string `json:"subject,omitempty"`
 	Left      string `json:"left"`
@@ -92,6 +93,12 @@ func Pack(scope gitdiff.Scope, files Files, emit func(ordinal int, data string) 
 		Title: scope.Title, Subject: scope.Subject, Left: scope.Left, Right: scope.Right,
 		LeftEmpty: scope.LeftEmpty, Unborn: scope.Unborn,
 	}}
+	switch scope.Form {
+	case gitdiff.Direct:
+		index.Scope.Kind = "direct"
+	case gitdiff.Range:
+		index.Scope.Kind = "merge-base"
+	}
 	var compressed bytes.Buffer
 	zip := gzip.NewWriter(&compressed)
 	err := files(func(p gitdiff.Prepared) error {

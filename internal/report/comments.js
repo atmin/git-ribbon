@@ -132,12 +132,12 @@ function reviewName(text) {
 
 // Only the index and retained excerpts are needed. Never reopen a file to copy.
 export function formatReview({ scope, files }, comments) {
-  const { title, left, right, leftEmpty, unborn } = scope;
-  const commit = right && title === "Commit " + right.slice(0, 7);
+  const { kind, title, left, right, leftEmpty, unborn } = scope;
+  const commit = !kind && right && title === "Commit " + right.slice(0, 7);
   const name = commit ? right.slice(0, 7) : right ? reviewName(title) : title;
   const sections = ["# Review of " + name];
   if (right) {
-    const base = leftEmpty ? "empty tree " : commit ? "" : "merge base ";
+    const base = leftEmpty ? "empty tree " : kind === "merge-base" ? "merge base " : "";
     sections.push("From " + base + reviewName(left) + " to " + reviewName(right) + ".");
   } else {
     sections.push(unborn ? "Empty tree " + reviewName(left) + " (unborn HEAD)." : "HEAD " + reviewName(left) + ".");

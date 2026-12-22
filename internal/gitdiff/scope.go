@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -26,6 +27,8 @@ const (
 	Range
 	// HistoryRange compares the first parent of the first commit with the last commit.
 	HistoryRange
+	// Direct compares two revisions in the given order.
+	Direct
 )
 
 // Scope is a resolved request. Every ID is a full object ID.
@@ -50,6 +53,8 @@ type Scope struct {
 	// and is set for the Commit form.
 	Title   string
 	Subject string
+	// Warning is a diagnostic to print even if the comparison has no files.
+	Warning string
 }
 
 // DiffArgs returns the sides to append to a `git diff` call, before `--`.
@@ -64,7 +69,7 @@ func (s Scope) DiffArgs() []string {
 }
 
 // Resolve turns the arguments after `git ribbon` into fixed object IDs. The
-// forms are none, --staged, one revision and two revisions around three dots.
+// forms are none, --staged, one revision and two revisions with optional dots.
 // r.Dir may be anywhere inside the working tree.
 func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 	form, left, right, err := parseArgs(args)
@@ -99,6 +104,11 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 	case Commit:
 		id, err := s.commitID(ctx, left)
 		if err != nil {
+			// Revision expressions such as HEAD^{/fix...bug} can contain dots.
+			// Only split the argument after failing to resolve it as a commit.
+			if errors.Is(err, ErrRevision) && strings.Contains(left, "..") {
+				return s.resolveRange(ctx, left)
+			}
 			return Scope{}, err
 		}
 		s.Right = id
@@ -106,18 +116,8 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 		if err := s.readCommit(ctx); err != nil {
 			return Scope{}, err
 		}
-	case Range:
-		l, err := s.commitID(ctx, left)
-		if err != nil {
-			return Scope{}, err
-		}
-		if s.Right, err = s.commitID(ctx, right); err != nil {
-			return Scope{}, err
-		}
-		s.Title = left + "..." + right
-		if s.Left, err = s.mergeBase(ctx, l, s.Right, s.Title); err != nil {
-			return Scope{}, err
-		}
+	case Direct:
+		return s.compareTips(ctx, left, right, left+".."+right)
 	}
 	return s, nil
 }
@@ -138,40 +138,99 @@ func openRepository(ctx context.Context, r Runner) (Scope, error) {
 	return Scope{Root: root, Runner: Runner{Git: r.Git, Dir: root}}, nil
 }
 
-// parseArgs accepts only the four documented forms.
+// parseArgs checks argument boundaries before attempting to resolve revisions.
 func parseArgs(args []string) (form Form, left, right string, err error) {
 	switch len(args) {
 	case 0:
 		return Working, "", "", nil
 	case 1:
-	default:
-		return 0, "", "", fmt.Errorf("%w: expected at most one argument, got %d", ErrUsage, len(args))
-	}
-	a := args[0]
-	if strings.IndexFunc(a, unicode.IsControl) >= 0 {
-		return 0, "", "", fmt.Errorf("%w: control characters in %q", ErrUsage, a)
-	}
-	switch {
-	case a == "--staged":
-		return Staged, "", "", nil
-	case a == "" || strings.HasPrefix(a, "-"):
-		return 0, "", "", fmt.Errorf("%w: %q", ErrUsage, a)
-	}
-	if l, r, ok := strings.Cut(a, "..."); ok {
-		if l == "" || r == "" || strings.Contains(r, "...") {
-			return 0, "", "", fmt.Errorf("%w: three dots need one name on each side, got %q", ErrUsage, a)
+		if args[0] == "--staged" {
+			return Staged, "", "", nil
 		}
-		return Range, l, r, nil
+	case 2:
+	default:
+		return 0, "", "", fmt.Errorf("%w: expected at most two arguments, got %d", ErrUsage, len(args))
 	}
-	if strings.Contains(a, "..") {
-		return 0, "", "", fmt.Errorf("%w: use three dots for a range, got %q", ErrUsage, a)
+	for _, a := range args {
+		if err := checkRevisionArg(a); err != nil {
+			return 0, "", "", err
+		}
 	}
-	return Commit, a, "", nil
+	if len(args) == 2 {
+		return Direct, args[0], args[1], nil
+	}
+	return Commit, args[0], "", nil
+}
+
+func checkRevisionArg(a string) error {
+	if strings.IndexFunc(a, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%w: control characters in %q", ErrUsage, a)
+	}
+	if a == "" || a == ".." || strings.HasPrefix(a, "-") {
+		return fmt.Errorf("%w: %q", ErrUsage, a)
+	}
+	return nil
+}
+
+// resolveRange uses the first dot separator, as Git does. The right endpoint
+// can itself contain a revision expression with dots.
+func (s Scope) resolveRange(ctx context.Context, arg string) (Scope, error) {
+	left, right, _ := strings.Cut(arg, "..")
+	separator := ".."
+	s.Form = Direct
+	if strings.HasPrefix(right, ".") {
+		s.Form = Range
+		separator = "..."
+		right = right[1:]
+	}
+	if left == "" {
+		left = "HEAD"
+	}
+	if right == "" {
+		right = "HEAD"
+	}
+	if err := checkRevisionArg(left); err != nil {
+		return Scope{}, err
+	}
+	if err := checkRevisionArg(right); err != nil {
+		return Scope{}, err
+	}
+	return s.compareTips(ctx, left, right, left+separator+right)
+}
+
+func (s Scope) compareTips(ctx context.Context, left, right, title string) (Scope, error) {
+	var err error
+	if s.Left, err = s.commitID(ctx, left); err != nil {
+		return Scope{}, err
+	}
+	if s.Right, err = s.commitID(ctx, right); err != nil {
+		return Scope{}, err
+	}
+	s.Title = title
+	if s.Form == Range {
+		if s.Left, s.Warning, err = s.mergeBase(ctx, s.Left, s.Right, s.Title); err != nil {
+			return Scope{}, err
+		}
+	}
+	return s, nil
 }
 
 // commitID resolves one revision to a full commit ID.
 func (s *Scope) commitID(ctx context.Context, rev string) (string, error) {
-	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	expr := rev
+	if strings.HasPrefix(rev, ":/") {
+		// Everything after :/ belongs to the message search expression.
+		id, err := s.revisionID(ctx, rev, rev)
+		if err != nil {
+			return "", err
+		}
+		expr = id
+	}
+	return s.revisionID(ctx, rev, expr+"^{commit}")
+}
+
+func (s *Scope) revisionID(ctx context.Context, rev, expr string) (string, error) {
+	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--verify", "--end-of-options", expr)
 	if err != nil {
 		var ge *GitError
 		if errors.As(err, &ge) {
@@ -179,7 +238,11 @@ func (s *Scope) commitID(ctx context.Context, rev string) (string, error) {
 		}
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	id := strings.TrimSpace(string(out))
+	if !validID(id) {
+		return "", fmt.Errorf("%w %q: expected one commit ID", ErrRevision, rev)
+	}
+	return id, nil
 }
 
 // head resolves HEAD. A branch with no commits is reported as unborn only when
@@ -329,22 +392,36 @@ func readBounded(r *bufio.Reader) (string, [6]byte, error) {
 	}
 }
 
-// mergeBase requires exactly one best common ancestor.
-func (s *Scope) mergeBase(ctx context.Context, a, b, title string) (string, error) {
+// mergeBase resolves the left side of a three-dot comparison.
+func (s *Scope) mergeBase(ctx context.Context, a, b, title string) (base, warning string, err error) {
 	out, err := s.Runner.Output(ctx, nil, "merge-base", "--all", a, b)
 	if err != nil {
 		var ge *GitError
 		if errors.As(err, &ge) && ge.ExitCode == 1 && ge.Stderr == "" {
-			return "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
+			return "", "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
 		}
-		return "", err
+		return "", "", err
 	}
 	bases := strings.Fields(string(out))
 	switch len(bases) {
 	case 1:
-		return bases[0], nil
+		return bases[0], "", nil
 	case 0:
-		return "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
+		return "", "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
 	}
-	return "", fmt.Errorf("%w: %s has %d merge bases", ErrMergeBase, title, len(bases))
+
+	// The order from merge-base --all need not match the choice in git diff.
+	// Ask diff for its selected base without requesting a patch.
+	arg := a + "..." + b
+	_, stderr, err := s.Runner.output(ctx, nil, "diff", "--no-patch", "--no-ext-diff", "--no-textconv", "--no-abbrev", arg, "--")
+	if err != nil {
+		return "", "", err
+	}
+	const detail = ": multiple merge bases, using "
+	for line := range strings.SplitSeq(stderr, "\n") {
+		if chosen, ok := strings.CutPrefix(line, "warning: "+arg+detail); ok && slices.Contains(bases, chosen) {
+			return chosen, "warning: " + title + detail + chosen, nil
+		}
+	}
+	return "", "", fmt.Errorf("%w: could not determine the merge base Git chose for %s", ErrMergeBase, title)
 }

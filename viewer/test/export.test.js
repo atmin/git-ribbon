@@ -120,7 +120,9 @@ test("scope and paths distinguish working, staged, root, unborn and merge-base c
     [{ title: "HEAD to index", left }, "HEAD to index", "HEAD " + base + "."],
     [{ title: "HEAD to index", left, leftEmpty: true, unborn: true }, "HEAD to index", "Empty tree " + base + " (unborn HEAD)."],
     [{ ...commit, leftEmpty: true }, "bbbbbbb", "From empty tree " + base + " to " + tip + "."],
-    [{ title: "main...HEAD", left, right }, "`main...HEAD`", "From merge base " + base + " to " + tip + "."],
+    [{ kind: "merge-base", title: "main...HEAD", left, right }, "`main...HEAD`", "From merge base " + base + " to " + tip + "."],
+    [{ kind: "direct", title: "main..HEAD", left, right }, "`main..HEAD`", "From " + base + " to " + tip + "."],
+    [{ kind: "direct", title: "main^{/fix...a}..HEAD", left, right }, '`"main^{/fix...a}..HEAD"`', "From " + base + " to " + tip + "."],
   ]) {
     const text = formatReview({ scope, files: [plain] }, comments);
     assert.equal(text.split("\n\n## ")[0], "# Review of " + title + "\n\n" + detail);
@@ -136,7 +138,20 @@ test("scope and paths distinguish working, staged, root, unborn and merge-base c
   }
 });
 
-async function setup(t, writeText, first = plain, original = "before\r\n") {
+test("the header shows both sides and identifies the merge base", async (t) => {
+  for (const [kind, title, prefix] of [
+    ["direct", "main..HEAD", ""],
+    ["merge-base", "main...HEAD", "Merge base "],
+  ]) {
+    const { get } = await setup(t, undefined, plain, "before\n", { kind, title, left, right });
+    const details = get("subject");
+    assert.equal(get("scope").textContent, title);
+    assert.equal(details?.textContent, prefix + "aaaaaaa to bbbbbbb");
+    assert.equal(details?.getAttribute("title"), prefix + left + " to " + right);
+  }
+});
+
+async function setup(t, writeText, first = plain, original = "before\r\n", scope = commit) {
   const env = fakeDom();
   const { doc, win } = env;
   const timers = new Map();
@@ -162,7 +177,7 @@ async function setup(t, writeText, first = plain, original = "before\r\n") {
     ordinal: 2, oldName: "pic.bin", newName: "pic.bin", kind: "summary", changes: 0, status: "M", reason: "binary content",
     oldMode: "100644", newMode: "100644", binary: { old: { size: 1 }, new: { size: 3 } },
   });
-  const index = { scope: commit, files };
+  const index = { scope, files };
   const encoded = Buffer.from(JSON.stringify(index)).toString("base64");
   const reads = [];
   doc.getElementById = (id) => {

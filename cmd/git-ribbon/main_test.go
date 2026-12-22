@@ -106,12 +106,15 @@ func TestRun(t *testing.T) {
 			message string
 		}{
 			{[]string{"-h"}, 0, "git ribbon"},
-			{[]string{"--help"}, 0, "--staged"},
+			{[]string{"--help"}, 0, "<left>..<right>"},
 			{nil, 0, "No changes"},
 			{[]string{"--staged"}, 0, "No changes"},
 			{[]string{"--not-an-option"}, 2, "usage"},
-			{[]string{"main", "HEAD"}, 2, "usage"},
-			{[]string{"main..."}, 2, "usage"},
+			{[]string{"main", "HEAD"}, 0, "No changes"},
+			{[]string{"main..."}, 0, "No changes"},
+			{[]string{"..."}, 0, "No changes"},
+			{[]string{".."}, 2, "usage"},
+			{[]string{"main", "HEAD", "main"}, 2, "usage"},
 			{[]string{"missing-commit"}, 1, "missing-commit"},
 		} {
 			code := run(ctx, c.args, commandForTest(t))
@@ -126,6 +129,28 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("warn about multiple merge bases even when there are no changes", func(t *testing.T) {
+		tree := git("rev-parse", base+"^{tree}")
+		x := git("commit-tree", tree, "-p", base, "-m", "x")
+		y := git("commit-tree", tree, "-p", base, "-m", "y")
+		left := git("commit-tree", tree, "-p", x, "-p", y, "-m", "left")
+		right := git("commit-tree", tree, "-p", y, "-p", x, "-m", "right")
+		rangeArg := left + "..." + right
+		want := git("diff", "--no-patch", rangeArg, "--")
+		if !strings.Contains(want, "multiple merge bases, using ") {
+			t.Fatalf("git did not warn about multiple merge bases: %q", want)
+		}
+		before := snapshot(t, root)
+		code := run(ctx, []string{rangeArg}, commandForTest(t))
+		if code != 0 || out.String() != "No changes.\n" || !strings.Contains(diagnostics.String(), want) {
+			t.Errorf("code %d, out %q, err %q, want %q", code, out.String(), diagnostics.String(), want)
+		}
+		if !reflect.DeepEqual(snapshot(t, root), before) {
+			t.Error("the reviewed repository changed")
+		}
+		emptyDir(t)
+	})
+
 	git("switch", "-qc", "topic")
 	parent := commit("first")
 	head := commit("second")
@@ -137,13 +162,16 @@ func TestRun(t *testing.T) {
 
 	t.Run("all comparisons from a subdirectory", func(t *testing.T) {
 		for _, c := range []struct {
-			args                  []string
-			left, right, old, new string
+			args                        []string
+			left, right, old, new, kind string
 		}{
-			{nil, head, "", "second", "working"},
-			{[]string{"--staged"}, head, "", "second", "staged"},
-			{[]string{"HEAD"}, parent, head, "first", "second"},
-			{[]string{"main...HEAD"}, base, head, "base", "second"},
+			{nil, head, "", "second", "working", ""},
+			{[]string{"--staged"}, head, "", "second", "staged", ""},
+			{[]string{"HEAD"}, parent, head, "first", "second", ""},
+			{[]string{"main...HEAD"}, base, head, "base", "second", "merge-base"},
+			{[]string{"main", "HEAD"}, base, head, "base", "second", "direct"},
+			{[]string{"HEAD..main"}, head, base, "second", "base", "direct"},
+			{[]string{"..main"}, head, base, "second", "base", "direct"},
 		} {
 			cmd := commandForTest(t)
 			var opened []string
@@ -157,7 +185,8 @@ func TestRun(t *testing.T) {
 				index := decodeElement(t, data, "index")
 				scope := index["scope"].(map[string]any)
 				right, _ := scope["right"].(string)
-				if scope["left"] != c.left || right != c.right || len(index["files"].([]any)) != 1 {
+				kind, _ := scope["kind"].(string)
+				if scope["left"] != c.left || right != c.right || kind != c.kind || len(index["files"].([]any)) != 1 {
 					t.Errorf("wrong scope or files: %v", index)
 				}
 				file := decodeElement(t, data, "file-0")

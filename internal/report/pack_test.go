@@ -133,6 +133,26 @@ func TestPack(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit comparison kinds", func(t *testing.T) {
+		for _, c := range []struct {
+			form        gitdiff.Form
+			kind, title string
+		}{{gitdiff.Direct, "direct", "v1..HEAD"}, {gitdiff.Range, "merge-base", "v1...HEAD"}} {
+			scope := s
+			scope.Form, scope.Title, scope.Subject = c.form, c.title, ""
+			scope.Warning = "private warning"
+			index, err := Pack(scope, sampleFiles, func(int, string) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := unpack(t, index, false).(map[string]any)["scope"]
+			want := map[string]any{"kind": c.kind, "title": c.title, "left": s.Left, "right": s.Right}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("scope = %v, want %v", got, want)
+			}
+		}
+	})
+
 	t.Run("emit before visiting the next file", func(t *testing.T) {
 		sent := false
 		files := func(visit func(gitdiff.Prepared) error) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -229,56 +230,104 @@ func TestResolve(t *testing.T) {
 		}
 	})
 
-	t.Run("three dots use the merge base", func(t *testing.T) {
+	checkComparison := func(t *testing.T, r *testRepo, args []string, left, right string) Scope {
+		t.Helper()
+		prefix := []string{"diff", "--raw", "--no-abbrev", "--no-ext-diff", "--no-textconv"}
+		gitArgs := append(append(slices.Clone(prefix), args...), "--")
+		want, warning, err := r.gitRaw(r.Dir, nil, gitArgs...)
+		if err != nil {
+			t.Fatalf("git diff %v: %v: %s", args, err, warning)
+		}
+		s, err := Resolve(ctx, r.runner(), args)
+		if err != nil {
+			t.Fatalf("Resolve %v: %v", args, err)
+		}
+		got := r.git(append(prefix, append(s.DiffArgs(), "--")...)...)
+		if got != strings.TrimSuffix(string(want), "\n") || s.Right != right || (left != "" && s.Left != left) {
+			t.Errorf("%v: scope = %+v, diff = %q, want sides %q %q and diff %q", args, s, got, left, right, want)
+		}
+		if s.Warning != strings.TrimSpace(string(warning)) {
+			t.Errorf("%v: warning = %q, want %q", args, s.Warning, warning)
+		}
+		return s
+	}
+
+	t.Run("compare diverged revisions in both directions", func(t *testing.T) {
 		r := newRepo(t)
 		base := r.commit("base", map[string]string{"a.txt": "a\n"})
 		r.git("switch", "--quiet", "-c", "topic")
-		topic := r.commit("topic", map[string]string{"t.txt": "t\n"})
+		topic := r.commit("topic", map[string]string{"a.txt": "t\n", "t.txt": "t\n"})
 		r.git("switch", "--quiet", "main")
-		r.commit("main work", map[string]string{"m.txt": "m\n"})
-		s, err := Resolve(ctx, r.runner(), []string{"main...topic"})
-		if err != nil {
-			t.Fatal(err)
+		main := r.commit("main work...search", map[string]string{"a.txt": "m\n", "m.txt": "m\n"})
+		// Make an omitted tip distinct from the index and working tree.
+		r.write("a.txt", "working\n")
+		orphan := r.git("commit-tree", r.emptyTree(), "-m", "unrelated")
+		r.git("branch", "unrelated", orphan)
+		for _, c := range []struct {
+			args               []string
+			left, right, title string
+			form               Form
+		}{
+			{[]string{"main", "topic"}, main, topic, "main..topic", Direct},
+			{[]string{"topic", "main"}, topic, main, "topic..main", Direct},
+			{[]string{"main..topic"}, main, topic, "main..topic", Direct},
+			{[]string{"topic..main"}, topic, main, "topic..main", Direct},
+			{[]string{"main...topic"}, base, topic, "main...topic", Range},
+			{[]string{"topic...main"}, base, main, "topic...main", Range},
+			{[]string{"..topic"}, main, topic, "HEAD..topic", Direct},
+			{[]string{"topic.."}, topic, main, "topic..HEAD", Direct},
+			{[]string{"...topic"}, base, topic, "HEAD...topic", Range},
+			{[]string{"topic..."}, base, main, "topic...HEAD", Range},
+			{[]string{"..."}, main, main, "HEAD...HEAD", Range},
+			{[]string{"main...main"}, main, main, "main...main", Range},
+			{[]string{"main..HEAD"}, main, main, "main..HEAD", Direct},
+			{[]string{"main", "unrelated"}, main, orphan, "main..unrelated", Direct},
+			{[]string{"unrelated..main"}, orphan, main, "unrelated..main", Direct},
+			{[]string{"topic", "main^{/work...search}"}, topic, main, "topic..main^{/work...search}", Direct},
+			{[]string{"topic...main^{/work...search}"}, base, main, "topic...main^{/work...search}", Range},
+			{[]string{"topic", ":/work...search"}, topic, main, "topic..:/work...search", Direct},
+			{[]string{"topic..:/work...search"}, topic, main, "topic..:/work...search", Direct},
+			{[]string{"topic...:/work...search"}, base, main, "topic...:/work...search", Range},
+		} {
+			s := checkComparison(t, r, c.args, c.left, c.right)
+			if s.Form != c.form || s.Title != c.title {
+				t.Errorf("%v: scope = %+v, want form %v and title %q", c.args, s, c.form, c.title)
+			}
 		}
-		if s.Form != Range || s.Left != base || s.Right != topic {
-			t.Errorf("scope = %+v", s)
+		for _, rev := range []string{"main^{/work...search}", ":/work...search"} {
+			s, err := Resolve(ctx, r.runner(), []string{rev})
+			if err != nil || s.Form != Commit || s.Left != base || s.Right != main {
+				t.Errorf("single revision %q: %+v, %v", rev, s, err)
+			}
 		}
-		if s.Title != "main...topic" {
-			t.Errorf("title = %q", s.Title)
-		}
-		// Identical tips: the merge base is the tip itself.
-		if s, err := Resolve(ctx, r.runner(), []string{"main...main"}); err != nil || s.Left != s.Right {
-			t.Errorf("same tips: %+v %v", s, err)
+		if _, err := Resolve(ctx, r.runner(), []string{"main...unrelated"}); !errors.Is(err, ErrMergeBase) {
+			t.Errorf("unrelated: err = %v", err)
 		}
 	})
 
-	t.Run("three dots reject a missing or multiple merge base", func(t *testing.T) {
+	t.Run("three dots choose Git's merge base and retain its warning", func(t *testing.T) {
 		r := newRepo(t)
-		base := r.commit("base", map[string]string{"a.txt": "a\n"})
+		r.commit("base", map[string]string{"a.txt": "a\n"})
 		r.git("branch", "other")
 		x1 := r.commit("x1", map[string]string{"x.txt": "x\n"})
 		r.git("switch", "--quiet", "other")
 		y1 := r.commit("y1", map[string]string{"y.txt": "y\n"})
 		// Cross merges leave two best common ancestors: x1 and y1.
-		r.git("branch", "left", x1)
-		r.git("branch", "right", y1)
-		r.git("switch", "--quiet", "left")
+		r.git("switch", "--quiet", "-c", "left", x1)
 		r.git("merge", "--quiet", "--no-ff", "-m", "left takes y", y1)
-		r.git("switch", "--quiet", "right")
+		l := r.git("rev-parse", "HEAD")
+		r.git("switch", "--quiet", "-c", "right", y1)
 		r.git("merge", "--quiet", "--no-ff", "-m", "right takes x", x1)
+		right := r.git("rev-parse", "HEAD")
 		if n := len(strings.Fields(r.git("merge-base", "--all", "left", "right"))); n != 2 {
 			t.Fatalf("fixture has %d merge bases, want 2", n)
 		}
-		if _, err := Resolve(ctx, r.runner(), []string{"left...right"}); !errors.Is(err, ErrMergeBase) {
-			t.Errorf("multiple: err = %v", err)
+		for _, c := range []struct{ arg, right string }{{"left...right", right}, {"right...left", l}} {
+			s := checkComparison(t, r, []string{c.arg}, "", c.right)
+			if (s.Left != x1 && s.Left != y1) || !strings.Contains(s.Warning, s.Left) {
+				t.Errorf("%s: selected base and warning disagree: %+v", c.arg, s)
+			}
 		}
-		// An unrelated history has no merge base.
-		orphan := r.git("commit-tree", r.emptyTree(), "-m", "unrelated")
-		r.git("branch", "unrelated", orphan)
-		if _, err := Resolve(ctx, r.runner(), []string{"main...unrelated"}); !errors.Is(err, ErrMergeBase) {
-			t.Errorf("unrelated: err = %v", err)
-		}
-		_ = base
 	})
 
 	t.Run("a shallow boundary is not a root", func(t *testing.T) {
@@ -414,21 +463,22 @@ func TestResolve(t *testing.T) {
 			{[]string{"--staged", "--staged"}, ErrUsage},
 			{[]string{"--staged", "HEAD"}, ErrUsage},
 			{[]string{"HEAD", "--staged"}, ErrUsage},
-			{[]string{"HEAD", "HEAD~1"}, ErrUsage},
+			{[]string{"HEAD", "HEAD~1", "HEAD"}, ErrUsage},
 			{[]string{"HEAD", "--"}, ErrUsage},
 			{[]string{"--"}, ErrUsage},
 			{[]string{"--output=pwned"}, ErrUsage},
 			{[]string{"-HEAD"}, ErrUsage},
 			{[]string{""}, ErrUsage},
-			{[]string{"HEAD", "a.txt"}, ErrUsage},
+			{[]string{"HEAD", "a.txt"}, ErrRevision},
 			{[]string{"nosuchrev"}, ErrRevision},
 			{[]string{"HEAD~9"}, ErrRevision},
 			{[]string{"HEAD:a.txt"}, ErrRevision}, // a blob is not a commit
-			{[]string{"HEAD..HEAD~1"}, ErrUsage},
-			{[]string{"...HEAD"}, ErrUsage},
-			{[]string{"HEAD..."}, ErrUsage},
-			{[]string{"..."}, ErrUsage},
-			{[]string{"a...b...c"}, ErrUsage},
+			{[]string{".."}, ErrUsage},
+			{[]string{"HEAD....HEAD"}, ErrRevision},
+			{[]string{"HEAD...HEAD..HEAD"}, ErrRevision},
+			{[]string{"HEAD..HEAD...HEAD"}, ErrRevision},
+			{[]string{"HEAD...--output=pwned"}, ErrUsage},
+			{[]string{"HEAD", "--output=pwned"}, ErrUsage},
 			{[]string{"HEAD...nosuchrev"}, ErrRevision},
 			{[]string{"nosuchrev...HEAD"}, ErrRevision},
 		} {

@@ -17,14 +17,18 @@ import (
 	"github.com/atmin/git-ribbon/internal/report"
 )
 
-const usage = `usage: git ribbon [--staged | <commit> | <left>...<right>]
+const usage = `usage: git ribbon [--staged | <commit> | <left> <right> | [<left>]..[<right>] | [<left>]...[<right>]]
        git ribbon --history [<tip>]
 
   git ribbon                   Compare HEAD with tracked working files.
   git ribbon --staged          Compare HEAD with the index.
   git ribbon <commit>          Compare the first parent with the commit.
+  git ribbon <left> <right>    Compare two commits directly.
+  git ribbon <left>..<right>   Compare two commits directly.
   git ribbon <left>...<right>  Compare the merge base with the right tip.
   git ribbon --history [<tip>] Browse first-parent history from a fixed tip.
+
+An omitted tip in a dotted comparison defaults to HEAD. Bare .. is reserved for paths.
 
 The private HTML file can include secrets from unchanged lines.
 `
@@ -70,6 +74,9 @@ func review(ctx context.Context, args []string, cmd command) error {
 	scope, err := gitdiff.Resolve(ctx, gitdiff.Runner{}, args)
 	if err != nil {
 		return err
+	}
+	if scope.Warning != "" {
+		fmt.Fprintln(cmd.stderr, "git ribbon:", scope.Warning)
 	}
 	scope.TempDir, err = temporaryDir(scope.Root)
 	if err != nil {
