@@ -141,7 +141,7 @@ func readSide(ctx context.Context, s Scope, mode, rawID, workingID string, path 
 		return unreadable(ReasonPreviewMode)
 	}
 	// A shorter ID can be an abbreviation that Git resolves.
-	full := func(id string) bool { return validID(id) && len(id) == len(s.Left) }
+	full := func(id string) bool { return validID(id) && len(id) == s.objectIDLength }
 	if !isZeroID(rawID) {
 		if !full(rawID) {
 			return unreadable(ReasonUnavailable)

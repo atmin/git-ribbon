@@ -122,43 +122,39 @@ func TestResolve(t *testing.T) {
 		}
 	})
 
-	t.Run("working tree from a subdirectory", func(t *testing.T) {
+	t.Run("index and working tree comparisons from a subdirectory", func(t *testing.T) {
 		r := newRepo(t)
-		head := r.commit("one", map[string]string{"sub/dir/a.txt": "a\n"})
+		first := r.commit("one", map[string]string{"sub/dir/a.txt": "a\n"})
+		head := r.commit("two", map[string]string{"sub/dir/a.txt": "b\n"})
+		r.write("sub/dir/a.txt", "staged\n")
+		r.git("add", "sub/dir/a.txt")
+		r.write("sub/dir/a.txt", "working\n")
 		sub := filepath.Join(r.Dir, "sub", "dir")
-		s, err := Resolve(ctx, Runner{Dir: sub}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.Form != Working || s.Root != r.Dir || s.Runner.Dir != r.Dir {
-			t.Errorf("scope = %+v", s)
-		}
-		if s.Left != head || s.Right != "" || s.Cached || s.Unborn {
-			t.Errorf("sides = %q %q cached=%v unborn=%v", s.Left, s.Right, s.Cached, s.Unborn)
-		}
-		if s.Title != "HEAD to working tree" {
-			t.Errorf("title = %q", s.Title)
-		}
-		if got := strings.Join(s.DiffArgs(), " "); got != head {
-			t.Errorf("DiffArgs = %q", got)
-		}
-	})
-
-	t.Run("staged", func(t *testing.T) {
-		r := newRepo(t)
-		head := r.commit("one", map[string]string{"a.txt": "a\n"})
-		s, err := Resolve(ctx, r.runner(), []string{"--staged"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.Form != Staged || !s.Cached || s.Left != head || s.Right != "" {
-			t.Errorf("scope = %+v", s)
-		}
-		if got := strings.Join(s.DiffArgs(), " "); got != "--cached "+head {
-			t.Errorf("DiffArgs = %q", got)
-		}
-		if s.Title != "HEAD to index" {
-			t.Errorf("title = %q", s.Title)
+		for _, c := range []struct {
+			args        []string
+			left, title string
+			diff        []string
+			form        Form
+		}{
+			{nil, "", "Index to working tree", nil, Working},
+			{[]string{"HEAD"}, head, "HEAD to working tree", []string{head}, Working},
+			{[]string{"HEAD^"}, first, "HEAD^ to working tree", []string{first}, Working},
+			{[]string{"HEAD@{1}"}, first, "HEAD@{1} to working tree", []string{first}, Working},
+			{[]string{"--staged"}, head, "HEAD to index", []string{"--cached", head}, Staged},
+			{[]string{"--cached", "HEAD"}, head, "HEAD to index", []string{"--cached", head}, Staged},
+			{[]string{"HEAD~", "--staged"}, first, "HEAD~ to index", []string{"--cached", first}, Staged},
+			{[]string{"--staged", "--cached", "HEAD~", "--staged"}, first, "HEAD~ to index", []string{"--cached", first}, Staged},
+		} {
+			scope, err := Resolve(ctx, Runner{Dir: sub}, c.args)
+			if err != nil {
+				t.Errorf("%v: %v", c.args, err)
+				continue
+			}
+			if scope.Form != c.form || scope.Root != r.Dir || scope.Runner.Dir != r.Dir ||
+				scope.Left != c.left || scope.Right != "" || scope.Cached != (c.form == Staged) || scope.LeftEmpty || scope.Unborn ||
+				scope.Title != c.title || !slices.Equal(scope.DiffArgs(), c.diff) {
+				t.Errorf("%v: %+v, DiffArgs = %q", c.args, scope, scope.DiffArgs())
+			}
 		}
 	})
 
@@ -166,7 +162,7 @@ func TestResolve(t *testing.T) {
 		r := newRepo(t)
 		first := r.commit("first", map[string]string{"a.txt": "a\n"})
 		second := r.commit("second subject", map[string]string{"a.txt": "b\n"})
-		s, err := Resolve(ctx, r.runner(), []string{"HEAD"})
+		s, err := Resolve(ctx, r.runner(), []string{"HEAD^!"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +177,7 @@ func TestResolve(t *testing.T) {
 		}
 		// A tag, a branch name and an abbreviation all resolve to the same ID.
 		r.git("tag", "v1", second)
-		for _, rev := range []string{"v1", "main", second[:10], "HEAD~0"} {
+		for _, rev := range []string{"v1^!", "main^!", second[:10] + "^!", "HEAD~0^!"} {
 			s, err := Resolve(ctx, r.runner(), []string{rev})
 			if err != nil || s.Right != second {
 				t.Errorf("%s: %+v %v", rev, s, err)
@@ -189,44 +185,64 @@ func TestResolve(t *testing.T) {
 		}
 		// An annotated tag peels to its commit.
 		r.git("tag", "-a", "-m", "note", "v2", second)
-		if s, err := Resolve(ctx, r.runner(), []string{"v2"}); err != nil || s.Right != second {
+		if s, err := Resolve(ctx, r.runner(), []string{"v2^!"}); err != nil || s.Right != second {
 			t.Errorf("annotated tag: %+v %v", s, err)
 		}
 	})
 
-	t.Run("root commit compares against the empty tree", func(t *testing.T) {
+	t.Run("a root with caret bang compares with the working tree", func(t *testing.T) {
 		r := newRepo(t)
 		root := r.commit("root", map[string]string{"a.txt": "a\n"})
 		r.commit("next", map[string]string{"a.txt": "b\n"})
-		s, err := Resolve(ctx, r.runner(), []string{root})
+		r.write("a.txt", "working\n")
+		arg := root + "^!"
+		s, err := Resolve(ctx, r.runner(), []string{arg})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Left != r.emptyTree() || s.Right != root || !s.LeftEmpty {
-			t.Errorf("scope = %+v, empty tree %s", s, r.emptyTree())
+		if s.Form != Working || s.Left != root || s.Right != "" || s.LeftEmpty {
+			t.Errorf("scope = %+v", s)
 		}
-		// The raw diff against that side lists the whole file as added.
-		out := r.git("diff", "--raw", "--no-abbrev", s.Left, s.Right)
-		if !strings.Contains(out, "A\ta.txt") {
-			t.Errorf("raw diff = %q", out)
+		got := r.git("diff", "--raw", "--no-abbrev", s.Left, "--")
+		if want := r.git("diff", "--raw", "--no-abbrev", arg, "--"); got != want {
+			t.Errorf("raw diff = %q, want %q", got, want)
 		}
 	})
 
-	t.Run("merge commit uses the first parent", func(t *testing.T) {
+	t.Run("merge parents compare directly and combined output is rejected", func(t *testing.T) {
 		r := newRepo(t)
-		base := r.commit("base", map[string]string{"a.txt": "a\n"})
+		r.commit("base", map[string]string{"a.txt": "a\n"})
 		r.git("switch", "--quiet", "-c", "topic")
-		r.commit("topic", map[string]string{"t.txt": "t\n"})
+		topic := r.commit("topic", map[string]string{"t.txt": "t\n"})
 		r.git("switch", "--quiet", "main")
-		mainTip := r.commit("main work", map[string]string{"m.txt": "m\n"})
+		main := r.commit("main work", map[string]string{"m.txt": "m\n"})
 		r.git("merge", "--quiet", "--no-ff", "-m", "merge topic", "topic")
 		merge := r.git("rev-parse", "HEAD")
-		s, err := Resolve(ctx, r.runner(), []string{"HEAD"})
-		if err != nil {
-			t.Fatal(err)
+		for _, c := range []struct{ arg, left string }{
+			{"HEAD^-", main}, {"HEAD^-1", main}, {"HEAD^-2", topic},
+			{"HEAD^-+1", main}, {"HEAD^-01", main}, {"HEAD^- 1", main}, {"HEAD^-  +2", topic},
+		} {
+			scope, err := Resolve(ctx, r.runner(), []string{c.arg})
+			if err != nil || scope.Form != Direct || scope.Left != c.left || scope.Right != merge {
+				t.Errorf("%s: %+v, %v", c.arg, scope, err)
+				continue
+			}
+			got := r.git("diff", "--raw", "--no-abbrev", scope.Left, scope.Right, "--")
+			if want := r.git("diff", "--raw", "--no-abbrev", c.arg, "--"); got != want {
+				t.Errorf("%s: %q, want %q", c.arg, got, want)
+			}
 		}
-		if s.Left != mainTip || s.Right != merge || s.LeftEmpty {
-			t.Errorf("scope = %+v (base %s)", s, base)
+		for _, c := range []struct {
+			arg string
+			err error
+		}{
+			{"HEAD^!", ErrUsage}, {"HEAD^-0", ErrRevision}, {"HEAD^- +0", ErrRevision},
+			{"HEAD^-3", ErrRevision}, {"HEAD^--1", ErrRevision}, {"HEAD^-1 ", ErrRevision},
+			{"HEAD^-+ 1", ErrRevision}, {"HEAD^- ", ErrRevision},
+		} {
+			if _, err := Resolve(ctx, r.runner(), []string{c.arg}); !errors.Is(err, c.err) {
+				t.Errorf("%s: got %v, want %v", c.arg, err, c.err)
+			}
 		}
 	})
 
@@ -296,7 +312,7 @@ func TestResolve(t *testing.T) {
 		}
 		for _, rev := range []string{"main^{/work...search}", ":/work...search"} {
 			s, err := Resolve(ctx, r.runner(), []string{rev})
-			if err != nil || s.Form != Commit || s.Left != base || s.Right != main {
+			if err != nil || s.Form != Working || s.Left != main || s.Right != "" {
 				t.Errorf("single revision %q: %+v, %v", rev, s, err)
 			}
 		}
@@ -330,27 +346,41 @@ func TestResolve(t *testing.T) {
 		}
 	})
 
-	t.Run("a shallow boundary is not a root", func(t *testing.T) {
+	t.Run("caret bang uses Git's visible parents on a shallow boundary", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("one", map[string]string{"a.txt": "a\n"})
-		r.commit("two", map[string]string{"a.txt": "b\n"})
-		clone := filepath.Join(filepath.Dir(r.Dir), "shallow-"+filepath.Base(r.Dir))
+		tip := r.commit("two", map[string]string{"a.txt": "b\n"})
+		clone := filepath.Join(t.TempDir(), "shallow")
 		r.git("clone", "--quiet", "--depth=1", "file://"+r.Dir, clone)
-		s, err := Resolve(ctx, Runner{Dir: clone}, []string{"HEAD"})
-		if err == nil {
-			t.Fatalf("scope = %+v, want an error for the unavailable parent", s)
+		shallow := &testRepo{t: t, Dir: clone}
+		shallow.write("a.txt", "working\n")
+		scope := checkComparison(t, shallow, []string{"HEAD^!"}, tip, "")
+		if scope.Form != Working || scope.LeftEmpty {
+			t.Errorf("shallow scope = %+v", scope)
+		}
+
+		history, err := OpenHistory(ctx, shallow.runner(), tip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := history.Page(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := history.Scope(ctx, tip, tip); !errors.Is(err, ErrHistoryParent) {
+			t.Fatalf("history boundary: %v", err)
 		}
 	})
 
 	t.Run("a long first line is bounded", func(t *testing.T) {
 		r := newRepo(t)
 		long := strings.Repeat("x", 1<<20)
-		out, errOut, err := r.gitRaw(r.Dir, []byte(long+"\n\nbody\n"), "commit-tree", r.emptyTree())
+		parent := r.commit("parent", map[string]string{"f": "x\n"})
+		out, errOut, err := r.gitRaw(r.Dir, []byte(long+"\n\nbody\n"), "commit-tree", r.emptyTree(), "-p", parent)
 		if err != nil {
 			t.Fatalf("commit-tree: %v\n%s", err, errOut)
 		}
 		r.git("update-ref", "refs/heads/main", strings.TrimSpace(string(out)))
-		s, err := Resolve(ctx, r.runner(), []string{"HEAD"})
+		s, err := Resolve(ctx, r.runner(), []string{"HEAD^!"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,27 +435,29 @@ func TestResolve(t *testing.T) {
 		r.write("sub/a.txt", "a\n")
 		r.write("untracked.txt", "u\n")
 		r.git("add", "sub/a.txt")
-		for _, c := range []struct {
-			args   []string
-			cached bool
-			form   Form
-		}{{nil, false, Working}, {[]string{"--staged"}, true, Staged}} {
-			s, err := Resolve(ctx, Runner{Dir: filepath.Join(r.Dir, "sub")}, c.args)
+		sub := Runner{Dir: filepath.Join(r.Dir, "sub")}
+		check := func(args []string, left string, unborn bool, expected string) {
+			t.Helper()
+			scope, err := Resolve(ctx, sub, args)
 			if err != nil {
-				t.Fatalf("%v: %v", c.args, err)
+				t.Fatal(err)
 			}
-			if !s.Unborn || !s.LeftEmpty || s.Left != empty || s.Right != "" || s.Form != c.form || s.Cached != c.cached {
-				t.Errorf("%v: scope = %+v", c.args, s)
+			if scope.Unborn != unborn || scope.LeftEmpty != unborn || scope.Left != left || scope.Right != "" || scope.Cached != unborn {
+				t.Errorf("%v: scope = %+v", args, scope)
 			}
-			// Only paths known to the index appear, never the untracked file.
-			out := r.git(append(append([]string{"diff", "--raw", "--no-abbrev", "--name-only"}, s.DiffArgs()...), "--")...)
-			if out != "sub/a.txt" {
-				t.Errorf("%v: diff lists %q", c.args, out)
+			out := r.git(append(append([]string{"diff", "--raw", "--no-abbrev", "--name-only"}, scope.DiffArgs()...), "--")...)
+			if out != expected {
+				t.Errorf("%v: diff lists %q, want %q", args, out, expected)
 			}
 		}
-		// Naming HEAD or a commit on an unborn branch is an error, not unborn.
-		if _, err := Resolve(ctx, r.runner(), []string{"HEAD"}); !errors.Is(err, ErrRevision) {
-			t.Errorf("HEAD: err = %v", err)
+		check(nil, "", false, "")
+		check([]string{"--staged"}, empty, true, "sub/a.txt")
+		r.write("sub/a.txt", "working\n")
+		check(nil, "", false, "sub/a.txt")
+		for _, args := range [][]string{{"HEAD"}, {"--cached", "HEAD"}, {"HEAD", "--staged"}} {
+			if _, err := Resolve(ctx, r.runner(), args); !errors.Is(err, ErrRevision) {
+				t.Errorf("%v: err = %v", args, err)
+			}
 		}
 		if _, err := Resolve(ctx, r.runner(), []string{"main...HEAD"}); !errors.Is(err, ErrRevision) {
 			t.Errorf("range: err = %v", err)
@@ -439,7 +471,7 @@ func TestResolve(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(r.Dir, ".git", "refs", "heads", "main"), []byte(bad+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		s, err := Resolve(ctx, r.runner(), nil)
+		s, err := Resolve(ctx, r.runner(), []string{"--staged"})
 		if err == nil {
 			t.Fatalf("scope = %+v, want an error", s)
 		}
@@ -459,10 +491,10 @@ func TestResolve(t *testing.T) {
 		}{
 			{[]string{"--stat"}, ErrUsage},
 			{[]string{"-p"}, ErrUsage},
-			{[]string{"--cached"}, ErrUsage},
-			{[]string{"--staged", "--staged"}, ErrUsage},
-			{[]string{"--staged", "HEAD"}, ErrUsage},
-			{[]string{"HEAD", "--staged"}, ErrUsage},
+			{[]string{"HEAD", "--staged", "HEAD~1"}, ErrUsage},
+			{[]string{"--cached", "HEAD~1..HEAD"}, ErrUsage},
+			{[]string{"HEAD^@"}, ErrUsage},
+			{[]string{"^HEAD"}, ErrUsage},
 			{[]string{"HEAD", "HEAD~1", "HEAD"}, ErrUsage},
 			{[]string{"HEAD", "--"}, ErrUsage},
 			{[]string{"--"}, ErrUsage},

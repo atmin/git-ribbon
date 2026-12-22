@@ -237,6 +237,9 @@ func readRaw(br *bufio.Reader) ([]*File, error) {
 		if err != nil {
 			return nil, err
 		}
+		if bytes.HasPrefix(meta, []byte("::")) {
+			return nil, unmergedCombined(br, meta)
+		}
 		f, err := parseMeta(meta)
 		if err != nil {
 			return nil, err
@@ -259,6 +262,42 @@ func readRaw(br *bufio.Reader) ([]*File, error) {
 	}
 }
 
+// unmergedCombined identifies the two stages Git compares with a working
+// file when the index is unmerged. The working file ID is all zeros.
+func unmergedCombined(br *bufio.Reader, meta []byte) error {
+	fields := strings.Fields(string(meta[2:]))
+	if len(fields) != 7 || len(fields[6]) != 2 || strings.Trim(fields[6], "ADMTU") != "" || !isZeroID(fields[5]) {
+		return fmt.Errorf("%w: raw record %q", ErrMismatch, meta)
+	}
+	for _, mode := range fields[:3] {
+		if !validRawMode(mode) {
+			return fmt.Errorf("%w: raw mode %q", ErrMismatch, mode)
+		}
+	}
+	width := len(fields[5])
+	for _, id := range fields[3:6] {
+		if !validRawID(id) || len(id) != width {
+			return fmt.Errorf("%w: raw object ID %q", ErrMismatch, id)
+		}
+	}
+	name, err := readUntil(br, 0)
+	if err != nil {
+		return err
+	}
+	if len(name) == 0 {
+		return fmt.Errorf("%w: empty path in raw record", ErrMismatch)
+	}
+	return fmt.Errorf("%w: %s", ErrUnmerged, DisplayPath(name))
+}
+
+func validRawMode(mode string) bool {
+	return len(mode) == 6 && strings.Trim(mode, "01234567") == ""
+}
+
+func validRawID(id string) bool {
+	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
+}
+
 // parseMeta reads ":oldmode newmode oldid newid status".
 func parseMeta(meta []byte) (*File, error) {
 	fields := strings.Fields(string(meta))
@@ -275,21 +314,21 @@ func parseMeta(meta []byte) (*File, error) {
 		}
 		f.Score = n
 	}
-	if f.Status == 'U' {
-		return f, nil
-	}
-	if !strings.ContainsRune("ACDMRT", rune(f.Status)) {
+	if !strings.ContainsRune("ACDMRTU", rune(f.Status)) {
 		return nil, fmt.Errorf("%w: raw status %q", ErrMismatch, status)
 	}
 	for _, m := range []string{f.OldMode, f.NewMode} {
-		if len(m) != 6 || strings.Trim(m, "01234567") != "" {
+		if !validRawMode(m) {
 			return nil, fmt.Errorf("%w: raw mode %q", ErrMismatch, m)
 		}
 	}
 	for _, id := range []string{f.OldID, f.NewID} {
-		if (len(id) != 40 && len(id) != 64) || strings.Trim(id, "0123456789abcdef") != "" {
+		if !validRawID(id) {
 			return nil, fmt.Errorf("%w: raw object ID %q", ErrMismatch, id)
 		}
+	}
+	if len(f.OldID) != len(f.NewID) {
+		return nil, fmt.Errorf("%w: raw object IDs have different widths", ErrMismatch)
 	}
 	return f, nil
 }

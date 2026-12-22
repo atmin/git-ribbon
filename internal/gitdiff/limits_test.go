@@ -49,7 +49,7 @@ func TestClassify(t *testing.T) {
 		r.commit("base", before)
 		r.commit("edit", after)
 		git, log := recorder(t)
-		s := r.scope("HEAD")
+		s := r.scope("HEAD^!")
 		s.Runner.Git = git
 		s.Runner.Env = []string{"RIBBON_LOG=" + log}
 		reasons := map[string]string{

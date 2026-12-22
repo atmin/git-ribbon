@@ -79,13 +79,13 @@ func TestBinarySources(t *testing.T) {
 			setup func(r *testRepo) []string
 			want  map[string]pair
 		}{
-			{"working beats staged", func(r *testRepo) []string {
+			{"working compares against staged bytes", func(r *testRepo) []string {
 				r.commit("base", map[string]string{"a.bin": blob("v1")})
 				r.write("a.bin", blob("v2"))
 				r.git("add", "a.bin")
 				r.write("a.bin", blob("v3"))
 				return nil
-			}, map[string]pair{"a.bin": {present(blob("v1")), present(blob("v3"))}}},
+			}, map[string]pair{"a.bin": {present(blob("v2")), present(blob("v3"))}}},
 			{"staged ignores the working file", func(r *testRepo) []string {
 				r.commit("base", map[string]string{"a.bin": blob("v1")})
 				r.write("a.bin", blob("v2"))
@@ -93,20 +93,17 @@ func TestBinarySources(t *testing.T) {
 				r.write("a.bin", blob("v3"))
 				return []string{"--staged"}
 			}, map[string]pair{"a.bin": {present(blob("v1")), present(blob("v2"))}}},
-			{"working equals index", func(r *testRepo) []string {
+			{"combined working changes", func(r *testRepo) []string {
 				r.commit("base", map[string]string{"a.bin": blob("v1")})
 				r.write("a.bin", blob("v2"))
 				r.git("add", "a.bin")
-				return nil
-			}, map[string]pair{"a.bin": {present(blob("v1")), present(blob("v2"))}}},
-			{"root commit", func(r *testRepo) []string {
-				r.commit("base", map[string]string{"a.bin": blob("v1")})
+				r.write("a.bin", blob("v3"))
 				return []string{"HEAD"}
-			}, map[string]pair{"a.bin": {absentSide, present(blob("v1"))}}},
+			}, map[string]pair{"a.bin": {present(blob("v1")), present(blob("v3"))}}},
 			{"ordinary commit", func(r *testRepo) []string {
 				r.commit("base", map[string]string{"a.bin": blob("v1")})
 				r.commit("next", map[string]string{"a.bin": blob("v2")})
-				return []string{"HEAD"}
+				return []string{"HEAD^!"}
 			}, map[string]pair{"a.bin": {present(blob("v1")), present(blob("v2"))}}},
 			{"range", func(r *testRepo) []string {
 				r.commit("base", map[string]string{"a.bin": blob("v1")})
@@ -119,7 +116,7 @@ func TestBinarySources(t *testing.T) {
 				r.git("add", "a.bin")
 				r.write("a.bin", blob("v2"))
 				return nil
-			}, map[string]pair{"a.bin": {absentSide, present(blob("v2"))}}},
+			}, map[string]pair{"a.bin": {present(blob("v1")), present(blob("v2"))}}},
 			{"working deletion", func(r *testRepo) []string {
 				r.commit("base", map[string]string{"a.bin": blob("v1")})
 				if err := os.Remove(filepath.Join(r.Dir, "a.bin")); err != nil {
@@ -134,14 +131,12 @@ func TestBinarySources(t *testing.T) {
 			}, map[string]pair{"b.bin": {present(blob("v1")), present(blob("v1"))}}},
 			{"non-UTF-8 path", func(r *testRepo) []string {
 				r.cacheinfo("100644", "caf\xe9.bin", blob("v1"))
-				r.git("commit", "--quiet", "-m", "base")
-				return []string{"HEAD"}
+				return []string{"--cached"}
 			}, map[string]pair{"caf\xe9.bin": {absentSide, present(blob("v1"))}}},
 			{"executable and link modes", func(r *testRepo) []string {
 				r.cacheinfo("100755", "run.bin", blob("v1"))
 				r.cacheinfo("120000", "link", "run.bin")
-				r.git("commit", "--quiet", "-m", "base")
-				return []string{"HEAD"}
+				return []string{"--cached"}
 			}, map[string]pair{
 				"run.bin": {absentSide, present(blob("v1"))},
 				"link":    {absentSide, refused(ReasonPreviewMode)},
@@ -155,6 +150,27 @@ func TestBinarySources(t *testing.T) {
 					t.Fatalf("got %+v\nwant %+v", got, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("history of a root commit", func(t *testing.T) {
+		r := newRepo(t)
+		root := r.commit("base", map[string]string{"a.bin": blob("v1")})
+		ctx := context.Background()
+		history, err := OpenHistory(ctx, r.runner(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := history.Page(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		scope, err := history.Scope(ctx, root, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]pair{"a.bin": {absentSide, present(blob("v1"))}}
+		if got := sourcesOf(t, scope, limit, nil); !reflect.DeepEqual(got, want) {
+			t.Fatalf("root: got %+v, want %+v", got, want)
 		}
 	})
 
@@ -328,7 +344,7 @@ func TestBinarySources(t *testing.T) {
 		r.commit("next", map[string]string{"a.bin": blob("x")})
 		oldID := r.git("rev-parse", "HEAD~1:a.bin")
 		git, log := recorder(t)
-		s := r.scope("HEAD")
+		s := r.scope("HEAD^!")
 		s.Runner.Git = git
 		s.Runner.Env = []string{"RIBBON_LOG=" + log}
 		want := pair{
@@ -487,7 +503,7 @@ func TestPrepareImages(t *testing.T) {
 		{"late.bin", "summary", ReasonBinary, &BinaryInfo{&SideInfo{Size: size([]byte(lateOld))}, &SideInfo{Size: size([]byte(lateNew))}}, nil, nil},
 		{"text.txt", "full", "", nil, nil, nil},
 	}
-	s := r.scope("HEAD")
+	s := r.scope("HEAD^!")
 	got := map[string]Prepared{}
 	err := Read(context.Background(), s, func(f *File) error {
 		p, err := Prepare(context.Background(), s, f)
@@ -517,4 +533,32 @@ func TestPrepareImages(t *testing.T) {
 			t.Errorf("%s: summary with %d changes", tc.name, p.Info.Changes)
 		}
 	}
+
+	for _, repo := range []struct {
+		name   string
+		create func(*testing.T) *testRepo
+	}{{"SHA-1", func(t *testing.T) *testRepo { return newRepo(t) }}, {"SHA-256", newRepoSHA256}} {
+		t.Run(repo.name+" index and working images", func(t *testing.T) {
+			r := repo.create(t)
+			r.commit("base", map[string]string{"image.png": string(pngA)})
+			r.write("image.png", string(pngB))
+			r.git("add", "image.png")
+			final := pngHeader(5, 2)
+			r.write("image.png", string(final))
+			for _, c := range []struct {
+				args     []string
+				old, new []byte
+			}{{nil, pngB, final}, {[]string{"HEAD"}, pngA, final}, {[]string{"--cached"}, pngA, pngB}} {
+				got := prepareAll(t, r.scope(c.args...))
+				if len(got) != 1 || got[0].Info.Kind != "image" || got[0].Image == nil {
+					t.Fatalf("%v: got %+v", c.args, got)
+				}
+				want := ImageRecord{OldName: "image.png", NewName: "image.png", Old: c.old, New: c.new}
+				if !reflect.DeepEqual(*got[0].Image, want) {
+					t.Errorf("%v: preview %+v, want %+v", c.args, *got[0].Image, want)
+				}
+			}
+		})
+	}
+
 }

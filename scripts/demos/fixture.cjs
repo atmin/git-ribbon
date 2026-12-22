@@ -126,5 +126,5 @@ module.exports = function report(dir) {
     git('add', '.');
     git('commit', '-qm', before ? 'Add the HTTP client' : 'Back off before retrying failed requests');
   }
-  return git('ribbon', 'HEAD');
+  return git('ribbon', 'HEAD^!');
 };

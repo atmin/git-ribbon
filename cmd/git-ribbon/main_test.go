@@ -41,8 +41,7 @@ func TestRun(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", tmp)
 	t.Chdir(sub)
-	gitIn := func(dir string, args ...string) string {
-		t.Helper()
+	gitCommand := func(dir string, args ...string) *exec.Cmd {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		for _, kv := range os.Environ() {
@@ -51,7 +50,11 @@ func TestRun(t *testing.T) {
 			}
 		}
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
-		b, err := cmd.CombinedOutput()
+		return cmd
+	}
+	gitIn := func(dir string, args ...string) string {
+		t.Helper()
+		b, err := gitCommand(dir, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %s (%v)", args, b, err)
 		}
@@ -165,9 +168,14 @@ func TestRun(t *testing.T) {
 			args                        []string
 			left, right, old, new, kind string
 		}{
-			{nil, head, "", "second", "working", ""},
-			{[]string{"--staged"}, head, "", "second", "staged", ""},
-			{[]string{"HEAD"}, parent, head, "first", "second", ""},
+			{nil, "", "", "staged", "working", "working"},
+			{[]string{"HEAD"}, head, "", "second", "working", "working"},
+			{[]string{"HEAD^"}, parent, "", "first", "working", "working"},
+			{[]string{"--staged"}, head, "", "second", "staged", "staged"},
+			{[]string{"--cached", "main"}, base, "", "base", "staged", "staged"},
+			{[]string{"main", "--cached", "--staged"}, base, "", "base", "staged", "staged"},
+			{[]string{"HEAD^!"}, parent, head, "first", "second", ""},
+			{[]string{"HEAD^-1"}, parent, head, "first", "second", "direct"},
 			{[]string{"main...HEAD"}, base, head, "base", "second", "merge-base"},
 			{[]string{"main", "HEAD"}, base, head, "base", "second", "direct"},
 			{[]string{"HEAD..main"}, head, base, "second", "base", "direct"},
@@ -376,9 +384,10 @@ func TestRun(t *testing.T) {
 			old, new   []byte // the image bytes, nil without an image
 			size, warn bool   // add the 32 MiB warning, expect the image warning
 		}{
-			{"working", nil, map[string]entry{"pic.png": picture}, pic(3), pic(5), false, true},
+			{"working", nil, map[string]entry{"pic.png": picture}, pic(4), pic(5), false, true},
+			{"combined", []string{"HEAD"}, map[string]entry{"pic.png": picture}, pic(3), pic(5), false, true},
 			{"staged", []string{"--staged"}, map[string]entry{"pic.png": picture}, pic(3), pic(4), false, true},
-			{"commit", []string{second}, map[string]entry{
+			{"commit", []string{second + "^!"}, map[string]entry{
 				"pic.png": picture, "data.bin": data, "text.txt": {"full", "", false},
 				"renamed.png": {"summary", gitdiff.ReasonRename, false}, "exec.png": {"summary", gitdiff.ReasonMode, false},
 			}, pic(2), pic(3), true, true},
@@ -386,7 +395,7 @@ func TestRun(t *testing.T) {
 				"pic.png": picture, "data.bin": data, "text.txt": {"full", "", false},
 				"renamed.png": {"summary", gitdiff.ReasonRename, false}, "exec.png": {"summary", gitdiff.ReasonMode, false},
 			}, pic(2), pic(3), false, true},
-			{"summaries alone", []string{binary}, map[string]entry{"data.bin": data}, nil, nil, false, false},
+			{"summaries alone", []string{binary + "^!"}, map[string]entry{"data.bin": data}, nil, nil, false, false},
 		}
 		for _, c := range cases {
 			cmd := commandForTest(t)
@@ -485,6 +494,85 @@ func TestRun(t *testing.T) {
 		}
 		if refs != g("show-ref") || !reflect.DeepEqual(before, snapshot(t, mix)) {
 			t.Fatal("the reviewed repository changed, including its refs, index or files")
+		}
+	})
+
+	t.Run("unborn and conflicted index", func(t *testing.T) {
+		dir, err := os.MkdirTemp(home, "unborn-and-conflicted-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		git := func(args ...string) string { return gitIn(dir, args...) }
+		git("init", "--quiet", "--initial-branch=main")
+		git("config", "user.name", "Reviewer")
+		git("config", "user.email", "test@example.invalid")
+		put := func(text string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(dir, "f"), []byte(text+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put("base")
+		git("add", "f")
+		unborn := snapshot(t, dir)
+		for _, c := range []struct {
+			args   []string
+			status int
+			text   string
+		}{
+			{nil, 0, "No changes."},
+			{[]string{"HEAD"}, 1, "invalid revision"},
+			{[]string{"HEAD", "--cached"}, 1, "invalid revision"},
+		} {
+			code := run(ctx, c.args, commandForTest(t))
+			if code != c.status || !strings.Contains(out.String()+diagnostics.String(), c.text) {
+				t.Errorf("%v: code %d, out %q, err %q", c.args, code, out.String(), diagnostics.String())
+			}
+			emptyDir(t)
+		}
+		cmd := commandForTest(t)
+		cmd.open = func(_ context.Context, path string) error {
+			defer os.Remove(path)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			scope := decodeElement(t, data, "index")["scope"].(map[string]any)
+			if scope["kind"] != "staged" || scope["title"] != "Empty tree to index" || scope["leftEmpty"] != true {
+				t.Errorf("unborn scope %+v", scope)
+			}
+			return nil
+		}
+		if code := run(ctx, []string{"--cached"}, cmd); code != 0 || diagnostics.Len() != 0 {
+			t.Errorf("unborn staged: code %d, out %q, err %q", code, out.String(), diagnostics.String())
+		}
+		emptyDir(t)
+		if !reflect.DeepEqual(unborn, snapshot(t, dir)) {
+			t.Fatal("review changed the unborn repository")
+		}
+
+		git("commit", "--quiet", "-m", "base")
+		git("switch", "-qc", "side")
+		put("side")
+		git("commit", "-qam", "side")
+		git("switch", "-q", "main")
+		put("main")
+		git("commit", "-qam", "main")
+		cmdMerge := gitCommand(dir, "-c", "core.hooksPath="+os.DevNull, "merge", "side")
+		if out, err := cmdMerge.CombinedOutput(); err == nil || git("ls-files", "-u") == "" {
+			t.Fatalf("merge did not conflict: %s (%v)", out, err)
+		}
+		before := snapshot(t, dir)
+		for _, args := range [][]string{nil, {"--staged"}, {"--cached", "HEAD"}} {
+			code := run(ctx, args, commandForTest(t))
+			if code != 1 || out.Len() != 0 || !strings.Contains(diagnostics.String(), "unmerged path: f") {
+				t.Errorf("%v: code %d, out %q, err %q", args, code, out.String(), diagnostics.String())
+			}
+			emptyDir(t)
+		}
+		if !reflect.DeepEqual(before, snapshot(t, dir)) {
+			t.Fatal("review changed the conflicted repository")
 		}
 	})
 

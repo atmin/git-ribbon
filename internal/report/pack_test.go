@@ -135,18 +135,28 @@ func TestPack(t *testing.T) {
 
 	t.Run("explicit comparison kinds", func(t *testing.T) {
 		for _, c := range []struct {
-			form        gitdiff.Form
-			kind, title string
-		}{{gitdiff.Direct, "direct", "v1..HEAD"}, {gitdiff.Range, "merge-base", "v1...HEAD"}} {
+			form                     gitdiff.Form
+			kind, title, left, right string
+		}{
+			{gitdiff.Direct, "direct", "v1..HEAD", s.Left, s.Right},
+			{gitdiff.Range, "merge-base", "v1...HEAD", s.Left, s.Right},
+			{gitdiff.Working, "working", "Index to working tree", "", ""},
+			{gitdiff.Working, "working", "HEAD^ to working tree", s.Left, ""},
+			{gitdiff.Staged, "staged", "v1 to index", s.Left, ""},
+		} {
 			scope := s
 			scope.Form, scope.Title, scope.Subject = c.form, c.title, ""
+			scope.Left, scope.Right = c.left, c.right
 			scope.Warning = "private warning"
 			index, err := Pack(scope, sampleFiles, func(int, string) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := unpack(t, index, false).(map[string]any)["scope"]
-			want := map[string]any{"kind": c.kind, "title": c.title, "left": s.Left, "right": s.Right}
+			want := map[string]any{"kind": c.kind, "title": c.title, "left": c.left}
+			if c.right != "" {
+				want["right"] = c.right
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("scope = %v, want %v", got, want)
 			}

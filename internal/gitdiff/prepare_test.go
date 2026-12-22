@@ -137,7 +137,7 @@ func TestPrepare(t *testing.T) {
 					r.commit("file", map[string]string{"f.txt": c.Old})
 					r.write("f.txt", c.New)
 				}
-				got := prepareAll(t, r.scope())
+				got := prepareAll(t, r.scope("HEAD"))
 				if len(got) != 1 || got[0].Record == nil {
 					t.Fatalf("got %+v", got)
 				}
@@ -153,7 +153,7 @@ func TestPrepare(t *testing.T) {
 		}
 	})
 
-	t.Run("staged and unstaged edits are one net change", func(t *testing.T) {
+	t.Run("working and staged sides match Git", func(t *testing.T) {
 		r := newRepo(t)
 		base := numbered(12, "l")
 		r.commit("base", map[string]string{"f.txt": base})
@@ -168,10 +168,14 @@ func TestPrepare(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 		o, n := rebuild(t, asAny(t, got[0].Record))
-		if o != base || n != final {
+		if o != staged || n != final {
 			t.Fatalf("working tree rebuilt %q, %q", o, n)
 		}
-		// Only the index side.
+		got = prepareAll(t, r.scope("HEAD"))
+		o, n = rebuild(t, asAny(t, got[0].Record))
+		if o != base || n != final {
+			t.Fatalf("combined changes rebuilt %q, %q", o, n)
+		}
 		got = prepareAll(t, r.scope("--staged"))
 		o, n = rebuild(t, asAny(t, got[0].Record))
 		if o != base || n != staged {
@@ -179,14 +183,22 @@ func TestPrepare(t *testing.T) {
 		}
 	})
 
-	t.Run("an edit staged and undone leaves nothing", func(t *testing.T) {
+	t.Run("an edit staged and undone is reversed in the working comparison", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("base", map[string]string{"f.txt": "a\nb\n"})
 		r.write("f.txt", "a\nX\n")
 		r.git("add", "f.txt")
 		r.write("f.txt", "a\nb\n")
-		if got := prepareAll(t, r.scope()); len(got) != 0 {
+		got := prepareAll(t, r.scope())
+		if len(got) != 1 || got[0].Record == nil {
 			t.Fatalf("got %+v", got)
+		}
+		o, n := rebuild(t, asAny(t, got[0].Record))
+		if o != "a\nX\n" || n != "a\nb\n" {
+			t.Fatalf("reversed changes rebuilt %q, %q", o, n)
+		}
+		if got := prepareAll(t, r.scope("HEAD")); len(got) != 0 {
+			t.Fatalf("combined comparison got %+v", got)
 		}
 	})
 
@@ -200,7 +212,7 @@ func TestPrepare(t *testing.T) {
 		two := strings.Replace(one, "n25\n", "", 1)
 		r.commit("two", map[string]string{"f.txt": two})
 
-		got := prepareAll(t, r.scope("HEAD"))
+		got := prepareAll(t, r.scope("HEAD^!"))
 		o, n := rebuild(t, asAny(t, got[0].Record))
 		if o != one || n != two {
 			t.Fatalf("commit rebuilt %q, %q", o, n)
@@ -219,7 +231,7 @@ func TestPrepare(t *testing.T) {
 		r.git("mv", "old.txt", "new.txt")
 		next := strings.Replace(body, "line3\n", "three\n", 1)
 		r.commit("move", map[string]string{"new.txt": next})
-		got := prepareAll(t, r.scope("HEAD"))
+		got := prepareAll(t, r.scope("HEAD^!"))
 		if len(got) != 1 || got[0].Status != 'R' || got[0].Record == nil {
 			t.Fatalf("got %+v", got)
 		}
@@ -291,7 +303,7 @@ func TestPrepare(t *testing.T) {
 		r.git("mv", "move.txt", "moved.txt")
 
 		git, log := recorder(t)
-		s := r.scope()
+		s := r.scope("HEAD")
 		s.Runner.Git = git
 		s.Runner.Env = []string{"RIBBON_LOG=" + log}
 		bigID := r.git("rev-parse", "HEAD:big.txt")

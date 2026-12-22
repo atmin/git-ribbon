@@ -17,12 +17,16 @@ import (
 	"github.com/atmin/git-ribbon/internal/report"
 )
 
-const usage = `usage: git ribbon [--staged | <commit> | <left> <right> | [<left>]..[<right>] | [<left>]...[<right>]]
+const usage = `usage: git ribbon [<revision> | <left> <right> | [<left>]..[<right>] | [<left>]...[<right>]]
+       git ribbon --cached [<revision>]
        git ribbon --history [<tip>]
 
-  git ribbon                   Compare HEAD with tracked working files.
-  git ribbon --staged          Compare HEAD with the index.
-  git ribbon <commit>          Compare the first parent with the commit.
+  git ribbon                   Compare the index with tracked working files.
+  git ribbon <revision>        Compare a revision with tracked working files.
+  git ribbon --cached [<rev>]  Compare a revision or HEAD with the index.
+  git ribbon --staged [<rev>]  Use the same comparison as --cached.
+  git ribbon HEAD^ HEAD        Compare HEAD with its first parent.
+  git ribbon <commit>^!        Review a single-parent commit.
   git ribbon <left> <right>    Compare two commits directly.
   git ribbon <left>..<right>   Compare two commits directly.
   git ribbon <left>...<right>  Compare the merge base with the right tip.

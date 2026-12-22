@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -17,9 +18,9 @@ import (
 type Form int
 
 const (
-	// Working compares HEAD with the tracked files in the working tree.
+	// Working compares the index or a revision with tracked working files.
 	Working Form = iota
-	// Staged compares HEAD with the index.
+	// Staged compares a revision or the empty tree with the index.
 	Staged
 	// Commit compares a commit with its first parent.
 	Commit
@@ -39,7 +40,8 @@ type Scope struct {
 	Runner Runner
 	// TempDir holds the private index copy. An empty value uses os.TempDir.
 	TempDir string
-	// Left is a commit ID, or the empty tree when LeftEmpty is set.
+	// Left is a commit ID, or the empty tree when LeftEmpty is set. It is
+	// empty when comparing the index with the working tree.
 	Left      string
 	LeftEmpty bool
 	// Right is a commit ID. It is empty for Working and Staged, which compare
@@ -55,12 +57,17 @@ type Scope struct {
 	Subject string
 	// Warning is a diagnostic to print even if the comparison has no files.
 	Warning string
+	// objectIDLength is the storage format width, including on unborn branches.
+	objectIDLength int
 }
 
 // DiffArgs returns the sides to append to a `git diff` call, before `--`.
 func (s Scope) DiffArgs() []string {
 	switch s.Form {
 	case Working:
+		if s.Left == "" {
+			return nil
+		}
 		return []string{s.Left}
 	case Staged:
 		return []string{"--cached", s.Left}
@@ -81,45 +88,145 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 		return Scope{}, err
 	}
 	s.Form = form
+	if form == Direct {
+		return s.compareTips(ctx, left, right, left+".."+right)
+	}
+	s.Cached = form == Staged
+	return s.resolveLocal(ctx, left)
+}
 
-	switch form {
-	case Working, Staged:
-		s.Cached = form == Staged
-		s.Title = "HEAD to working tree"
-		if s.Cached {
-			s.Title = "HEAD to index"
+func (s Scope) resolveLocal(ctx context.Context, rev string) (Scope, error) {
+	if rev == "" {
+		if !s.Cached {
+			s.Title = "Index to working tree"
+			return s, nil
 		}
 		head, unborn, err := s.head(ctx)
 		if err != nil {
 			return Scope{}, err
 		}
 		if unborn {
-			s.Unborn = true
+			s.Title, s.Unborn = "Empty tree to index", true
 			if err := s.setEmptyLeft(ctx); err != nil {
 				return Scope{}, err
 			}
 			return s, nil
 		}
-		s.Left = head
-	case Commit:
-		id, err := s.commitID(ctx, left)
-		if err != nil {
-			// Revision expressions such as HEAD^{/fix...bug} can contain dots.
-			// Only split the argument after failing to resolve it as a commit.
-			if errors.Is(err, ErrRevision) && strings.Contains(left, "..") {
-				return s.resolveRange(ctx, left)
-			}
-			return Scope{}, err
-		}
-		s.Right = id
-		s.Title = "Commit " + id[:7]
-		if err := s.readCommit(ctx); err != nil {
-			return Scope{}, err
-		}
-	case Direct:
-		return s.compareTips(ctx, left, right, left+".."+right)
+		return s.localSides("HEAD", head), nil
 	}
-	return s, nil
+
+	id, err := s.commitID(ctx, rev)
+	if err == nil {
+		return s.localSides(rev, id), nil
+	}
+	if !errors.Is(err, ErrRevision) {
+		return Scope{}, err
+	}
+
+	// Resolve a whole revision before interpreting suffixes or dots. Commit
+	// message searches can contain the same characters.
+	if base, ok := strings.CutSuffix(rev, "^!"); ok {
+		if id, err = s.commitID(ctx, base); err == nil {
+			return s.resolveCommitSet(ctx, rev, id)
+		}
+	}
+	if base, n, ok := parentRange(rev); ok {
+		if id, err = s.commitID(ctx, base); err == nil {
+			if s.Cached {
+				return Scope{}, fmt.Errorf("%w: staging accepts only one revision, got %q", ErrUsage, rev)
+			}
+			if n == 0 {
+				return Scope{}, fmt.Errorf("%w %q: a parent number must be positive", ErrRevision, rev)
+			}
+			parent, err := s.commitID(ctx, id+"^"+strconv.Itoa(n))
+			if err != nil {
+				return Scope{}, fmt.Errorf("select parent %d of %q: %w", n, base, err)
+			}
+			s.Form, s.Left, s.Right, s.Title = Direct, parent, id, rev
+			return s, nil
+		}
+	}
+	if err != nil && !errors.Is(err, ErrRevision) {
+		return Scope{}, err
+	}
+	if strings.Contains(rev, "..") {
+		if s.Cached {
+			return Scope{}, fmt.Errorf("%w: staging accepts only one revision, got %q", ErrUsage, rev)
+		}
+		return s.resolveRange(ctx, rev)
+	}
+	return Scope{}, revisionSetError(rev, err)
+}
+
+func (s Scope) localSides(rev, id string) Scope {
+	s.Left = id
+	s.Title = rev + " to working tree"
+	if s.Cached {
+		s.Title = rev + " to index"
+	}
+	return s
+}
+
+func (s Scope) resolveCommitSet(ctx context.Context, rev, id string) (Scope, error) {
+	// Git excludes parents beyond a shallow boundary from this revision set.
+	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--revs-only", "--no-flags", "--end-of-options", id+"^!")
+	if err != nil {
+		return Scope{}, err
+	}
+	revisions := strings.Fields(string(out))
+	if len(revisions) == 0 || revisions[0] != id {
+		return Scope{}, fmt.Errorf("%w: unexpected revisions for %q", ErrRevision, rev)
+	}
+	switch len(revisions) {
+	case 1:
+		return s.localSides(rev, id), nil
+	case 2:
+		if s.Cached {
+			return Scope{}, fmt.Errorf("%w: staging accepts only one revision, got %q", ErrUsage, rev)
+		}
+		parent, excluded := strings.CutPrefix(revisions[1], "^")
+		if !excluded || !validID(parent) || len(parent) != s.objectIDLength {
+			return Scope{}, fmt.Errorf("%w: unexpected parent for %q", ErrRevision, rev)
+		}
+		commit, err := readCommitObject(ctx, s.Runner, id)
+		if err != nil {
+			return Scope{}, err
+		}
+		commit.parents = []string{parent}
+		s.Form, s.Right, s.Title = Commit, id, "Commit "+id[:7]
+		if err := s.setCommitParent(ctx, commit); err != nil {
+			return Scope{}, err
+		}
+		return s, nil
+	default:
+		return Scope{}, fmt.Errorf("%w: combined merge output for %q", ErrUsage, rev)
+	}
+}
+
+func parentRange(rev string) (base string, n int, ok bool) {
+	i := strings.LastIndex(rev, "^-")
+	if i < 0 {
+		return "", 0, false
+	}
+	suffix := rev[i+2:]
+	if suffix == "" {
+		return rev[:i], 1, true
+	}
+	// Git uses strtol and accepts leading spaces and an optional plus sign.
+	suffix = strings.TrimPrefix(strings.TrimLeft(suffix, " "), "+")
+	if strings.Trim(suffix, "0123456789") != "" {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(suffix)
+	return rev[:i], n, err == nil
+}
+
+func revisionSetError(rev string, err error) error {
+	_, _, parents := parentRange(rev)
+	if errors.Is(err, ErrRevision) && (parents || strings.HasSuffix(rev, "^@") || strings.HasSuffix(rev, "^!")) {
+		return fmt.Errorf("%w: revision set %q", ErrUsage, rev)
+	}
+	return err
 }
 
 func openRepository(ctx context.Context, r Runner) (Scope, error) {
@@ -135,36 +242,58 @@ func openRepository(ctx context.Context, r Runner) (Scope, error) {
 		return Scope{}, err
 	}
 	root := strings.TrimSuffix(string(out), "\n")
-	return Scope{Root: root, Runner: Runner{Git: r.Git, Dir: root}}, nil
+	runner := Runner{Git: r.Git, Dir: root}
+	format, err := runner.Output(ctx, nil, "rev-parse", "--show-object-format")
+	if err != nil {
+		return Scope{}, err
+	}
+	var width int
+	switch strings.TrimSpace(string(format)) {
+	case "sha1":
+		width = 40
+	case "sha256":
+		width = 64
+	default:
+		return Scope{}, fmt.Errorf("%w: unknown Git object format %q", ErrRepository, format)
+	}
+	return Scope{Root: root, Runner: runner, objectIDLength: width}, nil
 }
 
 // parseArgs checks argument boundaries before attempting to resolve revisions.
 func parseArgs(args []string) (form Form, left, right string, err error) {
-	switch len(args) {
-	case 0:
-		return Working, "", "", nil
-	case 1:
-		if args[0] == "--staged" {
-			return Staged, "", "", nil
-		}
-	case 2:
-	default:
-		return 0, "", "", fmt.Errorf("%w: expected at most two arguments, got %d", ErrUsage, len(args))
-	}
+	var revisions []string
 	for _, a := range args {
+		if a == "--cached" || a == "--staged" {
+			form = Staged
+			continue
+		}
 		if err := checkRevisionArg(a); err != nil {
 			return 0, "", "", err
 		}
+		revisions = append(revisions, a)
 	}
-	if len(args) == 2 {
-		return Direct, args[0], args[1], nil
+	switch len(revisions) {
+	case 0:
+		return form, "", "", nil
+	case 1:
+		return form, revisions[0], "", nil
+	case 2:
+		if form != Staged {
+			return Direct, revisions[0], revisions[1], nil
+		}
 	}
-	return Commit, args[0], "", nil
+	if form == Staged {
+		return 0, "", "", fmt.Errorf("%w: staging accepts only one revision", ErrUsage)
+	}
+	return 0, "", "", fmt.Errorf("%w: expected at most two revisions, got %d", ErrUsage, len(revisions))
 }
 
 func checkRevisionArg(a string) error {
 	if strings.IndexFunc(a, unicode.IsControl) >= 0 {
 		return fmt.Errorf("%w: control characters in %q", ErrUsage, a)
+	}
+	if strings.HasPrefix(a, "^") {
+		return fmt.Errorf("%w: revision set %q", ErrUsage, a)
 	}
 	if a == "" || a == ".." || strings.HasPrefix(a, "-") {
 		return fmt.Errorf("%w: %q", ErrUsage, a)
@@ -201,10 +330,10 @@ func (s Scope) resolveRange(ctx context.Context, arg string) (Scope, error) {
 func (s Scope) compareTips(ctx context.Context, left, right, title string) (Scope, error) {
 	var err error
 	if s.Left, err = s.commitID(ctx, left); err != nil {
-		return Scope{}, err
+		return Scope{}, revisionSetError(left, err)
 	}
 	if s.Right, err = s.commitID(ctx, right); err != nil {
-		return Scope{}, err
+		return Scope{}, revisionSetError(right, err)
 	}
 	s.Title = title
 	if s.Form == Range {
@@ -293,6 +422,10 @@ func (s *Scope) readCommit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return s.setCommitParent(ctx, commit)
+}
+
+func (s *Scope) setCommitParent(ctx context.Context, commit commitObject) error {
 	s.Subject = strings.ToValidUTF8(commit.subject, "�")
 	if len(commit.parents) == 0 {
 		return s.setEmptyLeft(ctx)

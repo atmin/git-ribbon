@@ -94,6 +94,10 @@ func Pack(scope gitdiff.Scope, files Files, emit func(ordinal int, data string) 
 		LeftEmpty: scope.LeftEmpty, Unborn: scope.Unborn,
 	}}
 	switch scope.Form {
+	case gitdiff.Working:
+		index.Scope.Kind = "working"
+	case gitdiff.Staged:
+		index.Scope.Kind = "staged"
 	case gitdiff.Direct:
 		index.Scope.Kind = "direct"
 	case gitdiff.Range:

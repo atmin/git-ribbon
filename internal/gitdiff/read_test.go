@@ -278,9 +278,20 @@ func TestRead(t *testing.T) {
 		if _, _, err := r.gitRaw(r.Dir, nil, "merge", "side"); err == nil {
 			t.Fatal("merge should conflict")
 		}
-		err := Read(context.Background(), r.scope("--staged"), func(*File) error { return nil })
-		if !errors.Is(err, ErrUnmerged) {
-			t.Fatalf("got %v", err)
+		for _, args := range [][]string{nil, {"--staged"}, {"--cached", "HEAD"}} {
+			err := Read(context.Background(), r.scope(args...), func(*File) error {
+				t.Errorf("%v: visited a file despite the conflict", args)
+				return nil
+			})
+			if !errors.Is(err, ErrUnmerged) || !strings.Contains(err.Error(), "f") {
+				t.Errorf("%v: got %v", args, err)
+			}
+		}
+		// With an explicit left commit, Git returns a regular patch against
+		// the working file even though the index has unmerged stages.
+		files := readAll(t, r.scope("HEAD"))
+		if len(files) != 1 || files[0].Status != 'M' || !strings.Contains(files[0].sections[0].body, "+<<<<<<<") {
+			t.Fatalf("explicit HEAD comparison: %+v", files)
 		}
 	})
 
@@ -411,18 +422,26 @@ func testReadStream(t *testing.T) {
 	if err := run(""); err != nil {
 		t.Fatalf("empty stream: %v", err)
 	}
+	oid := strings.Repeat("a", 40)
+	combined := "::100644 100755 100644 " + oid + " " + oid + " " + strings.Repeat("0", 40) + " MM"
+	if err := run(combined + "\x00f\x00"); !errors.Is(err, ErrUnmerged) {
+		t.Errorf("combined unmerged: %v", err)
+	}
 	bad := map[string]string{
-		"raw record cut":        raw("M", "f")[:30],
-		"raw path cut":          raw("M", "f")[:len(raw("M", "f"))-1],
-		"missing section":       raw("M", "f") + "\x00",
-		"header cut":            raw("M", "f") + "\x00diff --git a/f b/f\nindex",
-		"body cut":              raw("M", "f") + "\x00" + hdr + "@@ -1 +1 @@\n-a\n+b",
-		"wrong path":            raw("M", "f") + "\x00diff --git a/g b/g\n--- a/g\n+++ b/g\n",
-		"wrong id":              raw("M", "f") + "\x00diff --git a/f b/f\nindex " + strings.Repeat("b", 40) + ".." + strings.Repeat("a", 40) + " 100644\n--- a/f\n+++ b/f\n",
-		"extra section":         raw("M", "f") + "\x00" + hdr + "diff --git a/f b/f\n--- a/f\n+++ b/f\n",
-		"unquoted odd path":     raw("M", "t\tb") + "\x00diff --git a/t\tb b/t\tb\n--- a/t\tb\n+++ b/t\tb\n",
-		"type change one patch": raw("T", "f") + "\x00" + hdr,
-		"unknown status":        raw("X", "f") + "\x00" + hdr,
+		"raw record cut":          raw("M", "f")[:30],
+		"raw path cut":            raw("M", "f")[:len(raw("M", "f"))-1],
+		"missing section":         raw("M", "f") + "\x00",
+		"header cut":              raw("M", "f") + "\x00diff --git a/f b/f\nindex",
+		"body cut":                raw("M", "f") + "\x00" + hdr + "@@ -1 +1 @@\n-a\n+b",
+		"wrong path":              raw("M", "f") + "\x00diff --git a/g b/g\n--- a/g\n+++ b/g\n",
+		"wrong id":                raw("M", "f") + "\x00diff --git a/f b/f\nindex " + strings.Repeat("b", 40) + ".." + strings.Repeat("a", 40) + " 100644\n--- a/f\n+++ b/f\n",
+		"extra section":           raw("M", "f") + "\x00" + hdr + "diff --git a/f b/f\n--- a/f\n+++ b/f\n",
+		"unquoted odd path":       raw("M", "t\tb") + "\x00diff --git a/t\tb b/t\tb\n--- a/t\tb\n+++ b/t\tb\n",
+		"type change one patch":   raw("T", "f") + "\x00" + hdr,
+		"malformed combined mode": strings.Replace(combined, "100755", "999999", 1) + "\x00f\x00",
+		"malformed combined ID":   strings.Replace(combined, oid, "x", 1) + "\x00f\x00",
+		"truncated combined path": combined + "\x00f",
+		"unknown status":          raw("X", "f") + "\x00" + hdr,
 	}
 	for name, in := range bad {
 		if err := run(in); err == nil {
@@ -431,8 +450,18 @@ func testReadStream(t *testing.T) {
 			t.Errorf("%s: unclassified error %v", name, err)
 		}
 	}
-	if err := run(raw("U", "f") + "\x00* Unmerged path f\n"); !errors.Is(err, ErrUnmerged) {
+	unmerged := raw("U", "f") + "\x00* Unmerged path f\n"
+	if err := run(unmerged); !errors.Is(err, ErrUnmerged) {
 		t.Errorf("unmerged: %v", err)
+	}
+	for name, input := range map[string]string{
+		"invalid mode":      strings.Replace(unmerged, "100644", "999999", 1),
+		"invalid object ID": strings.Replace(unmerged, oid, "x", 1),
+		"mixed ID widths":   strings.Replace(unmerged, oid, strings.Repeat("b", 64), 1),
+	} {
+		if err := run(input); !errors.Is(err, ErrMismatch) {
+			t.Errorf("unmerged %s: %v, want %v", name, err, ErrMismatch)
+		}
 	}
 }
 

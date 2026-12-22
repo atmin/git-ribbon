@@ -185,6 +185,10 @@ function mountReportControls(reader, index, review) {
     const detail = element("span", "subject", prefix + scope.left.slice(0, 7) + " to " + hash);
     detail.setAttribute("title", prefix + scope.left + " to " + scope.right);
     title.append(detail);
+  } else if ((scope.kind === "working" || scope.kind === "staged") && scope.left && !scope.leftEmpty) {
+    const detail = element("span", "subject", scope.left.slice(0, 7));
+    detail.setAttribute("title", scope.left);
+    title.append(detail);
   } else if (scope.subject) {
     title.append(element("span", "subject", scope.subject));
   }

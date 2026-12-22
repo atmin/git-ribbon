@@ -119,6 +119,10 @@ test("scope and paths distinguish working, staged, root, unborn and merge-base c
     [{ title: "HEAD to working tree", left }, "HEAD to working tree", "HEAD " + base + "."],
     [{ title: "HEAD to index", left }, "HEAD to index", "HEAD " + base + "."],
     [{ title: "HEAD to index", left, leftEmpty: true, unborn: true }, "HEAD to index", "Empty tree " + base + " (unborn HEAD)."],
+    [{ kind: "working", title: "Index to working tree", left: "" }, "Index to working tree", "From the index to the working tree."],
+    [{ kind: "working", title: "HEAD to working tree", left }, '`"HEAD to working tree"`', "From " + base + " to the working tree."],
+    [{ kind: "staged", title: "v1 to index", left }, '`"v1 to index"`', "From " + base + " to the index."],
+    [{ kind: "staged", title: "Empty tree to index", left, leftEmpty: true, unborn: true }, "Empty tree to index", "From empty tree " + base + " to the index."],
     [{ ...commit, leftEmpty: true }, "bbbbbbb", "From empty tree " + base + " to " + tip + "."],
     [{ kind: "merge-base", title: "main...HEAD", left, right }, "`main...HEAD`", "From merge base " + base + " to " + tip + "."],
     [{ kind: "direct", title: "main..HEAD", left, right }, "`main..HEAD`", "From " + base + " to " + tip + "."],
@@ -148,6 +152,20 @@ test("the header shows both sides and identifies the merge base", async (t) => {
     assert.equal(get("scope").textContent, title);
     assert.equal(details?.textContent, prefix + "aaaaaaa to bbbbbbb");
     assert.equal(details?.getAttribute("title"), prefix + left + " to " + right);
+  }
+});
+
+test("the header identifies the index, empty tree and named working comparison", async (t) => {
+  for (const [scope, id] of [
+    [{ kind: "working", title: "Index to working tree", left: "" }, undefined],
+    [{ kind: "working", title: "HEAD to working tree", left }, left],
+    [{ kind: "staged", title: "v1 to index", left }, left],
+    [{ kind: "staged", title: "Empty tree to index", left, leftEmpty: true }, undefined],
+  ]) {
+    const { get } = await setup(t, undefined, plain, "before\n", scope);
+    assert.equal(get("scope").textContent, scope.title);
+    assert.equal(get("subject")?.textContent, id?.slice(0, 7));
+    assert.equal(get("subject")?.getAttribute("title"), id);
   }
 });
 

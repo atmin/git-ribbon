@@ -134,9 +134,15 @@ function reviewName(text) {
 export function formatReview({ scope, files }, comments) {
   const { kind, title, left, right, leftEmpty, unborn } = scope;
   const commit = !kind && right && title === "Commit " + right.slice(0, 7);
-  const name = commit ? right.slice(0, 7) : right ? reviewName(title) : title;
+  const local = kind === "working" || kind === "staged";
+  const named = local && left && !leftEmpty;
+  const name = commit ? right.slice(0, 7) : right || named ? reviewName(title) : title;
   const sections = ["# Review of " + name];
-  if (right) {
+  if (local) {
+    const from = !left ? "the index" : (leftEmpty ? "empty tree " : "") + reviewName(left);
+    const to = kind === "staged" ? "the index" : "the working tree";
+    sections.push("From " + from + " to " + to + ".");
+  } else if (right) {
     const base = leftEmpty ? "empty tree " : kind === "merge-base" ? "merge base " : "";
     sections.push("From " + base + reviewName(left) + " to " + reviewName(right) + ".");
   } else {
