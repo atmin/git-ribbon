@@ -512,7 +512,8 @@ func (h *History) validCountBatch(ids []string) bool {
 }
 
 func lineCounts(ctx context.Context, scope Scope) (int64, int64, bool, error) {
-	args := append(slices.Clone(diffArgs), "--numstat")
+	args := append(slices.Clone(diffArgs), historyDiffOptions...)
+	args = append(args, "--numstat")
 	args = append(append(args, scope.DiffArgs()...), "--")
 	cmd := scope.Runner.Command(ctx, args...)
 	stderr := &limitedBuffer{max: maxStderr}

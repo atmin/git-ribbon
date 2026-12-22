@@ -3,6 +3,7 @@ package gitdiff
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,9 +32,11 @@ var (
 // diffArgs holds the shared settings for patches and line totals.
 var diffArgs = []string{
 	"--no-pager", "-c", "core.quotePath=true", "-c", "diff.autoRefreshIndex=true", "diff", "-z",
-	"--find-renames", "--no-ext-diff", "--no-textconv", "--diff-algorithm=myers",
-	"--default-prefix", "--no-color", "--submodule=short", "-O/dev/null",
+	"--no-ext-diff", "--no-textconv", "--default-prefix", "--no-color", "--submodule=short",
 }
+
+// Keep history comparisons and totals on fixed settings.
+var historyDiffOptions = []string{"--find-renames", "--diff-algorithm=myers", "-O/dev/null"}
 
 // The patch carries the real names, modes and full object IDs.
 var readArgs = append(slices.Clone(diffArgs), "--raw", "-p", "--full-index", "--no-abbrev", "-U3",
@@ -110,10 +113,17 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 		defer cleanup()
 	}
 	args := slices.Clone(readArgs)
+	if s.Form == HistoryRange {
+		args = append(args, historyDiffOptions...)
+	}
 	if relative != "" {
 		args = append(args, relative)
 	}
+	args = append(args, s.filters...)
 	args = append(append(append(args, s.DiffArgs()...), "--"), s.paths...)
+	if locale := regexFilterLocale(s.filters); locale != nil {
+		runner.Env = append(slices.Clone(runner.Env), locale...)
+	}
 	cmd := runner.Command(ctx, args...)
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd.Stderr = stderr
@@ -140,6 +150,24 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 		return parent
 	}
 	return werr
+}
+
+// regexFilterLocale preserves the caller's regex locale while keeping Git's
+// diagnostics in English. Other Git calls continue to use LC_ALL=C.
+func regexFilterLocale(filters []string) []string {
+	pickaxeRegex := slices.Contains(filters, "--pickaxe-regex")
+	for _, f := range filters {
+		if strings.HasPrefix(f, "-G") || (pickaxeRegex && strings.HasPrefix(f, "-S")) {
+			all := os.Getenv("LC_ALL")
+			lang := cmp.Or(os.Getenv("LANG"), "C")
+			return []string{
+				"LC_ALL=", "LANG=C", "LANGUAGE=C", "LC_MESSAGES=C",
+				"LC_CTYPE=" + cmp.Or(all, os.Getenv("LC_CTYPE"), lang),
+				"LC_COLLATE=" + cmp.Or(all, os.Getenv("LC_COLLATE"), lang),
+			}
+		}
+	}
+	return nil
 }
 
 // readRelative pins the format used by Git before interpreting its paths.

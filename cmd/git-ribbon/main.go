@@ -46,6 +46,9 @@ Direct, working tree and index comparisons also accept tree objects.
 Paths are relative to the caller's directory. Use -- to separate revisions
 from paths and to select filenames beginning with a dash.
 
+Filter changes with --diff-filter, -S or -G, --pickaxe-all and --pickaxe-regex.
+Control rename detection with -M, --find-renames and --no-renames.
+
 The private HTML file can include secrets from unchanged lines.
 `
 

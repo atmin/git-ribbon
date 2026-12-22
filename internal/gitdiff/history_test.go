@@ -343,6 +343,8 @@ func TestHistoryCounts(t *testing.T) {
 	c := r.commit("rename", nil)
 	d := r.commit("binary", map[string]string{"binary": "\x00new"})
 	e := r.commit("empty", nil)
+	r.git("config", "diff.renames", "false")
+	r.git("config", "diff.algorithm", "histogram")
 	history, err := OpenHistory(ctx, r.runner(), "")
 	if err != nil {
 		t.Fatal(err)

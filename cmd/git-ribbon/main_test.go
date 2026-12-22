@@ -182,6 +182,9 @@ func TestRun(t *testing.T) {
 			flags                       []string
 		}{
 			{nil, "", "", "staged", "working", "working", nil},
+			{[]string{"-G", "working", "--", "../f"}, "", "", "staged", "working", "working", nil},
+			{[]string{"HEAD", "--diff-filter", "M", "../f"}, head, "", "second", "working", "working", nil},
+			{[]string{"--cached", "-Sstaged", "HEAD", "--", "../f"}, head, "", "second", "staged", "staged", nil},
 			{[]string{"HEAD"}, head, "", "second", "working", "working", nil},
 			{[]string{"HEAD^"}, parent, "", "first", "working", "working", nil},
 			{[]string{"--staged"}, head, "", "second", "staged", "staged", nil},
@@ -236,6 +239,34 @@ func TestRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			emptyDir(t)
+		}
+	})
+
+	t.Run("filter values are literal and empty or invalid filters leave no report", func(t *testing.T) {
+		for _, c := range []struct {
+			args   []string
+			status int
+			text   string
+		}{
+			{[]string{"-S", "--output=pwned"}, 0, "No changes."},
+			{[]string{"-G", "--no-index", "--", "../f"}, 0, "No changes."},
+			{[]string{"-G["}, 1, "invalid regex"},
+			{[]string{"--diff-filter", "Z"}, 1, "unknown change class"},
+			{[]string{"--find-renames=wrong"}, 1, "invalid argument to find-renames"},
+			{[]string{"-S", "--", "../f"}, 2, "requires a value"},
+			{[]string{"-S", ""}, 2, "non-empty argument"},
+			{[]string{"-Sworking", "-Gworking"}, 1, "cannot be used together"},
+			{[]string{"../f", "-Sworking"}, 2, "must come before paths"},
+			{[]string{"-Sworking", "--output=pwned"}, 2, "unsupported request"},
+		} {
+			code := run(ctx, c.args, commandForTest(t))
+			if code != c.status || !strings.Contains(out.String()+diagnostics.String(), c.text) {
+				t.Errorf("%v: code %d, out %q, err %q", c.args, code, out.String(), diagnostics.String())
+			}
+			emptyDir(t)
+		}
+		if _, err := os.Stat(filepath.Join(root, "pwned")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("an option-like filter value reached Git as an option: %v", err)
 		}
 	})
 

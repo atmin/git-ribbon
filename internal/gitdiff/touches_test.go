@@ -53,6 +53,8 @@ func TestHistoryTouches(t *testing.T) {
 	for i := range 101 {
 		tip = historyCommit(t, r, tree, tip, fmt.Sprintf("empty %d", i))
 	}
+	r.git("config", "diff.renames", "false")
+	r.git("config", "diff.algorithm", "histogram")
 	h, err := OpenHistory(ctx, r.runner(), tip)
 	if err != nil {
 		t.Fatal(err)

@@ -43,6 +43,7 @@ type Scope struct {
 	invocationDir    string
 	invocationPrefix string
 	paths            []string
+	filters          []string
 	// TempDir holds the private index copy. An empty value uses os.TempDir.
 	TempDir string
 	// Left is a commit or tree ID. It is empty when comparing the index
@@ -110,7 +111,8 @@ func (s Scope) resolveRequest(ctx context.Context, req comparisonRequest) (Scope
 	if err != nil {
 		return Scope{}, err
 	}
-	s.Form, s.Cached, s.paths = req.form, req.form == Staged, req.paths
+	s.Form, s.Cached = req.form, req.form == Staged
+	s.paths, s.filters = req.paths, req.filters
 	if req.mergeBase {
 		return s.resolveExplicitMergeBase(ctx, req.left, req.right)
 	}

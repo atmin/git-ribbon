@@ -29,6 +29,7 @@ type comparisonRequest struct {
 	positionals   []string
 	pathSeparator bool
 	paths         []string
+	filters       []string
 	lastOption    string
 	optionAt      int
 }
@@ -43,12 +44,30 @@ func parseArgs(args []string) (comparisonRequest, error) {
 		req.paths = slices.Clone(args[i+1:])
 		options = args[:i]
 	}
-	for _, a := range options {
-		switch a {
-		case "--cached", "--staged":
+	for i := 0; i < len(options); i++ {
+		a := options[i]
+		option := a
+		switch {
+		case a == "--cached" || a == "--staged":
 			req.form = Staged
-		case "--merge-base":
+		case a == "--merge-base":
 			req.mergeBase = true
+		case a == "-S" || a == "-G" || a == "--diff-filter":
+			if i+1 == len(options) {
+				return comparisonRequest{}, fmt.Errorf("%w: %q requires a value", ErrUsage, a)
+			}
+			value := options[i+1]
+			i++
+			if a == "--diff-filter" {
+				a += "="
+			} else if value == "" {
+				return comparisonRequest{}, fmt.Errorf("%w: %q requires a non-empty argument", ErrUsage, a)
+			}
+			// Bind values to their options so Git never sees an option-like
+			// value as a distinct token, even in its early no-index check.
+			req.filters = append(req.filters, a+value)
+		case isFileFilter(a):
+			req.filters = append(req.filters, a)
 		default:
 			if a == "" || strings.HasPrefix(a, "-") {
 				return comparisonRequest{}, fmt.Errorf("%w: %q", ErrUsage, a)
@@ -56,9 +75,20 @@ func parseArgs(args []string) (comparisonRequest, error) {
 			req.positionals = append(req.positionals, a)
 			continue
 		}
-		req.lastOption, req.optionAt = a, len(req.positionals)
+		req.lastOption, req.optionAt = option, len(req.positionals)
 	}
 	return req, nil
+}
+
+// isFileFilter recognizes complete flags and their attached-value forms.
+// Git validates filter letters, regular expressions and similarity values.
+func isFileFilter(arg string) bool {
+	switch arg {
+	case "--pickaxe-all", "--pickaxe-regex", "--find-renames", "--no-renames":
+		return true
+	}
+	return strings.HasPrefix(arg, "--diff-filter=") || strings.HasPrefix(arg, "--find-renames=") ||
+		strings.HasPrefix(arg, "-S") || strings.HasPrefix(arg, "-G") || strings.HasPrefix(arg, "-M")
 }
 
 func (req comparisonRequest) resolvePaths(ctx context.Context, runner Runner) (comparisonRequest, error) {

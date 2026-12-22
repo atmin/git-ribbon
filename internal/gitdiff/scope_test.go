@@ -747,6 +747,34 @@ func TestResolve(t *testing.T) {
 		}
 	})
 
+	t.Run("file filters reserve their argument boundaries", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"f": "base\n"})
+		for _, c := range []struct {
+			args, filters, paths []string
+		}{
+			{[]string{"HEAD", "-G", "-pattern", "f"}, []string{"-G-pattern"}, []string{"f"}},
+			{[]string{"--diff-filter", "M", "-S", "--output=pwned", "--pickaxe-all", "HEAD", "--", "-G"}, []string{"--diff-filter=M", "-S--output=pwned", "--pickaxe-all"}, []string{"-G"}},
+			{[]string{"-Sneedle", "--pickaxe-regex", "-M75%", "--no-renames", "--find-renames=25%", "--", "f"},
+				[]string{"-Sneedle", "--pickaxe-regex", "-M75%", "--no-renames", "--find-renames=25%"}, []string{"f"}},
+			{[]string{"--diff-filter", "", "-S--", "--", "f"}, []string{"--diff-filter=", "-S--"}, []string{"f"}},
+			{[]string{"-M", "HEAD", "--"}, []string{"-M"}, nil},
+		} {
+			scope, err := Resolve(ctx, r.runner(), c.args)
+			if err != nil || !slices.Equal(scope.filters, c.filters) || !slices.Equal(scope.paths, c.paths) {
+				t.Errorf("%q: filters %q, paths %q, err %v", c.args, scope.filters, scope.paths, err)
+			}
+		}
+		for _, args := range [][]string{
+			{"-S"}, {"-G", ""}, {"-S", "--", "f"}, {"--diff-filter", "--", "f"}, {"HEAD", "f", "-Sneedle"},
+			{"f", "--no-renames"}, {"--no-index"}, {"--ignore-blank-lines"}, {"-Ipattern"}, {"--output=pwned"},
+		} {
+			if _, err := Resolve(ctx, r.runner(), args); !errors.Is(err, ErrUsage) {
+				t.Errorf("%q: got %v, want ErrUsage", args, err)
+			}
+		}
+	})
+
 	t.Run("outside a repository", func(t *testing.T) {
 		isolateGit(t)
 		dir, err := filepath.EvalSymlinks(t.TempDir())

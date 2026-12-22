@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,22 @@ func (r *testRepo) cacheinfo(mode, path, content string) {
 		r.t.Fatalf("hash-object: %v\n%s", err, errOut)
 	}
 	r.git("update-index", "--add", "--cacheinfo", mode, strings.TrimSpace(string(out)), path)
+}
+
+func nameStatus(files []gotFile) string {
+	var got strings.Builder
+	for _, f := range files {
+		got.WriteByte(f.Status)
+		if f.Status == 'R' || f.Status == 'C' {
+			fmt.Fprintf(&got, "%03d", f.Score)
+			got.WriteByte(0)
+			got.Write(f.OldPath)
+		}
+		got.WriteByte(0)
+		got.Write(f.NewPath)
+		got.WriteByte(0)
+	}
+	return got.String()
 }
 
 func TestRead(t *testing.T) {
@@ -278,23 +296,147 @@ func TestRead(t *testing.T) {
 				t.Fatalf("%v: %v", args, err)
 			}
 			files := readAll(t, scope)
-			var got strings.Builder
-			for _, f := range files {
-				got.WriteByte(f.Status)
-				if f.Status == 'R' || f.Status == 'C' {
-					got.WriteString(strconv.Itoa(f.Score))
-					got.WriteByte(0)
-					got.Write(f.OldPath)
-				}
-				got.WriteByte(0)
-				got.Write(f.NewPath)
-				got.WriteByte(0)
-			}
 			gitArgs := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", "-z"}, args...)
 			want := r.gitIn(sub, gitArgs...)
-			if got.String() != want {
-				t.Errorf("%v: statuses and paths %q, want %q", args, got.String(), want)
+			if got := nameStatus(files); got != want {
+				t.Errorf("%v: statuses and paths %q, want %q", args, got, want)
 			}
+		}
+	})
+
+	t.Run("filters and repository settings follow Git's ordered patches", func(t *testing.T) {
+		r := newRepo(t)
+		base := r.commit("base", map[string]string{
+			"a.txt": "plain\n", "gone.txt": "target\n", "old.txt": "same text on every other line\nsame\nold\nsame text on every other line\nsame\n",
+			"algo.txt": "a\na\nd\nb\nd\nb\nd\n", "z.txt": "literal a42\n",
+		})
+		r.git("mv", "old.txt", "moved.txt")
+		remove(t, filepath.Join(r.Dir, "gone.txt"))
+		tip := r.commit("change", map[string]string{
+			"a.txt": "target\n", "new.txt": "target B12\n",
+			"moved.txt": "same text on every other line\nsame\nedit\nsame text on every other line\nsame\n",
+			"algo.txt":  "c\nd\nc\nd\na\nb\na\n", "z.txt": "literal a42\n-needle\n--output=pwned\n--no-index\n",
+		})
+		r.write("z.txt", "unstaged marker\n")
+		r.write("order", "z.txt\nalgo.txt\n")
+		r.git("config", "diff.renames", "false")
+		r.git("config", "diff.orderFile", "order")
+		r.git("config", "diff.algorithm", "histogram")
+
+		for _, args := range [][]string{
+			{base, tip},
+			{"--diff-filter", "M", base, tip},
+			{"--diff-filter=D", base, tip},
+			{"--diff-filter=a", base, tip},
+			{"--diff-filter=R", "-M", base, tip},
+			{"--diff-filter=R", "--find-renames=100%", base, tip},
+			{"--no-renames", "-M", base, tip},
+			{"-M", "--no-renames", base, tip},
+			{"-M70%", base, tip},
+			{"-S", "target", base, tip},
+			{"-Starget", "--pickaxe-all", base, tip, "--", "*.txt", ":!gone.txt"},
+			{"-G", "B[[:digit:]]+", base, tip},
+			{"-G-needle", base, tip},
+			{"-G", "-needle", base, tip, "z.txt"},
+			{"-S", "--output=pwned", base, tip, "--", "z.txt"},
+			{"-S--no-index", base, tip},
+			{"-SB[[:digit:]]+", "--pickaxe-regex", "--cached", base, "--", "new.txt"},
+			{"-Gunstaged", "."},
+			{"-Sabsent", base, tip},
+		} {
+			scope := r.scope(args...)
+			files := readAll(t, scope)
+			prefix := []string{"diff", "--no-ext-diff", "--no-textconv"}
+			want := r.git(append(append(slices.Clone(prefix), "--name-status", "-z"), args...)...)
+			if got := nameStatus(files); got != want {
+				t.Errorf("%v: statuses and paths %q, want %q", args, got, want)
+			}
+			patch := r.git(append(append(slices.Clone(prefix), "-p"), args...)...)
+			for _, f := range files {
+				for _, sec := range f.sections {
+					if !strings.Contains(patch+"\n", sec.body) {
+						t.Errorf("%v: patch for %s had unexpected edits %q", args, f.NewPath, sec.body)
+					}
+				}
+			}
+		}
+
+		params := []string{"diff", "--no-ext-diff", "--no-textconv", "-p"}
+		histogram := r.git(append(slices.Clone(params), base, tip, "--", "algo.txt")...)
+		myers := r.git(append(slices.Clone(params), "--diff-algorithm=myers", base, tip, "--", "algo.txt")...)
+		if myers == histogram {
+			t.Fatal("fixture no longer distinguishes the algorithms")
+		}
+		review := prepareAll(t, r.scope(base, tip, "--", "algo.txt"))
+		if len(review) != 1 || review[0].Info.Counts == nil ||
+			review[0].Info.Counts.Additions != 5 || review[0].Info.Counts.Removals != 5 {
+			t.Errorf("histogram report counts = %+v, want +5 -5", review)
+		}
+
+		ctx := context.Background()
+		history, err := OpenHistory(ctx, r.runner(), tip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := history.Page(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		span, err := history.Scope(ctx, tip, tip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		historyFiles := readAll(t, span)
+		want := r.git("diff", "--no-ext-diff", "--no-textconv", "--find-renames", "-O/dev/null", "--diff-algorithm=myers", "--name-status", "-z", base, tip)
+		if got := nameStatus(historyFiles); got != want {
+			t.Errorf("history paths = %q, want %q", got, want)
+		}
+		for _, f := range historyFiles {
+			if string(f.NewPath) == "algo.txt" && !strings.Contains(myers+"\n", f.sections[0].body) {
+				t.Errorf("history algorithm differs from Myers: %q", f.sections[0].body)
+			}
+		}
+	})
+
+	t.Run("regex filters use Git's character locale", func(t *testing.T) {
+		const utf8 = "C.UTF-8"
+		locale := exec.Command("locale", "charmap")
+		locale.Env = append(os.Environ(), "LC_ALL="+utf8)
+		if out, err := locale.Output(); err != nil || strings.TrimSpace(string(out)) != "UTF-8" {
+			t.Skipf("%s locale unavailable: %q, %v", utf8, out, err)
+		}
+
+		r := newRepo(t)
+		base := r.commit("base", map[string]string{"f": "plain\n"})
+		tip := r.commit("word", map[string]string{"f": "don’t\n"})
+		for _, c := range []struct {
+			name, all, ctype, collate, lang string
+			matches                         bool
+		}{
+			{"LC_ALL selects UTF-8", utf8, "C", "C", "C", true},
+			{"LC_ALL selects C", "C", utf8, utf8, utf8, false},
+			{"LC_CTYPE selects UTF-8", "", utf8, "C", "C", true},
+			{"LC_CTYPE selects C", "", "C", utf8, utf8, false},
+			{"LANG selects UTF-8", "", "", "", utf8, true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Setenv("LC_ALL", c.all)
+				t.Setenv("LC_CTYPE", c.ctype)
+				t.Setenv("LC_COLLATE", c.collate)
+				t.Setenv("LANG", c.lang)
+				for _, filters := range [][]string{{"-Gdon.t"}, {"-Sdon.t", "--pickaxe-regex"}} {
+					args := append(slices.Clone(filters), base, tip)
+					cmd := exec.Command("git", append([]string{"diff", "--name-status", "-z", "--no-ext-diff", "--no-textconv"}, args...)...)
+					cmd.Dir = r.Dir
+					cmd.Env = append(sanitizedEnv(os.Environ()), "LC_ALL="+c.all)
+					want, err := cmd.Output()
+					if err != nil || (len(want) > 0) != c.matches {
+						t.Fatalf("Git %v = %q, %v, want match %v", filters, want, err, c.matches)
+					}
+					if got := nameStatus(readAll(t, r.scope(args...))); got != string(want) {
+						t.Errorf("%v: statuses and paths %q, want %q", filters, got, want)
+					}
+				}
+			})
 		}
 	})
 
