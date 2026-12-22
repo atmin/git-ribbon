@@ -18,7 +18,7 @@ import (
 var (
 	// ErrUsage marks an unsupported request.
 	ErrUsage = errors.New("unsupported request")
-	// ErrRevision marks a revision that does not name a commit.
+	// ErrRevision marks a revision that does not name the required object.
 	ErrRevision = errors.New("invalid revision")
 	// ErrMergeBase marks a request whose merge base cannot be resolved.
 	ErrMergeBase = errors.New("no single merge base")

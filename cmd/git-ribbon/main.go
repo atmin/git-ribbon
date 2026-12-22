@@ -19,20 +19,30 @@ import (
 
 const usage = `usage: git ribbon [<revision> | <left> <right> | [<left>]..[<right>] | [<left>]...[<right>]]
        git ribbon --cached [<revision>]
+       git ribbon [--cached] --merge-base <revision>
+       git ribbon --cached --merge-base
+       git ribbon --merge-base <left> <right>
        git ribbon --history [<tip>]
 
   git ribbon                   Compare the index with tracked working files.
   git ribbon <revision>        Compare a revision with tracked working files.
-  git ribbon --cached [<rev>]  Compare a revision or HEAD with the index.
-  git ribbon --staged [<rev>]  Use the same comparison as --cached.
+  git ribbon --cached [<rev>]   Compare a revision or HEAD with the index.
+  git ribbon --staged [<rev>]   Use the same comparison as --cached.
   git ribbon HEAD^ HEAD        Compare HEAD with its first parent.
   git ribbon <commit>^!        Review a single-parent commit.
-  git ribbon <left> <right>    Compare two commits directly.
-  git ribbon <left>..<right>   Compare two commits directly.
+  git ribbon <left> <right>    Compare two revisions directly.
+  git ribbon <left>..<right>   Compare two revisions directly.
   git ribbon <left>...<right>  Compare the merge base with the right tip.
+
+  --merge-base with one commit compares its merge base with HEAD against the
+  working tree or, with --cached, the index. With two commits it compares
+  their merge base against the second commit. With --cached and no commit
+  it compares HEAD against the index.
+
   git ribbon --history [<tip>] Browse first-parent history from a fixed tip.
 
 An omitted tip in a dotted comparison defaults to HEAD. Bare .. is reserved for paths.
+Direct, working tree and index comparisons also accept tree objects.
 
 The private HTML file can include secrets from unchanged lines.
 `

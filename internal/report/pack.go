@@ -18,13 +18,16 @@ type Files func(visit func(gitdiff.Prepared) error) error
 
 // Keep the checkout path, the Git executable and its environment out of the report.
 type scopeInfo struct {
-	Kind      string `json:"kind,omitempty"`
-	Title     string `json:"title"`
-	Subject   string `json:"subject,omitempty"`
-	Left      string `json:"left"`
-	Right     string `json:"right,omitempty"`
-	LeftEmpty bool   `json:"leftEmpty,omitempty"`
-	Unborn    bool   `json:"unborn,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Title         string `json:"title"`
+	Subject       string `json:"subject,omitempty"`
+	Left          string `json:"left"`
+	Right         string `json:"right,omitempty"`
+	LeftEmpty     bool   `json:"leftEmpty,omitempty"`
+	LeftTree      bool   `json:"leftTree,omitempty"`
+	RightTree     bool   `json:"rightTree,omitempty"`
+	LeftMergeBase bool   `json:"leftMergeBase,omitempty"`
+	Unborn        bool   `json:"unborn,omitempty"`
 }
 
 type fileIndex struct {
@@ -92,6 +95,7 @@ func Pack(scope gitdiff.Scope, files Files, emit func(ordinal int, data string) 
 	index := fileIndex{Scope: scopeInfo{
 		Title: scope.Title, Subject: scope.Subject, Left: scope.Left, Right: scope.Right,
 		LeftEmpty: scope.LeftEmpty, Unborn: scope.Unborn,
+		LeftTree: scope.LeftTree, RightTree: scope.RightTree, LeftMergeBase: scope.LeftMergeBase,
 	}}
 	switch scope.Form {
 	case gitdiff.Working:

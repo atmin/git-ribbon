@@ -180,14 +180,17 @@ function mountReportControls(reader, index, review) {
   const hash = scope.right?.slice(0, 7);
   const scopeText = !scope.kind && hash && scope.title === "Commit " + hash ? hash : scope.title;
   title.append(icon("M1 10h4.5a4.5 4.5 0 1 1 9 0a4.5 4.5 0 1 1-9 0M14.5 10H19"), element("span", "scope", scopeText));
-  if (scope.kind === "direct" || scope.kind === "merge-base") {
-    const prefix = scope.kind === "merge-base" ? "Merge base " : "";
-    const detail = element("span", "subject", prefix + scope.left.slice(0, 7) + " to " + hash);
-    detail.setAttribute("title", prefix + scope.left + " to " + scope.right);
-    title.append(detail);
-  } else if ((scope.kind === "working" || scope.kind === "staged") && scope.left && !scope.leftEmpty) {
-    const detail = element("span", "subject", scope.left.slice(0, 7));
-    detail.setAttribute("title", scope.left);
+  const comparison = scope.kind === "direct" || scope.kind === "merge-base";
+  const local = scope.kind === "working" || scope.kind === "staged";
+  if (comparison || (local && scope.left && !scope.leftEmpty)) {
+    let label = "";
+    if (scope.kind === "merge-base" || scope.leftMergeBase) label = "Merge base ";
+    else if (scope.leftTree) label = "Tree ";
+    const rightLabel = scope.rightTree ? " to tree " : " to ";
+    const short = label + scope.left.slice(0, 7) + (comparison ? rightLabel + hash : "");
+    const full = label + scope.left + (comparison ? rightLabel + scope.right : "");
+    const detail = element("span", "subject", short);
+    detail.setAttribute("title", full);
     title.append(detail);
   } else if (scope.subject) {
     title.append(element("span", "subject", scope.subject));

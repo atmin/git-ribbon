@@ -126,6 +126,16 @@ test("scope and paths distinguish working, staged, root, unborn and merge-base c
     [{ ...commit, leftEmpty: true }, "bbbbbbb", "From empty tree " + base + " to " + tip + "."],
     [{ kind: "merge-base", title: "main...HEAD", left, right }, "`main...HEAD`", "From merge base " + base + " to " + tip + "."],
     [{ kind: "direct", title: "main..HEAD", left, right }, "`main..HEAD`", "From " + base + " to " + tip + "."],
+    [{ kind: "working", title: "Merge base with main to working tree", left, leftMergeBase: true },
+      '`"Merge base with main to working tree"`', "From merge base " + base + " to the working tree."],
+    [{ kind: "staged", title: "Merge base with main to index", left, leftMergeBase: true },
+      '`"Merge base with main to index"`', "From merge base " + base + " to the index."],
+    [{ kind: "merge-base", title: "Merge base of main and HEAD", left, right },
+      '`"Merge base of main and HEAD"`', "From merge base " + base + " to " + tip + "."],
+    [{ kind: "direct", title: "v1..HEAD:sub", left, right, leftTree: true, rightTree: true },
+      '`"v1..HEAD:sub"`', "From tree " + base + " to tree " + tip + "."],
+    [{ kind: "staged", title: "tree-tag to index", left, leftTree: true },
+      '`"tree-tag to index"`', "From tree " + base + " to the index."],
     [{ kind: "direct", title: "main^{/fix...a}..HEAD", left, right }, '`"main^{/fix...a}..HEAD"`', "From " + base + " to " + tip + "."],
   ]) {
     const text = formatReview({ scope, files: [plain] }, comments);
@@ -166,6 +176,21 @@ test("the header identifies the index, empty tree and named working comparison",
     assert.equal(get("scope").textContent, scope.title);
     assert.equal(get("subject")?.textContent, id?.slice(0, 7));
     assert.equal(get("subject")?.getAttribute("title"), id);
+  }
+});
+
+test("the header identifies trees and an explicit merge base", async (t) => {
+  for (const [scope, detail, full] of [
+    [{ kind: "direct", title: "tree-tag..HEAD:sub", left, right, leftTree: true, rightTree: true },
+      "Tree aaaaaaa to tree bbbbbbb", "Tree " + left + " to tree " + right],
+    [{ kind: "working", title: "Merge base with main to working tree", left, leftMergeBase: true },
+      "Merge base aaaaaaa", "Merge base " + left],
+    [{ kind: "staged", title: "tree-tag to index", left, leftTree: true },
+      "Tree aaaaaaa", "Tree " + left],
+  ]) {
+    const { get } = await setup(t, undefined, plain, "before\n", scope);
+    assert.equal(get("subject")?.textContent, detail);
+    assert.equal(get("subject")?.getAttribute("title"), full);
   }
 });
 

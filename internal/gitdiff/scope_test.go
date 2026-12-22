@@ -1,6 +1,7 @@
 package gitdiff
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -321,6 +322,155 @@ func TestResolve(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit merge base forms use the common ancestor", func(t *testing.T) {
+		r := newRepo(t)
+		base := r.commit("base", map[string]string{"f": "base\n"})
+		r.git("tag", "root")
+		r.git("switch", "--quiet", "-c", "topic")
+		topic := r.commit("topic", map[string]string{"f": "topic\n"})
+		r.git("switch", "--quiet", "main")
+		head := r.commit("main", map[string]string{"f": "main\n"})
+		r.git("tag", "-a", "-m", "annotated", "release", topic)
+		r.write("f", "staged\n")
+		r.git("add", "f")
+		r.write("f", "working\n")
+		for _, c := range []struct {
+			args        []string
+			left, right string
+			form        Form
+		}{
+			{[]string{"--merge-base", "topic"}, base, "", Working},
+			{[]string{"release", "--merge-base"}, base, "", Working},
+			{[]string{"--merge-base", "root^!"}, base, "", Working},
+			{[]string{"--cached", "--merge-base", "topic"}, base, "", Staged},
+			{[]string{"topic", "--staged", "--merge-base"}, base, "", Staged},
+			{[]string{"--merge-base", "--cached"}, head, "", Staged},
+			{[]string{"--staged", "--merge-base"}, head, "", Staged},
+			{[]string{"--merge-base", "release", "main"}, base, head, Range},
+			{[]string{"main", "--merge-base", "topic"}, base, topic, Range},
+		} {
+			scope := checkComparison(t, r, c.args, c.left, c.right)
+			if scope.Form != c.form || (scope.Form != Range && !scope.LeftMergeBase) || scope.Warning != "" {
+				t.Errorf("%v: scope = %+v", c.args, scope)
+			}
+		}
+
+		orphan := r.git("commit-tree", r.emptyTree(), "-m", "unrelated")
+		checkMergeBaseRejection := func(args []string, want error) {
+			t.Helper()
+			_, stderr, err := r.gitRaw(r.Dir, nil, append(append([]string{"diff"}, args...), "--")...)
+			if err == nil {
+				t.Errorf("git diff %v unexpectedly succeeded: %s", args, stderr)
+			}
+			if _, err := Resolve(ctx, r.runner(), args); !errors.Is(err, want) {
+				t.Errorf("Resolve %v = %v, want %v", args, err, want)
+			}
+		}
+		checkMergeBaseRejection([]string{"--merge-base"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--merge-base", "topic...HEAD"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--merge-base", "topic..HEAD"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--merge-base", "HEAD^!"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--merge-base", "HEAD^-"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--cached", "--merge-base", "topic..HEAD"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--cached", "--merge-base", "main", "topic"}, ErrUsage)
+		checkMergeBaseRejection([]string{"--merge-base", orphan}, ErrMergeBase)
+		checkMergeBaseRejection([]string{"--cached", "--merge-base", orphan}, ErrMergeBase)
+		checkMergeBaseRejection([]string{"--merge-base", orphan, "HEAD"}, ErrMergeBase)
+		checkMergeBaseRejection([]string{"--merge-base", "HEAD^{tree}"}, ErrRevision)
+		checkMergeBaseRejection([]string{"--merge-base", "topic", "HEAD^{tree}"}, ErrRevision)
+		r.git("symbolic-ref", "HEAD", "refs/heads/unborn")
+		checkMergeBaseRejection([]string{"--merge-base", "topic"}, ErrRevision)
+		checkMergeBaseRejection([]string{"--staged", "--merge-base", "topic"}, ErrRevision)
+		checkMergeBaseRejection([]string{"--staged", "--merge-base"}, ErrRevision)
+		checkMergeBaseRejection([]string{"--cached", "--merge-base"}, ErrRevision)
+		checkComparison(t, r, []string{"--merge-base", "topic", "main"}, base, head)
+	})
+
+	t.Run("tree operands keep tree IDs and tags peel to their target", func(t *testing.T) {
+		r := newRepo(t)
+		old := r.commit("base", map[string]string{"f": "base\n", "sub/file": "sub base\n", "sub..dir/file": "dotted\n", "head^!": "blob\n"})
+		r.git("tag", "-a", "-m", "old commit", "old", old)
+		r.git("tag", "-a", "-m", "old tree", "old-tree", old+"^{tree}")
+		r.git("tag", "-a", "-m", "old blob", "old-blob", old+":f")
+		tip := r.commit("tip", map[string]string{"f": "tip\n", "sub/file": "sub tip\n"})
+		tree1, tree2 := r.git("rev-parse", "old^{tree}"), r.git("rev-parse", "HEAD^{tree}")
+		sub1, sub2 := r.git("rev-parse", "old:sub"), r.git("rev-parse", "HEAD:sub")
+		dotted := r.git("rev-parse", "HEAD:sub..dir")
+		r.write("f", "staged\n")
+		r.git("add", "f")
+		r.write("f", "working\n")
+		for _, c := range []struct {
+			args                []string
+			left, right         string
+			leftTree, rightTree bool
+		}{
+			{[]string{tree1, tree2}, tree1, tree2, true, true},
+			{[]string{"old", "HEAD^{tree}"}, old, tree2, false, true},
+			{[]string{"old-tree", "HEAD"}, tree1, tip, true, false},
+			{[]string{"old-tree..HEAD"}, tree1, tip, true, false},
+			{[]string{"old:sub..HEAD:sub"}, sub1, sub2, true, true},
+			{[]string{"old:sub", "HEAD:sub"}, sub1, sub2, true, true},
+			{[]string{"HEAD:sub..dir"}, dotted, "", true, false},
+			{[]string{"old:sub"}, sub1, "", true, false},
+			{[]string{"old-tree"}, tree1, "", true, false},
+			{[]string{"--cached", "old-tree"}, tree1, "", true, false},
+			{[]string{"HEAD:sub", "--cached"}, sub2, "", true, false},
+		} {
+			scope := checkComparison(t, r, c.args, c.left, c.right)
+			if scope.LeftTree != c.leftTree || scope.RightTree != c.rightTree {
+				t.Errorf("%v: scope = %+v", c.args, scope)
+			}
+		}
+
+		for _, args := range [][]string{
+			{"old-tree...HEAD"}, {"old-blob"}, {"old-blob", "HEAD"},
+			{"old-blob", "HEAD:f"}, {"--cached", "HEAD:f"}, {"HEAD:head^!", "HEAD"},
+		} {
+			if _, err := Resolve(ctx, r.runner(), args); !errors.Is(err, ErrRevision) {
+				t.Errorf("%v: got %v, want invalid revision", args, err)
+			}
+		}
+	})
+
+	t.Run("dotted endpoints ask Git to prefer commits", func(t *testing.T) {
+		r := newRepo(t)
+		first := r.commit("base", map[string]string{"sub/f": "a\n"})
+		head := r.commit("next...search", map[string]string{"sub/f": "b\n"})
+		tree := r.git("rev-parse", "HEAD:sub")
+		abbrev := first[:10]
+		git, log := recorder(t)
+		t.Setenv("RIBBON_LOG", log)
+		runner := Runner{Dir: r.Dir, Git: git}
+		for _, c := range []struct {
+			args              []string
+			endpoint, rightID string
+			dotted            bool
+		}{
+			{[]string{abbrev + "..HEAD:sub"}, "HEAD:sub", tree, true},
+			{[]string{abbrev + "...:/next...search"}, ":/next...search", head, true},
+			{[]string{abbrev, "HEAD:sub"}, "HEAD:sub", tree, false},
+		} {
+			if err := os.WriteFile(log, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			scope, err := Resolve(ctx, runner, c.args)
+			if err != nil || scope.Left != first || scope.Right != c.rightID {
+				t.Fatalf("%v: scope = %+v, err = %v", c.args, scope, err)
+			}
+			calls := readLog(t, log)
+			for _, rev := range []string{abbrev, c.endpoint} {
+				prefix := "--no-lazy-fetch "
+				if c.dotted {
+					prefix += "-c core.disambiguate=committish "
+				}
+				want := prefix + "rev-parse --verify --end-of-options " + rev
+				if !slices.Contains(calls, want) {
+					t.Errorf("%v: expected call %q, got %q", c.args, want, calls)
+				}
+			}
+		}
+	})
+
 	t.Run("three dots choose Git's merge base and retain its warning", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("base", map[string]string{"a.txt": "a\n"})
@@ -342,6 +492,16 @@ func TestResolve(t *testing.T) {
 			s := checkComparison(t, r, []string{c.arg}, "", c.right)
 			if (s.Left != x1 && s.Left != y1) || !strings.Contains(s.Warning, s.Left) {
 				t.Errorf("%s: selected base and warning disagree: %+v", c.arg, s)
+			}
+		}
+		for _, args := range [][]string{
+			{"--merge-base", "left", "right"}, {"--merge-base", "left"}, {"--cached", "--merge-base", "left"},
+		} {
+			if _, stderr, err := r.gitRaw(r.Dir, nil, append(append([]string{"diff"}, args...), "--")...); err == nil || !bytes.Contains(stderr, []byte("multiple merge bases")) {
+				t.Errorf("git diff %v: got %v, %q, want multiple merge bases error", args, err, stderr)
+			}
+			if _, err := Resolve(ctx, r.runner(), args); !errors.Is(err, ErrMergeBase) {
+				t.Errorf("%v: got %v, want ErrMergeBase", args, err)
 			}
 		}
 	})

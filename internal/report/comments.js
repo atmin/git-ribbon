@@ -132,19 +132,23 @@ function reviewName(text) {
 
 // Only the index and retained excerpts are needed. Never reopen a file to copy.
 export function formatReview({ scope, files }, comments) {
-  const { kind, title, left, right, leftEmpty, unborn } = scope;
+  const { kind, title, left, right, leftEmpty, leftTree, rightTree, leftMergeBase, unborn } = scope;
   const commit = !kind && right && title === "Commit " + right.slice(0, 7);
   const local = kind === "working" || kind === "staged";
   const named = local && left && !leftEmpty;
   const name = commit ? right.slice(0, 7) : right || named ? reviewName(title) : title;
   const sections = ["# Review of " + name];
+  let leftLabel = "";
+  if (leftEmpty) leftLabel = "empty tree ";
+  else if (kind === "merge-base" || leftMergeBase) leftLabel = "merge base ";
+  else if (leftTree) leftLabel = "tree ";
   if (local) {
-    const from = !left ? "the index" : (leftEmpty ? "empty tree " : "") + reviewName(left);
+    const from = !left ? "the index" : leftLabel + reviewName(left);
     const to = kind === "staged" ? "the index" : "the working tree";
     sections.push("From " + from + " to " + to + ".");
   } else if (right) {
-    const base = leftEmpty ? "empty tree " : kind === "merge-base" ? "merge base " : "";
-    sections.push("From " + base + reviewName(left) + " to " + reviewName(right) + ".");
+    const rightLabel = rightTree ? "tree " : "";
+    sections.push("From " + leftLabel + reviewName(left) + " to " + rightLabel + reviewName(right) + ".");
   } else {
     sections.push(unborn ? "Empty tree " + reviewName(left) + " (unborn HEAD)." : "HEAD " + reviewName(left) + ".");
   }

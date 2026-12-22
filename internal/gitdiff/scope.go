@@ -40,13 +40,15 @@ type Scope struct {
 	Runner Runner
 	// TempDir holds the private index copy. An empty value uses os.TempDir.
 	TempDir string
-	// Left is a commit ID, or the empty tree when LeftEmpty is set. It is
-	// empty when comparing the index with the working tree.
-	Left      string
-	LeftEmpty bool
-	// Right is a commit ID. It is empty for Working and Staged, which compare
-	// with the working tree and the index.
-	Right string
+	// Left is a commit or tree ID. It is empty when comparing the index
+	// with the working tree.
+	Left          string
+	LeftEmpty     bool
+	LeftTree      bool
+	LeftMergeBase bool
+	// Right is a commit or tree ID. It is empty for Working and Staged.
+	Right     string
+	RightTree bool
 	// Cached asks Git to compare with the index.
 	Cached bool
 	// Unborn is set when HEAD names a branch with no commits.
@@ -75,11 +77,10 @@ func (s Scope) DiffArgs() []string {
 	return []string{s.Left, s.Right}
 }
 
-// Resolve turns the arguments after `git ribbon` into fixed object IDs. The
-// forms are none, --staged, one revision and two revisions with optional dots.
+// Resolve turns the arguments after `git ribbon` into fixed comparison sides.
 // r.Dir may be anywhere inside the working tree.
 func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
-	form, left, right, err := parseArgs(args)
+	req, err := parseArgs(args)
 	if err != nil {
 		return Scope{}, err
 	}
@@ -87,12 +88,14 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	s.Form = form
-	if form == Direct {
-		return s.compareTips(ctx, left, right, left+".."+right)
+	s.Form, s.Cached = req.form, req.form == Staged
+	if req.mergeBase {
+		return s.resolveExplicitMergeBase(ctx, req.left, req.right)
 	}
-	s.Cached = form == Staged
-	return s.resolveLocal(ctx, left)
+	if req.form == Direct {
+		return s.compareTips(ctx, req.left, req.right, req.left+".."+req.right, false)
+	}
+	return s.resolveLocal(ctx, req.left)
 }
 
 func (s Scope) resolveLocal(ctx context.Context, rev string) (Scope, error) {
@@ -115,11 +118,12 @@ func (s Scope) resolveLocal(ctx context.Context, rev string) (Scope, error) {
 		return s.localSides("HEAD", head), nil
 	}
 
-	id, err := s.commitID(ctx, rev)
+	id, tree, err := s.comparisonID(ctx, rev, false, false)
 	if err == nil {
+		s.LeftTree = tree
 		return s.localSides(rev, id), nil
 	}
-	if !errors.Is(err, ErrRevision) {
+	if !errors.Is(err, ErrRevision) || errors.Is(err, errComparisonObject) {
 		return Scope{}, err
 	}
 
@@ -167,15 +171,23 @@ func (s Scope) localSides(rev, id string) Scope {
 	return s
 }
 
-func (s Scope) resolveCommitSet(ctx context.Context, rev, id string) (Scope, error) {
-	// Git excludes parents beyond a shallow boundary from this revision set.
+// commitSet asks Git which parents are visible, including at a shallow boundary.
+func (s Scope) commitSet(ctx context.Context, rev, id string) ([]string, error) {
 	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--revs-only", "--no-flags", "--end-of-options", id+"^!")
 	if err != nil {
-		return Scope{}, err
+		return nil, err
 	}
 	revisions := strings.Fields(string(out))
 	if len(revisions) == 0 || revisions[0] != id {
-		return Scope{}, fmt.Errorf("%w: unexpected revisions for %q", ErrRevision, rev)
+		return nil, fmt.Errorf("%w: unexpected revisions for %q", ErrRevision, rev)
+	}
+	return revisions, nil
+}
+
+func (s Scope) resolveCommitSet(ctx context.Context, rev, id string) (Scope, error) {
+	revisions, err := s.commitSet(ctx, rev, id)
+	if err != nil {
+		return Scope{}, err
 	}
 	switch len(revisions) {
 	case 1:
@@ -223,7 +235,8 @@ func parentRange(rev string) (base string, n int, ok bool) {
 
 func revisionSetError(rev string, err error) error {
 	_, _, parents := parentRange(rev)
-	if errors.Is(err, ErrRevision) && (parents || strings.HasSuffix(rev, "^@") || strings.HasSuffix(rev, "^!")) {
+	if errors.Is(err, ErrRevision) && !errors.Is(err, errComparisonObject) &&
+		(parents || strings.HasSuffix(rev, "^@") || strings.HasSuffix(rev, "^!")) {
 		return fmt.Errorf("%w: revision set %q", ErrUsage, rev)
 	}
 	return err
@@ -259,33 +272,45 @@ func openRepository(ctx context.Context, r Runner) (Scope, error) {
 	return Scope{Root: root, Runner: runner, objectIDLength: width}, nil
 }
 
+type comparisonRequest struct {
+	form        Form
+	left, right string
+	mergeBase   bool
+}
+
 // parseArgs checks argument boundaries before attempting to resolve revisions.
-func parseArgs(args []string) (form Form, left, right string, err error) {
+func parseArgs(args []string) (comparisonRequest, error) {
+	var req comparisonRequest
 	var revisions []string
 	for _, a := range args {
-		if a == "--cached" || a == "--staged" {
-			form = Staged
-			continue
+		switch a {
+		case "--cached", "--staged":
+			req.form = Staged
+		case "--merge-base":
+			req.mergeBase = true
+		default:
+			if err := checkRevisionArg(a); err != nil {
+				return comparisonRequest{}, err
+			}
+			revisions = append(revisions, a)
 		}
-		if err := checkRevisionArg(a); err != nil {
-			return 0, "", "", err
-		}
-		revisions = append(revisions, a)
+	}
+	if req.form == Staged && len(revisions) > 1 {
+		return comparisonRequest{}, fmt.Errorf("%w: staging accepts only one revision", ErrUsage)
 	}
 	switch len(revisions) {
 	case 0:
-		return form, "", "", nil
-	case 1:
-		return form, revisions[0], "", nil
-	case 2:
-		if form != Staged {
-			return Direct, revisions[0], revisions[1], nil
+		if req.mergeBase && req.form != Staged {
+			return comparisonRequest{}, fmt.Errorf("%w: --merge-base needs a revision", ErrUsage)
 		}
+	case 1:
+		req.left = revisions[0]
+	case 2:
+		req.form, req.left, req.right = Direct, revisions[0], revisions[1]
+	default:
+		return comparisonRequest{}, fmt.Errorf("%w: expected at most two revisions, got %d", ErrUsage, len(revisions))
 	}
-	if form == Staged {
-		return 0, "", "", fmt.Errorf("%w: staging accepts only one revision", ErrUsage)
-	}
-	return 0, "", "", fmt.Errorf("%w: expected at most two revisions, got %d", ErrUsage, len(revisions))
+	return req, nil
 }
 
 func checkRevisionArg(a string) error {
@@ -324,42 +349,139 @@ func (s Scope) resolveRange(ctx context.Context, arg string) (Scope, error) {
 	if err := checkRevisionArg(right); err != nil {
 		return Scope{}, err
 	}
-	return s.compareTips(ctx, left, right, left+separator+right)
+	return s.compareTips(ctx, left, right, left+separator+right, true)
 }
 
-func (s Scope) compareTips(ctx context.Context, left, right, title string) (Scope, error) {
+func (s Scope) compareTips(ctx context.Context, left, right, title string, dotted bool) (Scope, error) {
 	var err error
-	if s.Left, err = s.commitID(ctx, left); err != nil {
+	mergeBase := s.Form == Range
+	if s.Left, s.LeftTree, err = s.comparisonID(ctx, left, mergeBase, dotted); err != nil {
 		return Scope{}, revisionSetError(left, err)
 	}
-	if s.Right, err = s.commitID(ctx, right); err != nil {
+	if s.Right, s.RightTree, err = s.comparisonID(ctx, right, mergeBase, dotted); err != nil {
 		return Scope{}, revisionSetError(right, err)
 	}
 	s.Title = title
-	if s.Form == Range {
-		if s.Left, s.Warning, err = s.mergeBase(ctx, s.Left, s.Right, s.Title); err != nil {
+	if mergeBase {
+		if s.Left, s.Warning, err = s.mergeBase(ctx, s.Left, s.Right, s.Title, true); err != nil {
 			return Scope{}, err
 		}
 	}
 	return s, nil
 }
 
+func (s Scope) resolveExplicitMergeBase(ctx context.Context, left, right string) (Scope, error) {
+	local := right == ""
+	if left == "" {
+		left = "HEAD"
+	}
+	if local {
+		right = "HEAD"
+	}
+	leftID, err := s.mergeTip(ctx, left)
+	if err != nil {
+		return Scope{}, err
+	}
+	rightID := leftID
+	if left != right {
+		rightID, err = s.mergeTip(ctx, right)
+		if err != nil {
+			return Scope{}, err
+		}
+	}
+	title := "Merge base of " + left + " and " + right
+	base, _, err := s.mergeBase(ctx, leftID, rightID, title, false)
+	if err != nil {
+		return Scope{}, err
+	}
+	if local {
+		s.LeftMergeBase = true
+		return s.localSides("Merge base with "+left, base), nil
+	}
+	s.Form, s.Left, s.Right, s.Title = Range, base, rightID, title
+	return s, nil
+}
+
+func (s Scope) mergeTip(ctx context.Context, rev string) (string, error) {
+	id, _, err := s.comparisonID(ctx, rev, true, false)
+	if err == nil || !errors.Is(err, ErrRevision) || errors.Is(err, errComparisonObject) {
+		return id, err
+	}
+	// A root or shallow boundary with ^! expands to just one commit.
+	if base, ok := strings.CutSuffix(rev, "^!"); ok {
+		id, err := s.commitID(ctx, base)
+		if err == nil {
+			revisions, err := s.commitSet(ctx, rev, id)
+			if err != nil {
+				return "", err
+			}
+			if len(revisions) == 1 {
+				return id, nil
+			}
+			return "", fmt.Errorf("%w: --merge-base does not work with ranges, got %q", ErrUsage, rev)
+		}
+		if !errors.Is(err, ErrRevision) {
+			return "", err
+		}
+	}
+	_, _, parents := parentRange(rev)
+	if parents || strings.Contains(rev, "..") {
+		return "", fmt.Errorf("%w: --merge-base does not work with ranges, got %q", ErrUsage, rev)
+	}
+	return "", revisionSetError(rev, err)
+}
+
+var errComparisonObject = fmt.Errorf("%w: unsupported comparison object", ErrRevision)
+
+// comparisonID pins the expression before asking Git to peel tags and report
+// the object type. A tree path or message search may contain literal suffixes.
+func (s *Scope) comparisonID(ctx context.Context, rev string, commitOnly, dotted bool) (id string, tree bool, err error) {
+	resolved, err := s.revisionID(ctx, rev, rev, dotted)
+	if err != nil {
+		return "", false, err
+	}
+	out, err := s.Runner.Output(ctx, strings.NewReader(resolved+"^{}\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return "", false, err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 2 || !validID(fields[0]) || len(fields[0]) != s.objectIDLength {
+		return "", false, fmt.Errorf("%w %q: could not read object %s", errComparisonObject, rev, resolved)
+	}
+	switch fields[1] {
+	case "commit":
+		return fields[0], false, nil
+	case "tree":
+		if !commitOnly {
+			return fields[0], true, nil
+		}
+		return "", false, fmt.Errorf("%w %q: merge-base tips must be commits", errComparisonObject, rev)
+	default:
+		return "", false, fmt.Errorf("%w %q: object is a %s", errComparisonObject, rev, fields[1])
+	}
+}
+
 // commitID resolves one revision to a full commit ID.
 func (s *Scope) commitID(ctx context.Context, rev string) (string, error) {
 	expr := rev
-	if strings.HasPrefix(rev, ":/") {
-		// Everything after :/ belongs to the message search expression.
-		id, err := s.revisionID(ctx, rev, rev)
+	if strings.Contains(rev, ":") {
+		// A search expression or tree path may consume a literal suffix.
+		id, err := s.revisionID(ctx, rev, rev, false)
 		if err != nil {
 			return "", err
 		}
 		expr = id
 	}
-	return s.revisionID(ctx, rev, expr+"^{commit}")
+	return s.revisionID(ctx, rev, expr+"^{commit}", false)
 }
 
-func (s *Scope) revisionID(ctx context.Context, rev, expr string) (string, error) {
-	out, err := s.Runner.Output(ctx, nil, "rev-parse", "--verify", "--end-of-options", expr)
+func (s *Scope) revisionID(ctx context.Context, rev, expr string, dotted bool) (string, error) {
+	args := []string{"rev-parse", "--verify", "--end-of-options", expr}
+	if dotted {
+		// Git's range parser prefers commits and tags that peel to commits.
+		args = append([]string{"-c", "core.disambiguate=committish"}, args...)
+	}
+	out, err := s.Runner.Output(ctx, nil, args...)
 	if err != nil {
 		var ge *GitError
 		if errors.As(err, &ge) {
@@ -368,8 +490,8 @@ func (s *Scope) revisionID(ctx context.Context, rev, expr string) (string, error
 		return "", err
 	}
 	id := strings.TrimSpace(string(out))
-	if !validID(id) {
-		return "", fmt.Errorf("%w %q: expected one commit ID", ErrRevision, rev)
+	if !validID(id) || len(id) != s.objectIDLength {
+		return "", fmt.Errorf("%w %q: expected one object ID", ErrRevision, rev)
 	}
 	return id, nil
 }
@@ -525,8 +647,9 @@ func readBounded(r *bufio.Reader) (string, [6]byte, error) {
 	}
 }
 
-// mergeBase resolves the left side of a three-dot comparison.
-func (s *Scope) mergeBase(ctx context.Context, a, b, title string) (base, warning string, err error) {
+// mergeBase resolves the common ancestor. Only three-dot comparisons can
+// choose among multiple common ancestors.
+func (s *Scope) mergeBase(ctx context.Context, a, b, title string, allowMultiple bool) (base, warning string, err error) {
 	out, err := s.Runner.Output(ctx, nil, "merge-base", "--all", a, b)
 	if err != nil {
 		var ge *GitError
@@ -541,6 +664,10 @@ func (s *Scope) mergeBase(ctx context.Context, a, b, title string) (base, warnin
 		return bases[0], "", nil
 	case 0:
 		return "", "", fmt.Errorf("%w: %s share no history", ErrMergeBase, title)
+	}
+
+	if !allowMultiple {
+		return "", "", fmt.Errorf("%w: %s has multiple merge bases", ErrMergeBase, title)
 	}
 
 	// The order from merge-base --all need not match the choice in git diff.

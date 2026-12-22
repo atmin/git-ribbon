@@ -37,8 +37,11 @@ func TestHistoryTip(t *testing.T) {
 			t.Fatalf("OpenHistory(%q) = %v, %v", tc.tip, history, err)
 		}
 	}
-	if _, err := OpenHistory(ctx, r.runner(), "unavailable"); !errors.Is(err, ErrRevision) {
-		t.Fatalf("invalid tip: %v", err)
+	r.git("tag", "-a", "-m", "tree tag", "tree-tag", "HEAD^{tree}")
+	for _, tip := range []string{"unavailable", "HEAD^{tree}", "HEAD:sub", "tree-tag", "HEAD:sub/a"} {
+		if _, err := OpenHistory(ctx, r.runner(), tip); !errors.Is(err, ErrRevision) {
+			t.Errorf("invalid tip %q: %v", tip, err)
+		}
 	}
 }
 

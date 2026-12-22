@@ -119,6 +119,11 @@ func TestRun(t *testing.T) {
 			{[]string{".."}, 2, "usage"},
 			{[]string{"main", "HEAD", "main"}, 2, "usage"},
 			{[]string{"missing-commit"}, 1, "missing-commit"},
+			{[]string{"--merge-base"}, 2, "usage"},
+			{[]string{"--merge-base", "main..HEAD"}, 2, "does not work with ranges"},
+			{[]string{"--merge-base", "HEAD^{tree}"}, 1, "commit"},
+			{[]string{"HEAD:f", "HEAD"}, 1, "blob"},
+			{[]string{"--cached", "--merge-base"}, 0, "No changes."},
 		} {
 			code := run(ctx, c.args, commandForTest(t))
 			message := out.String()
@@ -148,6 +153,10 @@ func TestRun(t *testing.T) {
 		if code != 0 || out.String() != "No changes.\n" || !strings.Contains(diagnostics.String(), want) {
 			t.Errorf("code %d, out %q, err %q, want %q", code, out.String(), diagnostics.String(), want)
 		}
+		code = run(ctx, []string{"--merge-base", left, right}, commandForTest(t))
+		if code != 1 || out.Len() != 0 || !strings.Contains(diagnostics.String(), "multiple merge bases") {
+			t.Errorf("explicit merge base: code %d, out %q, err %q", code, out.String(), diagnostics.String())
+		}
 		if !reflect.DeepEqual(snapshot(t, root), before) {
 			t.Error("the reviewed repository changed")
 		}
@@ -160,6 +169,9 @@ func TestRun(t *testing.T) {
 	write("f", "staged\n")
 	git("add", "f")
 	write("f", "working\n")
+	baseTree := git("rev-parse", "main^{tree}")
+	git("tag", "-a", "-m", "annotated tree", "base-tree", baseTree)
+	git("tag", "-a", "-m", "annotated commit", "base-commit", base)
 	before := snapshot(t, root)
 	refs := git("show-ref")
 
@@ -167,19 +179,27 @@ func TestRun(t *testing.T) {
 		for _, c := range []struct {
 			args                        []string
 			left, right, old, new, kind string
+			flags                       []string
 		}{
-			{nil, "", "", "staged", "working", "working"},
-			{[]string{"HEAD"}, head, "", "second", "working", "working"},
-			{[]string{"HEAD^"}, parent, "", "first", "working", "working"},
-			{[]string{"--staged"}, head, "", "second", "staged", "staged"},
-			{[]string{"--cached", "main"}, base, "", "base", "staged", "staged"},
-			{[]string{"main", "--cached", "--staged"}, base, "", "base", "staged", "staged"},
-			{[]string{"HEAD^!"}, parent, head, "first", "second", ""},
-			{[]string{"HEAD^-1"}, parent, head, "first", "second", "direct"},
-			{[]string{"main...HEAD"}, base, head, "base", "second", "merge-base"},
-			{[]string{"main", "HEAD"}, base, head, "base", "second", "direct"},
-			{[]string{"HEAD..main"}, head, base, "second", "base", "direct"},
-			{[]string{"..main"}, head, base, "second", "base", "direct"},
+			{nil, "", "", "staged", "working", "working", nil},
+			{[]string{"HEAD"}, head, "", "second", "working", "working", nil},
+			{[]string{"HEAD^"}, parent, "", "first", "working", "working", nil},
+			{[]string{"--staged"}, head, "", "second", "staged", "staged", nil},
+			{[]string{"--cached", "main"}, base, "", "base", "staged", "staged", nil},
+			{[]string{"main", "--cached", "--staged"}, base, "", "base", "staged", "staged", nil},
+			{[]string{"HEAD^!"}, parent, head, "first", "second", "", nil},
+			{[]string{"HEAD^-1"}, parent, head, "first", "second", "direct", nil},
+			{[]string{"main...HEAD"}, base, head, "base", "second", "merge-base", nil},
+			{[]string{"main", "HEAD"}, base, head, "base", "second", "direct", nil},
+			{[]string{"HEAD..main"}, head, base, "second", "base", "direct", nil},
+			{[]string{"..main"}, head, base, "second", "base", "direct", nil},
+			{[]string{"--merge-base", "base-commit"}, base, "", "base", "working", "working", []string{"leftMergeBase"}},
+			{[]string{"--staged", "--merge-base", "main"}, base, "", "base", "staged", "staged", []string{"leftMergeBase"}},
+			{[]string{"--merge-base", "base-commit", "HEAD"}, base, head, "base", "second", "merge-base", nil},
+			{[]string{"base-tree", "HEAD"}, baseTree, head, "base", "second", "direct", []string{"leftTree"}},
+			{[]string{"HEAD..base-tree"}, head, baseTree, "second", "base", "direct", []string{"rightTree"}},
+			{[]string{"base-tree"}, baseTree, "", "base", "working", "working", []string{"leftTree"}},
+			{[]string{"--cached", "base-tree"}, baseTree, "", "base", "staged", "staged", []string{"leftTree"}},
 		} {
 			cmd := commandForTest(t)
 			var opened []string
@@ -196,6 +216,11 @@ func TestRun(t *testing.T) {
 				kind, _ := scope["kind"].(string)
 				if scope["left"] != c.left || right != c.right || kind != c.kind || len(index["files"].([]any)) != 1 {
 					t.Errorf("wrong scope or files: %v", index)
+				}
+				for _, flag := range []string{"leftMergeBase", "leftTree", "rightTree"} {
+					if (scope[flag] == true) != slices.Contains(c.flags, flag) {
+						t.Errorf("%v: scope flag %s in %v", c.args, flag, scope)
+					}
 				}
 				file := decodeElement(t, data, "file-0")
 				edit := file["edits"].([]any)[0].([]any)
@@ -524,6 +549,8 @@ func TestRun(t *testing.T) {
 			{nil, 0, "No changes."},
 			{[]string{"HEAD"}, 1, "invalid revision"},
 			{[]string{"HEAD", "--cached"}, 1, "invalid revision"},
+			{[]string{"--merge-base", "HEAD"}, 1, "invalid revision"},
+			{[]string{"--cached", "--merge-base"}, 1, "invalid revision"},
 		} {
 			code := run(ctx, c.args, commandForTest(t))
 			if code != c.status || !strings.Contains(out.String()+diagnostics.String(), c.text) {
