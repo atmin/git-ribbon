@@ -116,7 +116,7 @@ func TestRun(t *testing.T) {
 			{[]string{"main", "HEAD"}, 0, "No changes"},
 			{[]string{"main..."}, 0, "No changes"},
 			{[]string{"..."}, 0, "No changes"},
-			{[]string{".."}, 2, "usage"},
+			{[]string{".."}, 0, "No changes."},
 			{[]string{"main", "HEAD", "main"}, 2, "usage"},
 			{[]string{"missing-commit"}, 1, "missing-commit"},
 			{[]string{"--merge-base"}, 2, "usage"},
@@ -600,6 +600,110 @@ func TestRun(t *testing.T) {
 		}
 		if !reflect.DeepEqual(before, snapshot(t, dir)) {
 			t.Fatal("review changed the conflicted repository")
+		}
+	})
+
+	t.Run("pathspecs preserve names and keep no-index comparisons out", func(t *testing.T) {
+		dir := filepath.Join(home, "pathspecs")
+		sub := filepath.Join(dir, "sub")
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(sub)
+		g := func(args ...string) string { return gitIn(dir, args...) }
+		g("init", "--quiet", "--initial-branch=main")
+		g("config", "user.name", "Reviewer")
+		g("config", "user.email", "test@example.invalid")
+		put := func(path, text string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		weird := "weird\t\nname"
+		names := []string{"root", "sub/file", "sub/--output=pwned", "sub/--no-index", "sub/" + weird}
+		for _, name := range names {
+			put(filepath.Join(dir, name), "before")
+		}
+		g("add", ".")
+		g("commit", "-qm", "base")
+		g("branch", "file")
+		for _, name := range names {
+			put(filepath.Join(dir, name), "after")
+		}
+		outside := filepath.Join(home, "outside")
+		put(outside, "unrelated bytes")
+		before := snapshot(t, dir)
+		for _, c := range []struct {
+			args, files []string
+		}{
+			{nil, names},
+			{[]string{"--"}, names},
+			{[]string{"--", "--output=pwned", "--no-index"}, []string{"sub/--output=pwned", "sub/--no-index"}},
+			{[]string{"HEAD", "--", weird}, []string{"sub/" + weird}},
+			{[]string{weird}, []string{"sub/" + weird}},
+			{[]string{"file", "--", "file"}, []string{"sub/file"}},
+			{[]string{"./file"}, []string{"sub/file"}},
+			{[]string{"../root"}, []string{"root"}},
+		} {
+			cmd := commandForTest(t)
+			var opened bool
+			cmd.open = func(_ context.Context, path string) error {
+				opened = true
+				defer os.Remove(path)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				index := decodeElement(t, data, "index")
+				var paths []string
+				for _, item := range index["files"].([]any) {
+					paths = append(paths, item.(map[string]any)["newName"].(string))
+				}
+				var want []string
+				for _, name := range c.files {
+					want = append(want, gitdiff.DisplayPath([]byte(name)))
+				}
+				slices.Sort(paths)
+				slices.Sort(want)
+				if !slices.Equal(paths, want) {
+					t.Errorf("%v: paths %q, want %q", c.args, paths, want)
+				}
+				return nil
+			}
+			if code := run(ctx, c.args, cmd); code != 0 || !opened {
+				t.Fatalf("%v: code %d, out %q, stderr %q", c.args, code, out.String(), diagnostics.String())
+			}
+			emptyDir(t)
+		}
+		for _, c := range []struct {
+			args   []string
+			status int
+			text   string
+		}{
+			{[]string{"--", "missing", "byte-\xff"}, 0, "No changes."},
+			{[]string{"file"}, 1, "both revision and filename"},
+			{[]string{"missing"}, 1, "unknown revision or path"},
+			{[]string{"--output=pwned"}, 2, "unsupported request"},
+			{[]string{"./file", "../../outside"}, 2, "outside repository"},
+			{[]string{"./file", outside}, 2, "outside repository"},
+			{[]string{"--", "file", "../../outside"}, 2, "outside repository"},
+			{[]string{"--", "file", outside}, 2, "outside repository"},
+		} {
+			cmd := commandForTest(t)
+			if c.status != 0 {
+				cmd.write = func(io.Writer, gitdiff.Scope, report.Files) (int64, error) {
+					t.Fatalf("%v: started a report for rejected arguments", c.args)
+					return 0, nil
+				}
+			}
+			if code := run(ctx, c.args, cmd); code != c.status || !strings.Contains(out.String()+diagnostics.String(), c.text) {
+				t.Errorf("%v: code %d, out %q, stderr %q", c.args, code, out.String(), diagnostics.String())
+			}
+			emptyDir(t)
+		}
+		if !reflect.DeepEqual(before, snapshot(t, dir)) {
+			t.Fatal("review changed the repository")
 		}
 	})
 

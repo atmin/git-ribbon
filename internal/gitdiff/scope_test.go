@@ -552,9 +552,9 @@ func TestResolve(t *testing.T) {
 	t.Run("control characters in a range are rejected", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("one", map[string]string{"a.txt": "a\n"})
-		for _, arg := range []string{"main...\x1b[31mmain", "ma\nin...main", "main...ma\x7fin"} {
-			if _, err := Resolve(ctx, r.runner(), []string{arg}); !errors.Is(err, ErrUsage) {
-				t.Errorf("%q: err = %v, want ErrUsage", arg, err)
+		for _, arg := range []string{"main...\x1bmain", "ma\nin...main", "main...ma\x7fin"} {
+			if _, err := Resolve(ctx, r.runner(), []string{arg}); !errors.Is(err, ErrRevision) {
+				t.Errorf("%q: err = %v, want ErrRevision", arg, err)
 			}
 		}
 	})
@@ -656,12 +656,9 @@ func TestResolve(t *testing.T) {
 			{[]string{"HEAD^@"}, ErrUsage},
 			{[]string{"^HEAD"}, ErrUsage},
 			{[]string{"HEAD", "HEAD~1", "HEAD"}, ErrUsage},
-			{[]string{"HEAD", "--"}, ErrUsage},
-			{[]string{"--"}, ErrUsage},
 			{[]string{"--output=pwned"}, ErrUsage},
 			{[]string{"-HEAD"}, ErrUsage},
 			{[]string{""}, ErrUsage},
-			{[]string{"HEAD", "a.txt"}, ErrRevision},
 			{[]string{"nosuchrev"}, ErrRevision},
 			{[]string{"HEAD~9"}, ErrRevision},
 			{[]string{"HEAD:a.txt"}, ErrRevision}, // a blob is not a commit
@@ -669,7 +666,7 @@ func TestResolve(t *testing.T) {
 			{[]string{"HEAD....HEAD"}, ErrRevision},
 			{[]string{"HEAD...HEAD..HEAD"}, ErrRevision},
 			{[]string{"HEAD..HEAD...HEAD"}, ErrRevision},
-			{[]string{"HEAD...--output=pwned"}, ErrUsage},
+			{[]string{"HEAD...--output=pwned"}, ErrRevision},
 			{[]string{"HEAD", "--output=pwned"}, ErrUsage},
 			{[]string{"HEAD...nosuchrev"}, ErrRevision},
 			{[]string{"nosuchrev...HEAD"}, ErrRevision},
@@ -681,6 +678,72 @@ func TestResolve(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(r.Dir, "pwned")); err == nil {
 			t.Error("a flag reached Git and wrote a file")
+		}
+	})
+
+	t.Run("Git disambiguates implicit paths and resolves relative tree expressions", func(t *testing.T) {
+		r := newRepo(t)
+		head := r.commit("base", map[string]string{
+			"f": "root\n", "sub/f": "sub\n", "sub/nested/f": "nested\n",
+			"sub/HEAD..foo": "dots\n", "sub/line\nname": "newline\n",
+		})
+		r.git("branch", "sub")
+		sub := filepath.Join(r.Dir, "sub")
+		relativeTree := r.git("rev-parse", "HEAD:sub/nested")
+		for _, c := range []struct {
+			dir         string
+			args, paths []string
+			left        string
+			tree        bool
+		}{
+			{sub, []string{"."}, []string{"."}, "", false},
+			{sub, []string{".."}, []string{".."}, "", false},
+			{sub, []string{"HEAD..foo"}, []string{"HEAD..foo"}, "", false},
+			{sub, []string{"line\nname"}, []string{"line\nname"}, "", false},
+			{sub, []string{"HEAD", "line\nname", "*.txt"}, []string{"line\nname", "*.txt"}, head, false},
+			{sub, []string{"HEAD:./nested", "--", "f"}, []string{"f"}, relativeTree, true},
+			{sub, []string{"HEAD", "--"}, nil, head, false},
+			{sub, []string{"--"}, nil, "", false},
+			{sub, []string{"--", "--output=pwned", "x\xff"}, []string{"--output=pwned", "x\xff"}, "", false},
+			{r.Dir, []string{"sub", "--"}, nil, head, false},
+			{r.Dir, []string{"HEAD", "--", "sub"}, []string{"sub"}, head, false},
+			{r.Dir, []string{"./sub"}, []string{"./sub"}, "", false},
+			{sub, []string{"HEAD", "HEAD", "--", "missing"}, []string{"missing"}, head, false},
+		} {
+			scope, err := Resolve(ctx, Runner{Dir: c.dir}, c.args)
+			if err != nil {
+				t.Errorf("%v: %v", c.args, err)
+				continue
+			}
+			if !slices.Equal(scope.paths, c.paths) || scope.invocationDir != c.dir || scope.Runner.Dir != r.Dir ||
+				scope.Left != c.left || scope.LeftTree != c.tree {
+				t.Errorf("%v: scope = %+v, want paths %q from %q", c.args, scope, c.paths, c.dir)
+			}
+		}
+
+		working := Runner{Dir: sub}
+		if _, err := Resolve(ctx, working, []string{"HEAD", "--staged", "f"}); err != nil {
+			t.Errorf("staged before a path: %v", err)
+		}
+		for _, args := range [][]string{{"f", "--staged"}, {"HEAD", "f", "--staged"}} {
+			if _, _, err := r.gitRaw(sub, nil, append([]string{"diff", "--no-ext-diff"}, args...)...); err == nil {
+				t.Fatalf("Git accepted fixture arguments %q", args)
+			}
+			if _, err := Resolve(ctx, working, args); !errors.Is(err, ErrUsage) {
+				t.Errorf("%v: got %v, want an option ordering error", args, err)
+			}
+		}
+
+		for _, args := range [][]string{{"sub"}, {"HEAD", "sub"}, {"HEAD..HEAD"}, {"no-such-path"}} {
+			if args[0] == "HEAD..HEAD" {
+				r.write("HEAD..HEAD", "untracked")
+			}
+			if _, _, err := r.gitRaw(r.Dir, nil, append([]string{"diff", "--no-ext-diff"}, args...)...); err == nil {
+				t.Fatalf("Git accepted fixture arguments %q", args)
+			}
+			if _, err := Resolve(ctx, r.runner(), args); !errors.Is(err, ErrRevision) {
+				t.Errorf("%v: got %v, want ambiguity error", args, err)
+			}
 		}
 	})
 

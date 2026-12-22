@@ -38,6 +38,11 @@ type Scope struct {
 	// Root is the absolute top of the working tree. Runner runs from there.
 	Root   string
 	Runner Runner
+	// Reviews match revisions and paths in the caller's directory. History
+	// leaves the invocation fields empty and uses Runner's repository root.
+	invocationDir    string
+	invocationPrefix string
+	paths            []string
 	// TempDir holds the private index copy. An empty value uses os.TempDir.
 	TempDir string
 	// Left is a commit or tree ID. It is empty when comparing the index
@@ -88,7 +93,24 @@ func Resolve(ctx context.Context, r Runner, args []string) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	s.Form, s.Cached = req.form, req.form == Staged
+	if err := s.setInvocation(ctx, r); err != nil {
+		return Scope{}, err
+	}
+	s.Runner.Dir = s.invocationDir
+	s, err = s.resolveRequest(ctx, req)
+	if err != nil {
+		return Scope{}, err
+	}
+	s.Runner.Dir = s.Root
+	return s, nil
+}
+
+func (s Scope) resolveRequest(ctx context.Context, req comparisonRequest) (Scope, error) {
+	req, err := req.resolvePaths(ctx, s.Runner)
+	if err != nil {
+		return Scope{}, err
+	}
+	s.Form, s.Cached, s.paths = req.form, req.form == Staged, req.paths
 	if req.mergeBase {
 		return s.resolveExplicitMergeBase(ctx, req.left, req.right)
 	}
@@ -270,47 +292,6 @@ func openRepository(ctx context.Context, r Runner) (Scope, error) {
 		return Scope{}, fmt.Errorf("%w: unknown Git object format %q", ErrRepository, format)
 	}
 	return Scope{Root: root, Runner: runner, objectIDLength: width}, nil
-}
-
-type comparisonRequest struct {
-	form        Form
-	left, right string
-	mergeBase   bool
-}
-
-// parseArgs checks argument boundaries before attempting to resolve revisions.
-func parseArgs(args []string) (comparisonRequest, error) {
-	var req comparisonRequest
-	var revisions []string
-	for _, a := range args {
-		switch a {
-		case "--cached", "--staged":
-			req.form = Staged
-		case "--merge-base":
-			req.mergeBase = true
-		default:
-			if err := checkRevisionArg(a); err != nil {
-				return comparisonRequest{}, err
-			}
-			revisions = append(revisions, a)
-		}
-	}
-	if req.form == Staged && len(revisions) > 1 {
-		return comparisonRequest{}, fmt.Errorf("%w: staging accepts only one revision", ErrUsage)
-	}
-	switch len(revisions) {
-	case 0:
-		if req.mergeBase && req.form != Staged {
-			return comparisonRequest{}, fmt.Errorf("%w: --merge-base needs a revision", ErrUsage)
-		}
-	case 1:
-		req.left = revisions[0]
-	case 2:
-		req.form, req.left, req.right = Direct, revisions[0], revisions[1]
-	default:
-		return comparisonRequest{}, fmt.Errorf("%w: expected at most two revisions, got %d", ErrUsage, len(revisions))
-	}
-	return req, nil
 }
 
 func checkRevisionArg(a string) error {

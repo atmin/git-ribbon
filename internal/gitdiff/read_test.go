@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +252,81 @@ func TestRead(t *testing.T) {
 		}
 	})
 
+	t.Run("pathspecs select Git's paths from a subdirectory", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{
+			"root.txt": "root\n", "sub/old.txt": "rename\n", "sub/deleted.txt": "delete\n",
+			"sub/edited.txt": "old\n", "sub/weird\nname\t.txt": "old\n",
+			"sub/keep.md": "old\n", "sub/HEAD..foo": "old\n",
+		})
+		// Commit this name through the index. Some file systems reject non-UTF-8 names.
+		r.cacheinfo("100644", "sub/byte\xff.txt", "old\n")
+		r.git("commit", "--quiet", "-m", "file with a non-UTF-8 name")
+		sub := filepath.Join(r.Dir, "sub")
+		r.git("mv", "sub/old.txt", "sub/moved.txt")
+		remove(t, filepath.Join(r.Dir, "sub", "deleted.txt"))
+		for _, path := range []string{"root.txt", "sub/edited.txt", "sub/weird\nname\t.txt", "sub/keep.md", "sub/HEAD..foo"} {
+			r.write(path, "new\n")
+		}
+		for _, args := range [][]string{
+			nil, {"--"}, {"."}, {".."}, {"HEAD", "."}, {"HEAD", "--"}, {"HEAD", "--", "*.txt", ":!edited.txt"},
+			{"HEAD", "*.txt"}, {":(top)root.txt"}, {"HEAD..foo"}, {"weird\nname\t.txt"},
+			{"--", "byte\xff.txt"}, {"--", "missing"}, {"--", filepath.Join(r.Dir, "root.txt")},
+		} {
+			scope, err := Resolve(context.Background(), Runner{Dir: sub}, args)
+			if err != nil {
+				t.Fatalf("%v: %v", args, err)
+			}
+			files := readAll(t, scope)
+			var got strings.Builder
+			for _, f := range files {
+				got.WriteByte(f.Status)
+				if f.Status == 'R' || f.Status == 'C' {
+					got.WriteString(strconv.Itoa(f.Score))
+					got.WriteByte(0)
+					got.Write(f.OldPath)
+				}
+				got.WriteByte(0)
+				got.Write(f.NewPath)
+				got.WriteByte(0)
+			}
+			gitArgs := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", "-z"}, args...)
+			want := r.gitIn(sub, gitArgs...)
+			if got.String() != want {
+				t.Errorf("%v: statuses and paths %q, want %q", args, got.String(), want)
+			}
+		}
+	})
+
+	t.Run("relative diff selection keeps image paths rooted", func(t *testing.T) {
+		r := newRepo(t)
+		rootOld, rootNew := pngHeader(3, 2), pngHeader(4, 2)
+		subOld, subNew := pngHeader(5, 2), pngHeader(6, 2)
+		r.commit("base", map[string]string{"image.png": string(rootOld), "sub/image.png": string(subOld)})
+		r.write("image.png", string(rootNew))
+		r.write("sub/image.png", string(subNew))
+		sub := filepath.Join(r.Dir, "sub")
+		for _, relative := range []string{"false", "true"} {
+			r.git("config", "diff.relative", relative)
+			scope, err := Resolve(context.Background(), Runner{Dir: sub}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]pair{"sub/image.png": {present(string(subOld)), present(string(subNew))}}
+			if relative == "false" {
+				want["image.png"] = pair{present(string(rootOld)), present(string(rootNew))}
+			}
+			got := sourcesOf(t, scope, maxSourceBytes, nil)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("diff.relative=%s: sources %+v, want %+v", relative, got, want)
+			}
+			paths := r.gitIn(sub, "diff", "--name-only", "-z")
+			if relative == "false" && paths != "image.png\x00sub/image.png\x00" || relative == "true" && paths != "image.png\x00" {
+				t.Errorf("diff.relative=%s: Git paths %q", relative, paths)
+			}
+		}
+	})
+
 	t.Run("working tree side has zero IDs", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("base", map[string]string{"a": "1\n", "b": "2\n"})
@@ -400,7 +477,7 @@ func raw(status, path string) string {
 
 func testReadStream(t *testing.T) {
 	run := func(in string) error {
-		return readStream(strings.NewReader(in), func(f *File) error {
+		return readStream(strings.NewReader(in), "", func(f *File) error {
 			for {
 				sec, err := f.Next()
 				if err == io.EOF {
@@ -472,7 +549,7 @@ func testReadBoundedBody(t *testing.T) {
 	big := strings.Repeat("x", 3<<20)
 	in := raw("M", "f") + "\x00diff --git a/f b/f\nindex " + oid + ".." + oid + " 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n+" + big + "\n\\ No newline at end of file\n"
 	var total int
-	err := readStream(strings.NewReader(in), func(f *File) error {
+	err := readStream(strings.NewReader(in), "", func(f *File) error {
 		sec, err := f.Next()
 		if err != nil {
 			return err

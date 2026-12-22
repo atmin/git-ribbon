@@ -17,7 +17,7 @@ import (
 	"github.com/atmin/git-ribbon/internal/report"
 )
 
-const usage = `usage: git ribbon [<revision> | <left> <right> | [<left>]..[<right>] | [<left>]...[<right>]]
+const usage = `usage: git ribbon [<revision> | <left> <right> | [<left>]..[<right>] | [<left>]...[<right>]] [--] [<path>...]
        git ribbon --cached [<revision>]
        git ribbon [--cached] --merge-base <revision>
        git ribbon --cached --merge-base
@@ -41,8 +41,10 @@ const usage = `usage: git ribbon [<revision> | <left> <right> | [<left>]..[<righ
 
   git ribbon --history [<tip>] Browse first-parent history from a fixed tip.
 
-An omitted tip in a dotted comparison defaults to HEAD. Bare .. is reserved for paths.
+An omitted tip in a dotted comparison defaults to HEAD. Bare .. is a path.
 Direct, working tree and index comparisons also accept tree objects.
+Paths are relative to the caller's directory. Use -- to separate revisions
+from paths and to select filenames beginning with a dash.
 
 The private HTML file can include secrets from unchanged lines.
 `

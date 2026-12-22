@@ -77,24 +77,35 @@ func (r Runner) Output(ctx context.Context, stdin io.Reader, args ...string) ([]
 
 // output also returns bounded diagnostics from successful Git calls.
 func (r Runner) output(ctx context.Context, stdin io.Reader, args ...string) ([]byte, string, error) {
+	var out bytes.Buffer
+	diagnostics, err := r.run(ctx, stdin, &out, args...)
+	if err != nil {
+		var exit *GitError
+		if !errors.As(err, &exit) {
+			return nil, diagnostics, err
+		}
+	}
+	return out.Bytes(), diagnostics, err
+}
+
+// run collects bounded diagnostics. A nil stdout discards the command output.
+func (r Runner) run(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) (string, error) {
 	cmd := r.Command(ctx, args...)
 	cmd.Stdin = stdin
-	var out bytes.Buffer
 	stderr := &limitedBuffer{max: maxStderr}
-	cmd.Stdout, cmd.Stderr = &out, stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	diagnostics := strings.TrimSpace(stderr.String())
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, diagnostics, ctx.Err()
+			return diagnostics, ctx.Err()
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return out.Bytes(), diagnostics, &GitError{Args: args, ExitCode: exit.ExitCode(), Stderr: diagnostics}
+			return diagnostics, &GitError{Args: args, ExitCode: exit.ExitCode(), Stderr: diagnostics}
 		}
-		return nil, diagnostics, err
 	}
-	return out.Bytes(), diagnostics, nil
+	return diagnostics, err
 }
 
 // Check requires Git 2.45 or newer with the --no-lazy-fetch option.

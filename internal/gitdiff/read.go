@@ -93,6 +93,13 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	runner := s.Runner
+	if s.invocationDir != "" {
+		runner.Dir = s.invocationDir
+	}
+	prefix, relative, err := readRelative(ctx, runner, s.invocationPrefix)
+	if err != nil {
+		return err
+	}
 	if s.Form == Working {
 		// `git diff` against the working tree refreshes stat data in the index
 		// even with GIT_OPTIONAL_LOCKS=0. Let it refresh a private copy.
@@ -102,8 +109,12 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 		}
 		defer cleanup()
 	}
-	args := append(append([]string{}, readArgs...), s.DiffArgs()...)
-	cmd := runner.Command(ctx, append(args, "--")...)
+	args := slices.Clone(readArgs)
+	if relative != "" {
+		args = append(args, relative)
+	}
+	args = append(append(append(args, s.DiffArgs()...), "--"), s.paths...)
+	cmd := runner.Command(ctx, args...)
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
@@ -113,7 +124,7 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	perr := readStream(stdout, visit)
+	perr := readStream(stdout, prefix, visit)
 	if perr != nil {
 		cancel()
 	}
@@ -129,6 +140,29 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 		return parent
 	}
 	return werr
+}
+
+// readRelative pins the format used by Git before interpreting its paths.
+func readRelative(ctx context.Context, runner Runner, prefix string) (string, string, error) {
+	if prefix == "" {
+		return "", "", nil
+	}
+	out, err := runner.Output(ctx, nil, "config", "--type=bool", "--get", "diff.relative")
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) && ge.ExitCode == 1 && ge.Stderr == "" {
+			return "", "--no-relative", nil
+		}
+		return "", "", err
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "true":
+		return prefix, "--relative", nil
+	case "false":
+		return "", "--no-relative", nil
+	default:
+		return "", "", fmt.Errorf("unexpected Git diff.relative value %q", out)
+	}
 }
 
 // privateIndex points r at a temporary copy of the index. A repository with no
@@ -185,7 +219,7 @@ func copyFile(path string, src io.Reader) error {
 }
 
 // readStream is Read without the process.
-func readStream(r io.Reader, visit func(*File) error) error {
+func readStream(r io.Reader, prefix string, visit func(*File) error) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	files, err := readRaw(br)
 	if err != nil {
@@ -195,9 +229,13 @@ func readStream(r io.Reader, visit func(*File) error) error {
 	if b, _ := br.Peek(1); len(b) == 1 && b[0] == 0 {
 		br.Discard(1)
 	}
-	p := &patch{br: br}
+	p := &patch{br: br, prefix: prefix}
 	for i, f := range files {
 		f.Ordinal, f.p = i, p
+		if prefix != "" {
+			f.OldPath = append([]byte(prefix), f.OldPath...)
+			f.NewPath = append([]byte(prefix), f.NewPath...)
+		}
 		if f.Status == 'T' {
 			f.want = 2
 		} else {
@@ -220,7 +258,10 @@ func readStream(r io.Reader, visit func(*File) error) error {
 	return nil
 }
 
-type patch struct{ br *bufio.Reader }
+type patch struct {
+	br     *bufio.Reader
+	prefix string
+}
 
 // readRaw reads every raw record. The records are small, one per file.
 func readRaw(br *bufio.Reader) ([]*File, error) {
@@ -425,7 +466,10 @@ func (f *File) Next() (*Section, error) {
 // check compares a section with the raw record it belongs to.
 func (f *File) check(sec *Section) error {
 	oldID, newID, oldMode, newMode := f.OldID, f.NewID, f.OldMode, f.NewMode
-	oldName, newName := f.OldPath, f.NewPath
+	// Git's patch uses the raw names. File paths exposed to the caller
+	// include the prefix so a validated name can be read from the root.
+	prefix := len(f.p.prefix)
+	oldName, newName := f.OldPath[prefix:], f.NewPath[prefix:]
 	for _, l := range sec.Header[1:] {
 		switch {
 		case strings.HasPrefix(l, "deleted file mode "):
