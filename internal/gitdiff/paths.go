@@ -87,7 +87,7 @@ func isFileFilter(arg string) bool {
 	case "--pickaxe-all", "--pickaxe-regex", "--find-renames", "--no-renames":
 		return true
 	}
-	return strings.HasPrefix(arg, "--diff-filter=") || strings.HasPrefix(arg, "--find-renames=") ||
+	return isWhitespaceFilter(arg) || strings.HasPrefix(arg, "--diff-filter=") || strings.HasPrefix(arg, "--find-renames=") ||
 		strings.HasPrefix(arg, "-S") || strings.HasPrefix(arg, "-G") || strings.HasPrefix(arg, "-M")
 }
 

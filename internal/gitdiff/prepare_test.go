@@ -202,6 +202,75 @@ func TestPrepare(t *testing.T) {
 		}
 	})
 
+	t.Run("whitespace filters use numbered excerpts with actual side bytes", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{
+			"mix":    "keep  spaces\nold\r\nnear  context\r\nlast",
+			"insert": "before\nafter\n", "delete": "before\ngone\nafter\n",
+		})
+		r.write("mix", "keep spaces\nnew\r\nnear context\r\nlast!")
+		r.write("insert", "before\ninserted\nafter\n")
+		r.write("delete", "before\nafter\n")
+		expected := map[string][]Excerpt{
+			"mix": {
+				{OldStart: 2, OldCount: 1, NewStart: 2, NewCount: 1, Original: "old\r\n", Edits: []Edit{{Remove: 1, Insert: "new\r\n"}}},
+				{OldStart: 4, OldCount: 1, NewStart: 4, NewCount: 1, Original: "last", Edits: []Edit{{Remove: 1, Insert: "last!"}}},
+			},
+			"insert": {{OldStart: 2, NewStart: 2, NewCount: 1, Edits: []Edit{{Insert: "inserted\n"}}}},
+			"delete": {{OldStart: 2, OldCount: 1, NewStart: 2, Original: "gone\n", Edits: []Edit{{Remove: 1}}}},
+		}
+		got := prepareAll(t, r.scope("-w"))
+		if len(got) != len(expected) {
+			t.Fatalf("got %+v", got)
+		}
+		for _, p := range got {
+			if p.Record != nil || p.Excerpt == nil || p.Info.Kind != "excerpt" ||
+				!strings.Contains(strings.ToLower(p.Info.Reason), "whitespace") ||
+				!reflect.DeepEqual(p.Excerpt.Excerpts, expected[p.Path]) {
+				t.Errorf("%s: got %+v and excerpt %+v, want %+v", p.Path, p.Info, p.Excerpt, expected[p.Path])
+			}
+		}
+	})
+
+	t.Run("whitespace excerpts reject removed text that differs from the original", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"small": "old\n", "long": "old\n" + strings.Repeat("x\n", MaxSideLines)})
+		for _, path := range []string{"small", "long"} {
+			hunks, err := ParseHunks(strings.NewReader("@@ -1 +1 @@\n-wrong\n+new\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &File{
+				Status: 'M', OldMode: "100644", NewMode: "100644",
+				OldID: r.git("rev-parse", "HEAD:"+path), OldPath: []byte(path), NewPath: []byte(path),
+				filtered: &filteredStat{counts: Counts{Additions: 1, Removals: 1}},
+			}
+			if _, err := Classify(context.Background(), r.runner(), f, *hunks); !errors.Is(err, ErrMismatch) {
+				t.Errorf("%s: got %v, want %v", path, err, ErrMismatch)
+			}
+		}
+	})
+
+	t.Run("each whitespace switch leaves its ignored-only change out", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{
+			"any": "a b\n", "amount": "a b\n", "line-end": "a\n", "crlf": "a\r\n",
+		})
+		r.write("any", "ab\n")
+		r.write("amount", "a  b\n")
+		r.write("line-end", "a \n")
+		r.write("crlf", "a\n")
+		for _, c := range []struct{ flag, path string }{
+			{"-w", "any"}, {"--ignore-all-space", "any"},
+			{"-b", "amount"}, {"--ignore-space-change", "amount"},
+			{"--ignore-space-at-eol", "line-end"}, {"--ignore-cr-at-eol", "crlf"},
+		} {
+			if got := prepareAll(t, r.scope(c.flag, "--", c.path)); len(got) != 0 {
+				t.Errorf("%s %s: got %+v", c.flag, c.path, got)
+			}
+		}
+	})
+
 	t.Run("commit and range", func(t *testing.T) {
 		r := newRepo(t)
 		base := numbered(30, "n")

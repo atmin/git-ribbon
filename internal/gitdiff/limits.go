@@ -38,6 +38,7 @@ const (
 	ReasonRename       = "the file was renamed without text changes"
 	ReasonMode         = "only the file mode changed"
 	ReasonNoTextChange = "no changed lines"
+	ReasonWhitespace   = "whitespace filtering shows only changed lines"
 )
 
 func grouped(n int64) string {
@@ -136,6 +137,12 @@ func Classify(ctx context.Context, r Runner, f *File, hunks Hunks) (Prepared, er
 		return summary(hunks.Unsupported)
 	}
 	info.Counts = &Counts{}
+	for _, h := range hunks.List {
+		for _, run := range h.Runs {
+			info.Counts.Additions += run.Inserted
+			info.Counts.Removals += run.Removed
+		}
+	}
 	if len(hunks.List) == 0 {
 		switch {
 		case f.Status == 'A' || f.Status == 'D':
@@ -146,12 +153,6 @@ func Classify(ctx context.Context, r Runner, f *File, hunks Hunks) (Prepared, er
 			return summary(ReasonMode)
 		default:
 			return summary(ReasonNoTextChange)
-		}
-	}
-	for _, h := range hunks.List {
-		for _, run := range h.Runs {
-			info.Counts.Additions += run.Inserted
-			info.Counts.Removals += run.Removed
 		}
 	}
 	// The old blob may exceed the size limit. Check the visible old rows
@@ -165,6 +166,7 @@ func Classify(ctx context.Context, r Runner, f *File, hunks Hunks) (Prepared, er
 	}
 
 	var original, reason string
+	originalAvailable := true
 	if f.OldMode != "000000" {
 		body, size, err := readOriginal(ctx, r, f.OldID)
 		if err != nil {
@@ -173,21 +175,27 @@ func Classify(ctx context.Context, r Runner, f *File, hunks Hunks) (Prepared, er
 		if reason := textReason(body); reason != "" {
 			return summary(reason)
 		}
+		originalAvailable = size <= MaxSideBytes
 		reason = sideLimit("old", size, 1+bytes.Count(body, []byte{'\n'}))
-		if reason == "" {
+		if reason == "" || (f.filtered != nil && originalAvailable) {
 			original = string(body)
 		}
 	}
-	if reason == "" {
+	if reason == "" || (f.filtered != nil && originalAvailable) {
 		edits, err := buildEdits(original, hunks.List, 1)
 		if err != nil {
 			return Prepared{}, fmt.Errorf("%w: %s", err, info.NewName)
 		}
-		rec := &Record{OldName: info.OldName, NewName: info.NewName, Original: original, Edits: edits}
-		if reason = checkResult(rec); reason == "" {
-			info.Kind, info.Changes = "full", len(edits)
-			return Prepared{Info: info, Record: rec}, nil
+		if f.filtered == nil {
+			rec := &Record{OldName: info.OldName, NewName: info.NewName, Original: original, Edits: edits}
+			if reason = checkResult(rec); reason == "" {
+				info.Kind, info.Changes = "full", len(edits)
+				return Prepared{Info: info, Record: rec}, nil
+			}
 		}
+	}
+	if f.filtered != nil {
+		reason = ReasonWhitespace
 	}
 
 	spans, err := excerpts(hunks.List)

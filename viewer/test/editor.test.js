@@ -317,6 +317,30 @@ test("token selections keep exact comment ranges", async (t) => {
   assert.ok(!markdown.includes("gr-syntax"));
 });
 
+test("whitespace excerpts copy exact rows from the selected side", async (t) => {
+  const { viewer, hover, get, type, review } = await setup(t, {
+    reason: "whitespace filtering shows only changed lines",
+    excerpts: [
+      { oldStart: 2, oldCount: 1, newStart: 2, newCount: 1, original: "old\r\n", edits: [[0, 1, "new\r\n"]] },
+      { oldStart: 4, oldCount: 1, newStart: 4, newCount: 1, original: "last", edits: [[0, 1, "last!"]] },
+    ],
+  });
+  assert.equal(viewer.lineAt("old", 3), null);
+  assert.equal(viewer.lineAt("new", 3), null);
+  for (const [side, line, excerpt] of [["old", 2, "old\r\n"], ["new", 2, "new\r\n"], ["new", 4, "last!"]]) {
+    hover(side, line).click();
+    assert.equal(review.draft.side, side);
+    assert.equal(review.draft.first, line);
+    assert.equal(review.draft.excerpt, excerpt);
+    type(side + " text");
+    get("save").click();
+  }
+  const markdown = formatReview({ scope: { title: "Work", left: "a".repeat(40) }, files: [{ oldName: "before", newName: "after" }] }, review.list());
+  assert.ok(markdown.includes("### Old line 2\n\n```\nold\r\n```"));
+  assert.ok(markdown.includes("### New line 2\n\n```\nnew\r\n```"));
+  assert.ok(markdown.includes("### New line 4\n\n```\nlast!\n```\n\n*No newline at end of file.*"));
+});
+
 test("one omitted line still breaks an otherwise consecutive Unified range", async (t) => {
   const [a, b] = reduced.excerpts;
   const { viewer, select, hover, review, get } = await setup(t, {

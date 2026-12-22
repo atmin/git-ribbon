@@ -738,6 +738,67 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("whitespace filtering leaves only numbered changed rows", func(t *testing.T) {
+		dir := filepath.Join(home, "whitespace")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		g := func(args ...string) string { return gitIn(dir, args...) }
+		g("init", "--quiet", "--initial-branch=main")
+		g("config", "user.name", "Reviewer")
+		g("config", "user.email", "test@example.invalid")
+		put := func(path, text string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(dir, path), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put("ignored", "a  b\n")
+		put("visible", "keep  spaces\nold\n")
+		g("add", ".")
+		g("commit", "-qm", "base")
+		put("ignored", "a b\n")
+		put("visible", "keep spaces\nnew\n")
+		before := snapshot(t, dir)
+		if code := run(ctx, []string{"-w", "--", "ignored"}, commandForTest(t)); code != 0 || out.String() != "No changes.\n" {
+			t.Fatalf("ignored comparison: code %d, out %q, stderr %q", code, out.String(), diagnostics.String())
+		}
+		emptyDir(t)
+		cmd := commandForTest(t)
+		opened := false
+		cmd.open = func(_ context.Context, path string) error {
+			opened = true
+			defer os.Remove(path)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			index := decodeElement(t, data, "index")
+			files := index["files"].([]any)
+			if len(files) != 1 {
+				t.Fatalf("files %v, want only visible", files)
+			}
+			file := files[0].(map[string]any)
+			if file["kind"] != "excerpt" || file["newName"] != "visible" {
+				t.Errorf("file %v, want a numbered excerpt", file)
+			}
+			record := decodeElement(t, data, "file-0")
+			row := record["excerpts"].([]any)[0].(map[string]any)
+			if row["oldStart"] != float64(2) || row["newStart"] != float64(2) || row["original"] != "old\n" {
+				t.Errorf("incorrect excerpt %v", row)
+			}
+			return nil
+		}
+		if code := run(ctx, []string{"-w"}, cmd); code != 0 || !opened {
+			t.Errorf("code %d, out %q, stderr %q", code, out.String(), diagnostics.String())
+		}
+		emptyDir(t)
+		if !reflect.DeepEqual(before, snapshot(t, dir)) {
+			t.Fatal("review changed the repository")
+		}
+	})
+
 	t.Run("platform openers get the absolute path as a single argument", func(t *testing.T) {
 		path := filepath.Join(tmp, "A $file.html")
 		for platform, want := range map[string]string{"darwin": "open", "linux": "xdg-open"} {

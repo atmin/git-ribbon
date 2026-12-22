@@ -397,6 +397,177 @@ func TestRead(t *testing.T) {
 		}
 	})
 
+	t.Run("whitespace filters omit only Git's ignored paths", func(t *testing.T) {
+		r := newRepo(t)
+		odd := "04-byte\ttab\nfile"
+		base := r.commit("base", map[string]string{
+			"00-ignored": "a  b\r\n", "02-ignored": "a  b\r\n", "09-ignored": "a  b\r\n",
+			"01-visible": "old\n", odd: "old\n", "05-mode": "mode\n", "06-type": "old\n",
+			"07-empty": "", "08-old\tname": "rename\n",
+		})
+		for _, name := range []string{"00-ignored", "02-ignored", "09-ignored"} {
+			r.write(name, "a b\n")
+		}
+		for _, name := range []string{"01-visible", odd} {
+			r.write(name, "new\n")
+		}
+		if err := os.Chmod(filepath.Join(r.Dir, "05-mode"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		remove(t, filepath.Join(r.Dir, "06-type"))
+		if err := os.Symlink("01-visible", filepath.Join(r.Dir, "06-type")); err != nil {
+			t.Fatal(err)
+		}
+		remove(t, filepath.Join(r.Dir, "07-empty"))
+		r.git("mv", "08-old\tname", "08-new\nname")
+		want := []string{"01-visible", odd, "05-mode", "06-type", "07-empty", "08-new\nname"}
+		check := func(extra []string) {
+			t.Helper()
+			args := append([]string{"-w"}, extra...)
+			scope := r.scope(args...)
+			var paths []string
+			for i, file := range readAll(t, scope) {
+				paths = append(paths, string(file.NewPath))
+				if file.Ordinal != i {
+					t.Errorf("%v: nonconsecutive ordinal %d for %q", args, file.Ordinal, file.NewPath)
+				}
+			}
+			if !slices.Equal(paths, want) {
+				t.Errorf("%v: paths %q, want %q", args, paths, want)
+			}
+			// Compare Git's own numstat membership without Ribbon's decoder.
+			stat := r.git(append([]string{"diff", "--numstat", "-z", "-w"}, extra...)...)
+			for _, name := range want {
+				if !strings.Contains(stat, name+"\x00") {
+					t.Errorf("%v: Git did not retain %q in %q", args, name, stat)
+				}
+			}
+			for _, name := range []string{"00-ignored", "02-ignored", "09-ignored"} {
+				if strings.Contains(stat, name+"\x00") {
+					t.Errorf("%v: Git retained ignored %q in %q", args, name, stat)
+				}
+			}
+			if got := readAll(t, r.scope(append(args, "--", "00-ignored")...)); len(got) != 0 {
+				t.Errorf("%v: ignored-only diff = %+v", args, got)
+			}
+		}
+		check([]string{"HEAD"})
+		r.git("add", "--all")
+		check([]string{"--cached"})
+		tip := r.commit("after", nil)
+		check([]string{base, tip})
+		if got := readAll(t, r.scope("-w")); len(got) != 0 {
+			t.Fatalf("clean comparison = %+v", got)
+		}
+	})
+
+	t.Run("whitespace patches honor each file's configured algorithm", func(t *testing.T) {
+		r := newRepo(t)
+		base := r.commit("base", map[string]string{
+			".gitattributes": "z diff=custom\n",
+			"a":              "a\na\nd\nb\nd\nb\nd\n", "z": "old\n",
+		})
+		tip := r.commit("change", map[string]string{
+			"a": "c\nd\nc\nd\na\nb\na\n", "z": "new\n",
+		})
+		r.git("config", "diff.custom.algorithm", "histogram")
+		want := r.git("diff", "--numstat", "-w", base, tip)
+		if want != "4\t4\ta\n1\t1\tz" {
+			t.Fatalf("unexpected Git numstat: %q", want)
+		}
+		command := []string{"-w", base, tip}
+		var counts strings.Builder
+		for _, got := range prepareAll(t, r.scope(command...)) {
+			fmt.Fprintf(&counts, "%d\t%d\t%s\n", got.Info.Counts.Additions, got.Info.Counts.Removals, got.Path)
+		}
+		if strings.TrimSuffix(counts.String(), "\n") != want {
+			t.Errorf("filtered counts %q, want %q", counts.String(), want)
+		}
+	})
+
+	t.Run("whitespace passes reject intervening working edits", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"ignored": "before\n", "visible": "before\n", "clean": "before\n"})
+		r.write("visible", "after\n")
+		bin := filepath.Join(t.TempDir(), "git")
+		script := `#!/bin/sh
+git "$@" || exit $?
+for option do
+  if [ "$option" = "--numstat" ]; then
+    printf 'before    \n' > "$RIBBON_TEST_EDIT"
+  fi
+done
+`
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"ignored", "clean"} {
+			t.Run(name, func(t *testing.T) {
+				r.write("ignored", "before \n")
+				r.write("clean", "before\n")
+				t.Setenv("RIBBON_TEST_EDIT", filepath.Join(r.Dir, name))
+				scope := r.scope("-w")
+				scope.Runner.Git = bin
+				err := Read(context.Background(), scope, func(*File) error { return nil })
+				if !errors.Is(err, ErrMismatch) {
+					t.Errorf("intervening edit of %s: got %v, want ErrMismatch", name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("filtered binary metadata retains pure renames modes and empty files", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("base", map[string]string{
+			".gitattributes": "*.bin -diff\n",
+			"chmod":          "\x00mode", "old\tname": "\x00rename", "removed.bin": "",
+			"large-chmod": strings.Repeat("\x00", maxSourceBytes+1),
+		})
+		if err := os.Chmod(filepath.Join(r.Dir, "chmod"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		check := func(args []string, paths []string) {
+			t.Helper()
+			got := readAll(t, r.scope(args...))
+			if len(got) != len(paths) {
+				t.Fatalf("%v: files %v, want %q", args, got, paths)
+			}
+			for i, path := range paths {
+				if f := got[i]; string(f.NewPath) != path || len(f.sections) != 1 || f.sections[0].binary {
+					t.Errorf("%v: file %+v, want metadata for %s", args, f, path)
+				}
+			}
+		}
+		check([]string{"-w", "--", "chmod"}, []string{"chmod"})
+		if err := os.Chmod(filepath.Join(r.Dir, "large-chmod"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		check([]string{"-w", "--", "large-chmod"}, []string{"large-chmod"})
+		// Older Git reports a zero working ID even if the chmod also
+		// changes bytes. Mode lines alone cannot prove a metadata-only patch.
+		r.write("chmod", "\x00changed")
+		oid := r.git("rev-parse", "HEAD:chmod")
+		raw := fmt.Sprintf(":100644 100755 %s %s M\x00chmod\x00", oid, strings.Repeat("0", len(oid)))
+		input := filteredStreams{
+			records: raw,
+			stats:   "-\t-\tchmod\x00",
+			patch:   "diff --git a/chmod b/chmod\nold mode 100644\nnew mode 100755\n",
+		}
+		ctx := context.Background()
+		scope := r.scope("-w")
+		err := readFiltered(ctx, scope, input.read, "", func(*File) error { return nil })
+		if !errors.Is(err, ErrMismatch) {
+			t.Errorf("truncated working binary chmod: got %v, want ErrMismatch", err)
+		}
+		r.write("chmod", "\x00mode")
+		r.git("mv", "old\tname", "new\nname")
+		remove(t, filepath.Join(r.Dir, "removed.bin"))
+		r.write("added.bin", "")
+		r.git("add", "--all")
+		check([]string{"--cached", "-w", "--", "chmod", "old\tname", "new\nname"}, []string{"chmod", "new\nname"})
+		check([]string{"--cached", "--no-renames", "-w", "--", "*.bin"}, []string{"added.bin", "removed.bin"})
+	})
+
 	t.Run("regex filters use Git's character locale", func(t *testing.T) {
 		const utf8 = "C.UTF-8"
 		locale := exec.Command("locale", "charmap")
@@ -607,11 +778,87 @@ func TestRead(t *testing.T) {
 		}
 	})
 
+	t.Run("filtered stream requires independent numstat matches", func(t *testing.T) {
+		const stat = "1\t1\tf\x00"
+		textPatch := "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n"
+		before := raw("M", "ignored")
+		file := raw("M", "f")
+		mode := strings.Replace(raw("M", "mode"), "100644 100644", "100644 100755", 1)
+		rename := strings.TrimSuffix(raw("R100", "before"), "\x00") + "\x00after\x00"
+		run := func(input filteredStreams) ([]string, error) {
+			var paths []string
+			ctx := context.Background()
+			scope := Scope{Form: Direct}
+			err := readFiltered(ctx, scope, input.read, "", func(f *File) error {
+				paths = append(paths, string(f.NewPath))
+				_, err := Prepare(ctx, scope, f)
+				return err
+			})
+			return paths, err
+		}
+		for _, good := range []filteredStreams{{}, {records: before}} {
+			if paths, err := run(good); err != nil || len(paths) != 0 {
+				t.Errorf("empty filtered stream %+v: paths %q, err %v", good, paths, err)
+			}
+		}
+		large := "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-" + strings.Repeat("x", MaxLineBytes+1) + "\n"
+		if paths, err := run(filteredStreams{file, stat, large + "+b\n"}); err != nil || len(paths) != 1 {
+			t.Errorf("over-limit patch with both rows: paths %q, err %v", paths, err)
+		}
+		binaryMode := strings.Replace(mode, strings.Repeat("a", 40)+" M", strings.Repeat("b", 40)+" M", 1)
+		modeOnly := "diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n"
+		for name, input := range map[string]filteredStreams{
+			"truncated text chmod after diff header":    {mode, "0\t0\tmode\x00", "diff --git a/mode b/mode\n"},
+			"truncated text rename metadata":            {rename, "0\t0\t\x00before\x00after\x00", "diff --git a/before b/after\nsimilarity index 100%\nrename from before\n"},
+			"truncated changed binary after mode lines": {binaryMode, "-\t-\tmode\x00", modeOnly},
+			"over-limit patch missing a row":            {file, stat, large},
+			"unexpected raw data":                       {before + "\x00", "", ""},
+			"truncated path":                            {file, "1\t1\tf", ""},
+			"wrong path":                                {file, "1\t1\tother\x00", textPatch},
+			"malformed counts":                          {file, "-\t1\tf\x00", textPatch},
+			"noncanonical counts":                       {file, "+1\t1\tf\x00", textPatch},
+			"unexpected context":                        {file, stat, "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n keep\n-a\n+b\n"},
+			"wrong counts":                              {file, "2\t1\tf\x00", textPatch},
+			"omitted mode change":                       {mode + file, stat, textPatch},
+			"omitted addition":                          {raw("A", "other") + file, stat, textPatch},
+			"wrong rename pair":                         {rename, "0\t0\t\x00wrong\x00after\x00", ""},
+			"rename requires a pair":                    {rename, "0\t0\tafter\x00", ""},
+			"duplicate stat":                            {file, stat + stat, textPatch},
+			"duplicate raw path":                        {file + file, stat, textPatch},
+			"without patch":                             {file, stat, ""},
+			"with truncated patch":                      {file, stat, strings.TrimSuffix(textPatch, "+b\n")},
+			"binary count for text":                     {file, "-\t-\tf\x00", textPatch},
+		} {
+			if _, err := run(input); !errors.Is(err, ErrMismatch) && !errors.Is(err, ErrTruncated) {
+				t.Errorf("%s: got %v, want ErrMismatch or ErrTruncated", name, err)
+			}
+		}
+	})
+
 	t.Run("stream", testReadStream)
 	t.Run("bounded body", testReadBoundedBody)
 }
 
-// stream is a hand-written output of the diff command.
+type filteredStreams struct {
+	records, stats, patch string
+}
+
+func (f filteredStreams) read(output, _ []string, consume func(io.Reader) error) error {
+	var input string
+	switch output[0] {
+	case "--raw":
+		input = f.records
+	case "--numstat":
+		input = f.stats
+	case "-p":
+		input = f.patch
+	default:
+		panic("unexpected Git output format")
+	}
+	return consume(strings.NewReader(input))
+}
+
+// raw is a hand-written raw record.
 func raw(status, path string) string {
 	oid := strings.Repeat("a", 40)
 	return ":100644 100644 " + oid + " " + oid + " " + status + "\x00" + path + "\x00"
@@ -619,7 +866,7 @@ func raw(status, path string) string {
 
 func testReadStream(t *testing.T) {
 	run := func(in string) error {
-		return readStream(strings.NewReader(in), "", func(f *File) error {
+		return readStream(strings.NewReader(in), patch{}, func(f *File) error {
 			for {
 				sec, err := f.Next()
 				if err == io.EOF {
@@ -691,7 +938,7 @@ func testReadBoundedBody(t *testing.T) {
 	big := strings.Repeat("x", 3<<20)
 	in := raw("M", "f") + "\x00diff --git a/f b/f\nindex " + oid + ".." + oid + " 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n+" + big + "\n\\ No newline at end of file\n"
 	var total int
-	err := readStream(strings.NewReader(in), "", func(f *File) error {
+	err := readStream(strings.NewReader(in), patch{}, func(f *File) error {
 		sec, err := f.Next()
 		if err != nil {
 			return err

@@ -48,6 +48,8 @@ from paths and to select filenames beginning with a dash.
 
 Filter changes with --diff-filter, -S or -G, --pickaxe-all and --pickaxe-regex.
 Control rename detection with -M, --find-renames and --no-renames.
+Show changed lines with -w, -b, --ignore-all-space, --ignore-space-change,
+--ignore-space-at-eol or --ignore-cr-at-eol.
 
 The private HTML file can include secrets from unchanged lines.
 `

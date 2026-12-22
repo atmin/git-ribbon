@@ -3,7 +3,12 @@ package gitdiff
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -48,12 +53,12 @@ var (
 // cannot be read are described by a Reason. Only cancellation and failures to
 // start Git are errors. It never writes to the repository.
 func binarySources(ctx context.Context, s Scope, f *File, limit int64) (oldSide, newSide binarySide, err error) {
-	if oldSide, err = readSide(ctx, s, f.OldMode, f.OldID, "", f.OldPath, limit); err != nil {
+	if oldSide, err = readSide(ctx, s, f.OldMode, f.OldID, nil, f.OldPath, limit); err != nil {
 		return binarySide{}, binarySide{}, err
 	}
-	workingID := ""
+	var workingID *string
 	if s.Form == Working {
-		workingID = f.rightID
+		workingID = &f.rightID
 	}
 	if newSide, err = readSide(ctx, s, f.NewMode, f.NewID, workingID, f.NewPath, limit); err != nil {
 		return binarySide{}, binarySide{}, err
@@ -127,9 +132,9 @@ func validID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == "" && !isZeroID(id)
 }
 
-// readSide reads one side. A raw ID of zero means the working file, which is
-// trusted only when workingID, the hash that the patch gave it, matches.
-func readSide(ctx context.Context, s Scope, mode, rawID, workingID string, path []byte, limit int64) (binarySide, error) {
+// readSide reads a blob unless workingID points to the working file hash
+// supplied by the patch. In that case it verifies the current file bytes.
+func readSide(ctx context.Context, s Scope, mode, rawID string, workingID *string, path []byte, limit int64) (binarySide, error) {
 	if err := ctx.Err(); err != nil {
 		return binarySide{}, err
 	}
@@ -142,16 +147,16 @@ func readSide(ctx context.Context, s Scope, mode, rawID, workingID string, path 
 	}
 	// A shorter ID can be an abbreviation that Git resolves.
 	full := func(id string) bool { return validID(id) && len(id) == s.objectIDLength }
-	if !isZeroID(rawID) {
-		if !full(rawID) {
+	if workingID != nil {
+		if !full(*workingID) || len(rawID) != s.objectIDLength || !(isZeroID(rawID) || rawID == *workingID) {
 			return unreadable(ReasonUnavailable)
 		}
-		return readBlob(ctx, s.Runner, rawID, limit)
+		return readWorking(ctx, s, path, *workingID, limit)
 	}
-	if !full(workingID) {
+	if !full(rawID) {
 		return unreadable(ReasonUnavailable)
 	}
-	return readWorking(ctx, s, path, workingID, limit)
+	return readBlob(ctx, s.Runner, rawID, limit)
 }
 
 // readBlob asks for the size first and reads at most that many bytes.
@@ -207,55 +212,111 @@ func readWorking(ctx context.Context, s Scope, path []byte, id string, limit int
 	return binarySide{Present: true, Size: size, Data: data}, nil
 }
 
-// readRegular reads the regular file at the relative path under dir. Each
-// component must be a real directory, or a regular file at the end. The opened
-// file and the whole chain must be the same before and after the read.
-func readRegular(dir, rel string, limit int64) ([]byte, int64, error) {
+// readRegular reads up to limit bytes from a stable, root-confined file.
+func readRegular(dir, rel string, limit int64) (data []byte, size int64, err error) {
+	size, err = withStableRegular(dir, rel, func(f *os.File, size int64) (int64, error) {
+		if size > limit {
+			return 0, errTooLarge
+		}
+		var err error
+		data, err = io.ReadAll(io.LimitReader(f, size+1))
+		return int64(len(data)), err
+	})
+	if err != nil {
+		return nil, size, err
+	}
+	return data, size, nil
+}
+
+// hashWorking verifies a Git blob ID without retaining the file bytes. The
+// preview limit does not apply when only the identity is needed.
+func hashWorking(ctx context.Context, dir, rel string, idWidth int) (string, error) {
+	var h hash.Hash = sha1.New()
+	if idWidth == sha256.Size*2 {
+		h = sha256.New()
+	}
+	_, err := withStableRegular(dir, rel, func(f *os.File, size int64) (int64, error) {
+		fmt.Fprintf(h, "blob %d\x00", size)
+		reader := io.LimitReader(f, size+1)
+		buf := make([]byte, 32<<10)
+		var total int64
+		for {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			n, err := reader.Read(buf)
+			h.Write(buf[:n])
+			total += int64(n)
+			if err == io.EOF {
+				return total, nil
+			}
+			if err != nil {
+				return total, err
+			}
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func workingParts(rel string) ([]string, error) {
 	parts := strings.Split(rel, "/")
 	for _, p := range parts {
 		if p == "" || p == "." || p == ".." {
-			return nil, 0, errUnsafe
+			return nil, errUnsafe
 		}
+	}
+	return parts, nil
+}
+
+// withStableRegular requires a real directory at each prefix and a regular
+// file at the end. The descriptor and path chain must stay stable.
+func withStableRegular(dir, rel string, read func(*os.File, int64) (int64, error)) (int64, error) {
+	parts, err := workingParts(rel)
+	if err != nil {
+		return 0, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	defer root.Close()
 	chain, err := lstatChain(root, parts)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	defer f.Close()
 	before, err := f.Stat()
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	if !before.Mode().IsRegular() || !os.SameFile(before, chain[len(chain)-1]) {
-		return nil, 0, errUnsafe
+		return 0, errUnsafe
 	}
 	size := before.Size()
 	if size < 0 || size > maxSafeSize {
-		return nil, 0, errUnsafe
+		return 0, errUnsafe
 	}
-	if size > limit {
-		if err := stable(root, parts, chain, f, before); err != nil {
-			return nil, 0, err
-		}
-		return nil, size, errTooLarge
+	n, err := read(f, size)
+	if err != nil && err != errTooLarge {
+		return 0, err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, size+1))
+	if stableErr := stable(root, parts, chain, f, before); stableErr != nil {
+		return 0, stableErr
+	}
 	if err != nil {
-		return nil, 0, err
+		return size, err
 	}
-	if err := stable(root, parts, chain, f, before); err != nil || int64(len(data)) != size {
-		return nil, 0, errUnsafe
+	if n != size {
+		return 0, errUnsafe
 	}
-	return data, size, nil
+	return size, nil
 }
 
 // stable checks that the open file still has the identity, mode, size and time

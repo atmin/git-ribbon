@@ -39,8 +39,8 @@ var diffArgs = []string{
 var historyDiffOptions = []string{"--find-renames", "--diff-algorithm=myers", "-O/dev/null"}
 
 // The patch carries the real names, modes and full object IDs.
-var readArgs = append(slices.Clone(diffArgs), "--raw", "-p", "--full-index", "--no-abbrev", "-U3",
-	"--inter-hunk-context=0", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ")
+var patchArgs = []string{"-p", "--full-index", "--no-abbrev",
+	"--inter-hunk-context=0", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= "}
 
 const (
 	// maxLine bounds a raw path or a patch header line.
@@ -60,7 +60,7 @@ type File struct {
 	Status           byte
 	Score            int
 	OldMode, NewMode string
-	// A zero ID is not a deletion. The working tree side is always zero.
+	// A zero ID is not a deletion. Git can also supply the working file ID.
 	OldID, NewID     string
 	OldPath, NewPath []byte
 
@@ -68,6 +68,9 @@ type File struct {
 	// side. It is empty without a well-formed one. In a working comparison it
 	// names the working bytes and need not be a stored blob.
 	rightID string
+	// filtered holds the same-operation line totals for a whitespace filter.
+	filtered    *filteredStat
+	patchCounts Counts
 
 	p    *patch
 	want int
@@ -93,8 +96,6 @@ type Section struct {
 // of the file in order. Sections that visit does not read are skipped, so
 // memory stays bounded however large the patch is.
 func Read(ctx context.Context, s Scope, visit func(*File) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	runner := s.Runner
 	if s.invocationDir != "" {
 		runner.Dir = s.invocationDir
@@ -103,27 +104,43 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 	if err != nil {
 		return err
 	}
-	if s.Form == Working {
-		// `git diff` against the working tree refreshes stat data in the index
-		// even with GIT_OPTIONAL_LOCKS=0. Let it refresh a private copy.
+	filtered := slices.ContainsFunc(s.filters, isWhitespaceFilter)
+	if s.Form == Working || filtered && s.Form == Staged {
+		// Working diffs can refresh index stat data. Filtered diffs also need
+		// every pass to compare with the same index.
 		cleanup, err := privateIndex(ctx, &runner, s.TempDir)
 		if err != nil {
 			return err
 		}
 		defer cleanup()
 	}
-	args := slices.Clone(readArgs)
-	if s.Form == HistoryRange {
-		args = append(args, historyDiffOptions...)
+	diff := func(output, filters []string, consume func(io.Reader) error) error {
+		args := append(slices.Clone(diffArgs), output...)
+		if s.Form == HistoryRange {
+			args = append(args, historyDiffOptions...)
+		}
+		if relative != "" {
+			args = append(args, relative)
+		}
+		args = append(args, filters...)
+		args = append(append(append(args, s.DiffArgs()...), "--"), s.paths...)
+		return readDiff(ctx, runner, args, consume)
 	}
-	if relative != "" {
-		args = append(args, relative)
-	}
-	args = append(args, s.filters...)
-	args = append(append(append(args, s.DiffArgs()...), "--"), s.paths...)
 	if locale := regexFilterLocale(s.filters); locale != nil {
 		runner.Env = append(slices.Clone(runner.Env), locale...)
 	}
+	if filtered {
+		return readFiltered(ctx, s, diff, prefix, visit)
+	}
+	output := append([]string{"--raw"}, patchArgs...)
+	return diff(append(output, "-U3"), s.filters, func(r io.Reader) error {
+		return readStream(r, patch{prefix: prefix}, visit)
+	})
+}
+
+func readDiff(ctx context.Context, runner Runner, args []string, consume func(io.Reader) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := runner.Command(ctx, args...)
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd.Stderr = stderr
@@ -134,7 +151,7 @@ func Read(ctx context.Context, s Scope, visit func(*File) error) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	perr := readStream(stdout, prefix, visit)
+	perr := consume(stdout)
 	if perr != nil {
 		cancel()
 	}
@@ -193,8 +210,8 @@ func readRelative(ctx context.Context, runner Runner, prefix string) (string, st
 	}
 }
 
-// privateIndex points r at a temporary copy of the index. A repository with no
-// index file is left alone, since there is nothing for Git to refresh.
+// privateIndex points r at a temporary copy of the index, or a private path
+// with no index if there was none to copy.
 func privateIndex(ctx context.Context, r *Runner, tempDir string) (cleanup func(), err error) {
 	out, err := r.Output(ctx, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
@@ -202,35 +219,38 @@ func privateIndex(ctx context.Context, r *Runner, tempDir string) (cleanup func(
 	}
 	orig := strings.TrimSuffix(string(out), "\n")
 	src, err := os.Open(orig)
-	if errors.Is(err, fs.ErrNotExist) {
-		return func() {}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	defer src.Close()
-	// Read the time from the file that is copied, not from a second lookup.
-	info, err := src.Stat()
-	if err != nil {
-		return nil, err
+	if src != nil {
+		defer src.Close()
 	}
 	dir, err := os.MkdirTemp(tempDir, "git-ribbon-index-")
 	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dir, "index")
-	if err := copyFile(path, src); err != nil {
-		os.RemoveAll(dir)
-		return nil, err
+	if src != nil {
+		if err := copyIndex(path, src); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
 	}
-	// Git decides whether an entry is racily clean by comparing its time with
-	// the index file's time, so the copy keeps the original time.
-	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
-		os.RemoveAll(dir)
-		return nil, err
-	}
+
 	r.Env = append(append([]string{}, r.Env...), "GIT_INDEX_FILE="+path)
 	return func() { os.RemoveAll(dir) }, nil
+}
+
+func copyIndex(path string, src *os.File) error {
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if err := copyFile(path, src); err != nil {
+		return err
+	}
+	// Keep the index time so Git treats racily clean entries as before.
+	return os.Chtimes(path, info.ModTime(), info.ModTime())
 }
 
 // copyFile streams src into a new private file at path.
@@ -247,22 +267,26 @@ func copyFile(path string, src io.Reader) error {
 }
 
 // readStream is Read without the process.
-func readStream(r io.Reader, prefix string, visit func(*File) error) error {
+func readStream(r io.Reader, p patch, visit func(*File) error) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	files, err := readRaw(br)
 	if err != nil {
 		return err
 	}
-	// With -z Git separates the raw records from the patch with a NUL.
 	if b, _ := br.Peek(1); len(b) == 1 && b[0] == 0 {
+		// With -z Git separates the raw records from the patch with a NUL.
 		br.Discard(1)
 	}
-	p := &patch{br: br, prefix: prefix}
+	return readPatches(br, p, files, visit)
+}
+
+func readPatches(br *bufio.Reader, p patch, files []*File, visit func(*File) error) error {
+	p.br = br
 	for i, f := range files {
-		f.Ordinal, f.p = i, p
-		if prefix != "" {
-			f.OldPath = append([]byte(prefix), f.OldPath...)
-			f.NewPath = append([]byte(prefix), f.NewPath...)
+		f.Ordinal, f.p = i, &p
+		if p.prefix != "" {
+			f.OldPath = append([]byte(p.prefix), f.OldPath...)
+			f.NewPath = append([]byte(p.prefix), f.NewPath...)
 		}
 		if f.Status == 'T' {
 			f.want = 2
@@ -287,8 +311,9 @@ func readStream(r io.Reader, prefix string, visit func(*File) error) error {
 }
 
 type patch struct {
-	br     *bufio.Reader
-	prefix string
+	br                  *bufio.Reader
+	prefix              string
+	checkBinaryMetadata func(*File, *Section) error
 }
 
 // readRaw reads every raw record. The records are small, one per file.
@@ -438,6 +463,9 @@ func (f *File) Next() (*Section, error) {
 		f.body = nil
 	}
 	if f.done == f.want {
+		if f.checkFilteredCounts() && f.patchCounts != f.filtered.counts {
+			return nil, fmt.Errorf("%w: numstat and patch counts differ in %s", ErrMismatch, DisplayPath(f.NewPath))
+		}
 		return nil, io.EOF
 	}
 	br := f.p.br
@@ -485,10 +513,32 @@ func (f *File) Next() (*Section, error) {
 	if err := f.check(sec); err != nil {
 		return nil, err
 	}
+	if f.filtered != nil && f.Status != 'T' && f.filtered.binary != sec.Binary {
+		if !f.filtered.binary || f.p.checkBinaryMetadata == nil {
+			return nil, fmt.Errorf("%w: numstat and patch disagree on binary content in %s", ErrMismatch, DisplayPath(f.NewPath))
+		}
+		if err := f.p.checkBinaryMetadata(f, sec); err != nil {
+			return nil, err
+		}
+	}
+	if f.checkFilteredCounts() && f.filtered.counts == (Counts{}) {
+		if err := f.checkFilteredTextMetadata(sec); err != nil {
+			return nil, err
+		}
+	}
 	f.done++
 	f.body = &body{br: br, atStart: true}
+	if f.checkFilteredCounts() {
+		f.body.counts = &f.patchCounts
+	}
 	sec.Body = f.body
 	return sec, nil
+}
+
+// A type change has separate deletion and creation patches. Its numstat
+// compares their contents directly, so the two totals can legitimately differ.
+func (f *File) checkFilteredCounts() bool {
+	return f.filtered != nil && !f.filtered.binary && f.Status != 'T'
 }
 
 // check compares a section with the raw record it belongs to.
@@ -568,6 +618,7 @@ type body struct {
 	br      *bufio.Reader
 	atStart bool
 	done    bool
+	counts  *Counts
 }
 
 func (b *body) Read(p []byte) (int, error) {
@@ -591,6 +642,16 @@ func (b *body) Read(p []byte) (int, error) {
 	data, _ := b.br.Peek(min(len(p), b.br.Buffered()))
 	if i := bytes.IndexByte(data, '\n'); i >= 0 {
 		data = data[:i+1]
+	}
+	if b.counts != nil && b.atStart {
+		switch data[0] {
+		case '+':
+			b.counts.Additions++
+		case '-':
+			b.counts.Removals++
+		case ' ':
+			return 0, fmt.Errorf("%w: unexpected context in a whitespace-filtered patch", ErrMismatch)
+		}
 	}
 	n := copy(p, data)
 	b.atStart = data[n-1] == '\n'

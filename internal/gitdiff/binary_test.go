@@ -174,6 +174,39 @@ func TestBinarySources(t *testing.T) {
 		}
 	})
 
+	t.Run("whitespace filters verify working images against the patch", func(t *testing.T) {
+		r := newRepo(t)
+		before := string(pngHeader(3, 2))
+		after := string(pngHeader(4, 2))
+		r.commit("base", map[string]string{"image.png": before})
+		r.write("image.png", after)
+		hash := r.git("hash-object", "image.png")
+		if _, _, err := r.gitRaw(r.Dir, nil, "cat-file", "-e", hash); err == nil {
+			t.Fatal("working image has a stored blob")
+		}
+		scope := r.scope("-w")
+		want := map[string]pair{"image.png": {present(before), present(after)}}
+		if got := sourcesOf(t, scope, limit, nil); !reflect.DeepEqual(got, want) {
+			t.Errorf("working image: got %+v, want %+v", got, want)
+		}
+		ctx := context.Background()
+		err := Read(ctx, scope, func(f *File) error {
+			if err := drain(f); err != nil {
+				return err
+			}
+			r.write("image.png", before)
+			old, new, err := binarySources(ctx, scope, f, limit)
+			want := pair{present(before), refused(ReasonUnverified)}
+			if got := (pair{old, new}); !reflect.DeepEqual(got, want) {
+				t.Errorf("intervening edit: got %+v, want %+v", got, want)
+			}
+			return err
+		})
+		if !errors.Is(err, ErrMismatch) {
+			t.Errorf("intervening edit: Read returned %v, want ErrMismatch", err)
+		}
+	})
+
 	t.Run("SHA-256", func(t *testing.T) {
 		r := newRepoSHA256(t)
 		r.commit("base", map[string]string{"a.bin": blob("v1")})
