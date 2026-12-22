@@ -22,17 +22,19 @@ curl -fsSL https://github.com/atmin/git-ribbon/releases/latest/download/install.
 The installer puts `git-ribbon` in `~/.local/bin`.
 See the [user guide](docs/guide.md) to inspect the installer or set your `PATH`.
 
-In a trusted repository, run `git ribbon` to review staged and unstaged changes together. Git Ribbon skips untracked files.
+In a trusted repository, run `git ribbon` to review unstaged changes. Git Ribbon skips untracked files.
 
 <details>
 <summary>Choose what to compare</summary>
 
 | Command | What you see |
 | --- | --- |
-| `git ribbon` | All tracked changes since `HEAD` |
-| `git ribbon --staged` | Changes staged for the next commit |
-| `git ribbon HEAD` | The latest commit against its first parent |
-| `git ribbon main...HEAD` | Your branch since its merge base with `main` |
+| `git ribbon` | The index to the working tree |
+| `git ribbon --staged` | `HEAD` to the index |
+| `git ribbon HEAD` | `HEAD` to the working tree, with net staged and unstaged changes |
+| `git ribbon HEAD^ HEAD` | The first parent of `HEAD` to `HEAD` |
+| `git ribbon main..HEAD` | `main` to `HEAD` |
+| `git ribbon main...HEAD` | The merge base of `main` and `HEAD` to `HEAD` |
 
 </details>
 

@@ -138,8 +138,9 @@ CGO_ENABLED=0 go build -trimpath -o "$tools/git-ribbon" ./cmd/git-ribbon
 NODE_PATH="$tools/node_modules" PATH="$tools:$PATH" node scripts/record-demos.cjs
 ```
 
-The [recorder](scripts/record-demos.cjs) runs `git ribbon HEAD` in a temporary repository with [two fixed commits](scripts/demos/fixture.cjs).
-It uses [before.png](scripts/demos/before.png) and [after.png](scripts/demos/after.png) for the retry charts.
+The [recorder](scripts/record-demos.cjs) runs `git ribbon 'HEAD^!'` in a temporary repository with [two fixed commits](scripts/demos/fixture.cjs).
+The command compares the later commit with its only parent.
+The recorder uses [before.png](scripts/demos/before.png) and [after.png](scripts/demos/after.png) for the retry charts.
 The warning about original images is expected. Check the executable path that the recorder prints.
 
 The recorder opens the report in headless Chromium and writes the following files in `docs/`.
@@ -199,7 +200,7 @@ process.stdout.write(Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d", "hex
   git add .
   git commit --quiet -m after
   wc -c "$root/docs/review.gif" "$root/docs/comments.gif"
-  PATH="$bin:$PATH" git ribbon HEAD
+  PATH="$bin:$PATH" git ribbon HEAD^ HEAD
 )
 ```
 
@@ -228,14 +229,15 @@ Check the grouped byte delta and the shared timeline in `anim.gif`.
 - Save a file comment in each view. Revisit the comments and copy the review. Expect `### File comment` and your text under `anim.gif`.
   The views share one change and add no image data, counts, times or frame numbers to Markdown.
 
-To compare both README demos before and after syntax highlighting, use the same executable to review commit `86f6d50` in a checkout with that history.
+To compare both README demos before and after syntax highlighting, use the same executable in a checkout with that history.
+Run `git ribbon 86f6d50^ 86f6d50`.
 Check the same instant in Divider and Difference for each recording. Record byte sizes, dimensions and frame counts for any new recordings.
 If a recording exceeds a timeline limit, check native playback instead.
 
 ### Additional checks
 
 For cases that need more files, add them inside the script after the second commit and before the closing parenthesis.
-Use real images for the PNG, JPEG and WebP samples. Make one commit per comparison and run `PATH="$bin:$PATH" git ribbon HEAD` for each.
+Use real images for the PNG, JPEG and WebP samples. Make one commit per comparison and run `PATH="$bin:$PATH" git ribbon HEAD^ HEAD` for each.
 
 - **Divider.** Compare two one-pixel grids at comparison widths of 320, 719 and 720 pixels and device scale factors 1 and 2.
   In Both, expect one column at the first two widths and two at 720. Drag the divider to each end and the middle.
@@ -306,7 +308,7 @@ Change `[Read](v1.md)` to `[Read](v2.md)` and, several lines later, `**fast**` t
 Include a table, a fenced code block with its opening fence inside a fold, raw HTML and an external image reference.
 Change a second Markdown file, a source file and an image in the same commit.
 
-Open the report for `git ribbon HEAD` offline. Check both themes with **Files** open and closed.
+Open the report for `git ribbon HEAD^ HEAD` offline. Check both themes with **Files** open and closed.
 
 1. Expect **Rendered** on for both Markdown files. Check the highlighted destination, literal HTML and image label and path.
    Expect no network requests or policy violations.

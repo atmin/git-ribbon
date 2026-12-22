@@ -39,31 +39,84 @@ Run one of these commands from any directory in a trusted working tree.
 
 | To review | Run |
 | --- | --- |
-| Staged and unstaged changes together | `git ribbon` |
-| Only what you staged | `git ribbon --staged` |
-| The latest commit | `git ribbon HEAD` |
+| Unstaged changes from the index to the working tree | `git ribbon` |
+| Staged changes from `HEAD` to the index | `git ribbon --cached` or `git ribbon --staged` |
+| Net staged and unstaged changes from `HEAD` to the working tree | `git ribbon HEAD` |
+| The latest commit against its first parent | `git ribbon HEAD^ HEAD` |
+| The difference between `main` and `HEAD` | `git ribbon main HEAD` or `git ribbon main..HEAD` |
 | Your branch since its merge base with `main` | `git ribbon main...HEAD` |
 
+If you used `git ribbon` for all tracked changes since `HEAD`, use `git ribbon HEAD` now.
+For the latest commit, use `git ribbon HEAD^ HEAD`.
+
 Git Ribbon prints the path to a temporary HTML file and opens it in your browser. The command leaves the working tree, index and refs unchanged.
+
+The working tree comparisons skip untracked files. If you stage an edit and undo it in the working tree, use `git ribbon --cached` to see the staged edit.
+Before the first commit, `git ribbon --cached` compares the empty tree with the index.
+An empty comparison prints `No changes.` and creates no file.
+
+<details>
+<summary>Choose revisions or a merge base</summary>
+
+You can use a branch, tag or commit ID as a revision. One revision selects the left side of a working tree comparison.
+With `--cached` or `--staged`, one revision selects the left side of an index comparison. For example, run `git ribbon --cached main`.
+Working tree, index and direct comparisons also accept tree objects.
+
+In `A..B`, Git Ribbon compares `A` directly with `B`. In `A...B`, it compares their merge base with `B`.
+An omitted endpoint defaults to `HEAD`. Git treats bare `..` as a path.
+If several merge bases exist, three dots use the base Git chooses and print a warning. The `--merge-base` option requires a single merge base.
+
+| To review from a merge base | Run |
+| --- | --- |
+| The merge base of `main` and `HEAD` to your working tree | `git ribbon --merge-base main` |
+| The same merge base to the index | `git ribbon --cached --merge-base main` |
+| The merge base of `main` and `HEAD` to `HEAD` | `git ribbon --merge-base main HEAD` |
+
+With an existing `HEAD`, `git ribbon --cached --merge-base` compares `HEAD` with the index.
+
+To review a commit `C` against its first parent, run `git ribbon C^ C`. For another parent, use its number, as in `git ribbon C^2 C`.
+The shorthand `C^-2` also selects the second parent and the commit. For a single-parent commit, `git ribbon 'C^!'` selects the parent and the commit.
+If Git sees no parent, `git ribbon 'C^!'` compares the commit with working files.
+
+</details>
+
+<details>
+<summary>Select paths and filter changes</summary>
+
+Git reads paths from the directory where you run the command. Put `--` before paths, especially for a name that matches a revision or starts with a dash.
+Quote Git pathspec patterns so the shell passes them to Git. Use `git ribbon -- '*.go'` to select Go files.
+
+| Filter | Example | What it does |
+| --- | --- | --- |
+| `--diff-filter` | `git ribbon --diff-filter=AM HEAD` | Keep added and modified files. |
+| `-S` | `git ribbon -S 'retry' HEAD` | Find changes in the number of occurrences of a string. |
+| `-G` | `git ribbon -G 'retry' HEAD -- src` | Find added or removed lines that match a regular expression. |
+| `--pickaxe-regex` | `git ribbon --pickaxe-regex -S 'retry[0-9]+' HEAD` | Use a regular expression with `-S`. |
+| `--pickaxe-all` | `git ribbon --pickaxe-all -S 'retry' HEAD` | When a change matches, include the other files in the comparison. |
+| `-M` or `--find-renames` | `git ribbon -M90% HEAD^ HEAD` | Detect renames with an optional similarity threshold. |
+| `--no-renames` | `git ribbon --no-renames HEAD^ HEAD` | Turn off rename detection. |
+
+Use `-w` or `--ignore-all-space` to ignore whitespace when comparing individual lines. Git still shows added or removed blank lines.
+Use `-b` or `--ignore-space-change` to ignore changes in the amount of whitespace.
+Use `--ignore-space-at-eol` for whitespace at the end of a line or `--ignore-cr-at-eol` for a trailing carriage return.
+For example, run `git ribbon -w -- src`. These filters show numbered changed lines without context. The comparison can stop if a working file changes during the read.
+
+</details>
+
+<details>
+<summary>Which comparisons can I open?</summary>
+
+Git Ribbon accepts the options above for HTML reviews. Other Git diff options, including `--ignore-blank-lines` and `-I`, are unsupported.
+This also excludes terminal output formats, external diff tools, text conversion, arbitrary file pairs and blob pairs.
+
+Git Ribbon stops on unmerged index entries and combined merge patches. You can compare a commit with one of its parents at a time.
+An explicit comparison such as `git ribbon HEAD` can show conflict markers in working files.
+
+</details>
 
 For past changes, run `git ribbon --history` to open a read-only browser at `HEAD`. Add a branch, tag or commit ID to set the starting point.
 Select a range to compare its combined changes, then use **Previous** and **Next** to step through individual commits.
 Open **Commits** for the selected message, parent IDs and copy controls. Press Ctrl+C to stop the session. [Browse Git history](history.md).
-
-<details>
-<summary>Why is a change missing?</summary>
-
-The default comparison shows the net change to tracked files since `HEAD`. It skips untracked files.
-If you stage a change and undo it in the working tree, use `git ribbon --staged` to see it.
-An empty comparison prints `No changes.` and creates no file.
-
-For a specific commit, replace `HEAD` with a commit ID or branch name. Git Ribbon compares that commit with its first parent.
-For three dots, name both tips. Git Ribbon compares their single merge base with the right tip.
-
-A root commit or a branch without commits uses the empty tree on the left. Before the first commit, only paths in the index appear.
-Resolve merge conflicts before reviewing.
-
-</details>
 
 <details>
 <summary>What if my browser cannot open the report?</summary>
